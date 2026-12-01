@@ -1,0 +1,11 @@
+# Rust
+/target
+
+# Note 03 adds a pnpm package under tests/integration/ (its node_modules/.gitignore lands
+# there with it).
+
+# Editor / OS noise
+.DS_Store
+*.swp
+.idea/
+.vscode/

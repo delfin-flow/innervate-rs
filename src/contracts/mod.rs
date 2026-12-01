@@ -1,0 +1,14 @@
+//! Pure capability contracts (JigsawFlow §4). No implementations live here — only trait
+//! definitions and their neutral vocabulary. The facades (note 03/04) implement these.
+
+pub mod approval;
+pub mod clock;
+pub mod config;
+pub mod fs;
+pub mod policy;
+pub mod provider;
+pub mod run_service;
+pub mod session;
+pub mod tool;
+pub mod transform;
+pub mod transport;

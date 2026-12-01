@@ -1,0 +1,95 @@
+# Decisions
+
+The decision record (ADR-style). `proposal.md` is the authoritative design; this is the "why" and
+"what it forecloses" for each decision. Newest first.
+
+---
+
+## D7 — Milestone scope boundary (first commit)
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** The first commit ships the JigsawFlow shape, the domain types, the contracts, boot
+  and the run-loop state machine against a scripted fake provider — and **nothing else**. No CLI
+  surface, no socket, no TypeScript suite.
+- **Why:** the shape is hard to change later; land it whole first (R7). The loop's correctness
+  depends on the domain types, not on loop code, so those are the first thing pinned.
+- **What it forecloses** (deferred to later milestones, not silently assumed):
+  - the `genai` adapter and `--features provider-genai`;
+  - concrete tools (`fs.*`, `process.run`, `git.read`, `http.get`) and their facades (process
+    supervisor, network), plus any Landlock confinement (R12, R15, R16, R18);
+  - `python.run` (R17 — deferred by the proposal);
+  - the MCP adapter (R19);
+  - file-backed sessions and replay (R26 — `Session` and its memory/null split land, the file
+    implementation does not);
+  - the approval CLI (only the contract and domain state land);
+  - the config **loader** facade (the schema + precedence resolver land; reading env/file is the
+    CLI milestone's work).
+
+---
+
+## D6 — Provider is a contract; the loop is ours (resolved: ADOPT genai)
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** `Provider` is a trait in `contracts/`. `genai` ships as a feature-gated adapter
+  (`provider-genai`); `rig-core` is a fallback only if a provider gap forces it. `rig-agent` is not
+  adopted — its loop leaves exactly the gap this crate fills (authorise → approve → execute →
+  transform → audit), and wrapping it would make our public API a competitor's shape.
+- **Why:** the provider protocol is not written from scratch, but the *loop* is ours. The spike
+  (report stem `2026-12-01-01-v4-pro-innervate-provider-spike`) established that `genai` 0.7.6
+  exposes raw per-delta argument fragments with no per-call completion signal — the R22 hazard. The
+  contract therefore **owns the accumulator**: key by `call_id`, first non-empty name wins,
+  concatenate argument fragments verbatim, parse JSON only at the completion boundary. The adapter
+  is provider-agnostic because `genai` normalises every provider's fragment shape into one struct.
+- **What it forecloses:** a second architecture for the socket path (the daemon is a thin adapter
+  over `RunService`); and reliance on `genai`'s `capture_tool_calls` (a trap — still fragment-based,
+  still tied to its captured-content shape). The adapter is written in a later milestone; this
+  milestone only pins the contract and the accumulator.
+
+---
+
+## D5 — Name: `innervate`, crate `innervate-rs`
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** the artefact is the *innervation* — the pathways through which an intelligence acts
+  on an environment. Not an agent, not a colleague.
+- **Why:** the working name and the people-words promise a colleague with judgement; the product is
+  a library and a daemon. crates.io/npm slots are free as of 2026-12-01.
+- **What it forecloses:** re-litigating the rejected names (recorded in the proposal).
+
+---
+
+## D4 — Granular, policy-gated tool surface
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** fewer broad tools, more narrow ones, host-set constraints.
+- **Why:** research narrows *why* it matters — see the threat model.
+- **What it forecloses:** a small number of broad tools (read/write/bash) as the v1 surface.
+
+---
+
+## D3 — Integration tests in TypeScript
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** the integration suite is a private per-repo pnpm package, Vitest, `pool: "forks"`,
+  binary path injected via env var, run against the built binary.
+- **Why:** the preferred use-case layer; builds once then tests (never `cargo run` per test).
+- **What it forecloses:** a Rust-only integration story for the socket protocol.
+
+---
+
+## D2 — No Cargo workspace
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** one crate, lib + bin; the split is by module convention.
+- **Why:** the `core`/`runtime`/`cli` boundaries are a single versioned artefact for now.
+- **What it forecloses:** an independently-versioned leaf without revisiting this decision.
+
+---
+
+## D1 — Single instance only
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** no named instances, no discovery: one runtime, one client, one socket. A second
+  `--start` exits with an explanatory error.
+- **Why:** simpler, and matches the daemon/client control-plane convention.
+- **What it forecloses:** multi-tenant or discovery-based deployments in v1.

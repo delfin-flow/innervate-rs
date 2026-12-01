@@ -1,0 +1,479 @@
+//! The run loop: an explicit state machine (R22/R23) over the contracts.
+//!
+//! Request → Stream → CompleteMessage → validate tool calls → authorise → (approve) →
+//! execute → transform → append → repeat → Finished. It never dispatches from a partial
+//! call, and it is invoked only through the [`RunService`] contract (library call in
+//! tests, socket call in note 03).
+
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use futures_core::Stream;
+use futures_util::StreamExt;
+use serde_json::json;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::contracts::approval::ApprovalSource;
+use crate::contracts::clock::Clock;
+use crate::contracts::policy::Policy;
+use crate::contracts::provider::{Provider, ProviderEvent};
+use crate::contracts::run_service::{RunEventStream, RunService};
+use crate::contracts::session::Session;
+use crate::contracts::tool::Tool;
+use crate::contracts::transform::Transform;
+use crate::domain::approval::{ApprovalId, ApprovalOutcome, ApprovalRequest};
+use crate::domain::error::{Error, ErrorCode};
+use crate::domain::event::{RunEvent, RunEventKind, RunOutcome, StopReason};
+use crate::domain::message::Message;
+use crate::domain::policy::PolicyDecision;
+use crate::domain::request::{ModelRequest, RunRequest};
+use crate::domain::session::{SessionEntry, SessionEntryKind};
+use crate::domain::tool::{ToolCall, ToolResult};
+use crate::domain::usage::Usage;
+
+/// The run loop: provider + policy + transform + approval + clock + session, wired once
+/// and invoked through [`RunService`]. No component's concrete type is imported here.
+pub struct RunLoop {
+    provider: Arc<dyn Provider>,
+    policy: Arc<dyn Policy>,
+    transform: Arc<dyn Transform>,
+    approval: Arc<dyn ApprovalSource>,
+    clock: Arc<dyn Clock>,
+    session: Arc<dyn Session>,
+}
+
+impl RunLoop {
+    pub fn new(
+        provider: Arc<dyn Provider>,
+        policy: Arc<dyn Policy>,
+        transform: Arc<dyn Transform>,
+        approval: Arc<dyn ApprovalSource>,
+        clock: Arc<dyn Clock>,
+        session: Arc<dyn Session>,
+    ) -> Self {
+        Self {
+            provider,
+            policy,
+            transform,
+            approval,
+            clock,
+            session,
+        }
+    }
+}
+
+impl RunService for RunLoop {
+    fn run(&self, request: RunRequest, cancel: CancellationToken) -> RunEventStream {
+        let (tx, rx) = mpsc::unbounded_channel();
+
+        let driver = Driver {
+            provider: Arc::clone(&self.provider),
+            policy: Arc::clone(&self.policy),
+            transform: Arc::clone(&self.transform),
+            approval: Arc::clone(&self.approval),
+            clock: Arc::clone(&self.clock),
+            session: Arc::clone(&self.session),
+            emitter: Emitter::new(tx),
+        };
+
+        tokio::spawn(async move {
+            driver.run(request, cancel).await;
+        });
+
+        Box::pin(ReceiverStream { rx })
+    }
+}
+
+/// Owns the loop's collaborators and the emitter, so the state machine is a method with a
+/// small signature rather than a free function taking every contract.
+struct Driver {
+    provider: Arc<dyn Provider>,
+    policy: Arc<dyn Policy>,
+    transform: Arc<dyn Transform>,
+    approval: Arc<dyn ApprovalSource>,
+    clock: Arc<dyn Clock>,
+    session: Arc<dyn Session>,
+    emitter: Emitter,
+}
+
+/// The per-run event emitter: assigns the strictly increasing `seq` (R24).
+struct Emitter {
+    seq: u64,
+    tx: mpsc::UnboundedSender<RunEvent>,
+}
+
+impl Emitter {
+    fn new(tx: mpsc::UnboundedSender<RunEvent>) -> Self {
+        Self { seq: 0, tx }
+    }
+
+    fn emit(&mut self, kind: RunEventKind) {
+        let _ = self.tx.send(RunEvent {
+            seq: self.seq,
+            kind,
+        });
+        self.seq += 1;
+    }
+}
+
+/// A thin `Stream` wrapper over the channel the run task writes into.
+struct ReceiverStream {
+    rx: mpsc::UnboundedReceiver<RunEvent>,
+}
+
+impl Stream for ReceiverStream {
+    type Item = RunEvent;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+impl Driver {
+    /// The state machine. The terminal event is always `RunFinished`, `RunFailed` or
+    /// `RunCancelled`.
+    async fn run(mut self, mut request: RunRequest, cancel: CancellationToken) {
+        let mut messages = std::mem::take(&mut request.messages);
+        let mut usage = Usage::default();
+        let mut turns: u64 = 0;
+        let mut total_tool_calls: u64 = 0;
+        let mut approval_seq: u64 = 0;
+
+        for entry in input_entries(&messages, self.clock.as_ref()) {
+            self.session.append(entry);
+        }
+
+        loop {
+            if let Some(max_turns) = request.budget.max_turns {
+                if turns >= max_turns {
+                    self.emitter.emit(RunEventKind::RunFailed {
+                        error: Error::new(ErrorCode::BudgetExceeded),
+                    });
+                    return;
+                }
+            }
+            if cancel.is_cancelled() {
+                self.emitter.emit(RunEventKind::RunCancelled);
+                return;
+            }
+
+            // Request → Stream
+            let model_request = ModelRequest {
+                messages: messages.clone(),
+                tools: request.tools.clone(),
+                budget: request.budget.clone(),
+                provider_details: request.provider_details.clone(),
+            };
+            let mut stream = match self.provider.stream(&model_request, cancel.clone()).await {
+                Ok(stream) => stream,
+                Err(error) => {
+                    self.emitter.emit(RunEventKind::RunFailed { error });
+                    return;
+                }
+            };
+
+            // Stream → CompleteMessage
+            let mut text = String::new();
+            let mut calls: Vec<ToolCall> = Vec::new();
+            let mut seen_ids = std::collections::HashSet::new();
+            let mut stop_reason = StopReason::Completed;
+
+            while let Some(event) = stream.next().await {
+                if cancel.is_cancelled() {
+                    self.emitter.emit(RunEventKind::RunCancelled);
+                    return;
+                }
+                match event {
+                    ProviderEvent::TextDelta { text: delta } => {
+                        text.push_str(&delta);
+                        self.emitter.emit(RunEventKind::TextDelta { text: delta });
+                    }
+                    ProviderEvent::ToolCallStarted { call_id, tool_name } => {
+                        self.emitter
+                            .emit(RunEventKind::ToolCallStarted { call_id, tool_name });
+                    }
+                    ProviderEvent::ToolCallReady {
+                        call_id,
+                        tool_name,
+                        arguments,
+                    } => {
+                        // Validate: duplicate call id (R22).
+                        if !seen_ids.insert(call_id.clone()) {
+                            self.emitter.emit(RunEventKind::RunFailed {
+                                error: Error::with_detail(
+                                    ErrorCode::ToolInvalidInput,
+                                    json!({ "reason": "duplicate_call_id", "call_id": call_id.as_str() }),
+                                ),
+                            });
+                            return;
+                        }
+                        // Validate: unknown tool id (R5 capability_missing).
+                        if request.tools.get(&tool_name).is_none() {
+                            self.emitter.emit(RunEventKind::RunFailed {
+                                error: Error::with_detail(
+                                    ErrorCode::CapabilityMissing,
+                                    json!({ "tool": tool_name }),
+                                ),
+                            });
+                            return;
+                        }
+                        let call = ToolCall {
+                            id: call_id.clone(),
+                            name: tool_name.clone(),
+                            arguments: crate::domain::tool::ToolArguments::from_json(arguments),
+                        };
+                        self.emitter.emit(RunEventKind::ToolCallReady {
+                            call_id,
+                            tool_name,
+                            arguments: call.arguments.clone(),
+                        });
+                        calls.push(call);
+                    }
+                    ProviderEvent::UsageUpdated { usage: reported } => {
+                        usage.accumulate(&reported);
+                        self.emitter
+                            .emit(RunEventKind::UsageUpdated { usage: reported });
+                    }
+                    ProviderEvent::RunEnded {
+                        stop_reason: reason,
+                        provider_details: _,
+                    } => {
+                        stop_reason = reason;
+                        break;
+                    }
+                }
+            }
+
+            // CompleteMessage: no tool calls → the model produced a final answer.
+            if calls.is_empty() {
+                if !text.is_empty() {
+                    let assistant = Message::assistant_text(text);
+                    self.session.append(SessionEntry {
+                        timestamp_ms: now_ms(self.clock.as_ref()),
+                        kind: SessionEntryKind::Assistant(assistant.clone()),
+                    });
+                    messages.push(assistant);
+                }
+                self.session.append(SessionEntry {
+                    timestamp_ms: now_ms(self.clock.as_ref()),
+                    kind: SessionEntryKind::Outcome {
+                        stop_reason: stop_reason.clone(),
+                        usage: usage.clone(),
+                    },
+                });
+                self.emitter.emit(RunEventKind::RunFinished {
+                    outcome: RunOutcome {
+                        stop_reason,
+                        usage: usage.clone(),
+                        turns: turns + 1,
+                        tool_calls: total_tool_calls,
+                    },
+                });
+                return;
+            }
+
+            // The model requested tools: record the assistant turn in the transcript.
+            let assistant = Message::assistant_tool_calls(calls.clone());
+            self.session.append(SessionEntry {
+                timestamp_ms: now_ms(self.clock.as_ref()),
+                kind: SessionEntryKind::Assistant(assistant.clone()),
+            });
+            messages.push(assistant);
+
+            // Validate done → authorise → (approve) → execute → transform → append,
+            // in declared order (R22: multi-call messages dispatch in declared order).
+            for call in &calls {
+                if cancel.is_cancelled() {
+                    self.emitter.emit(RunEventKind::RunCancelled);
+                    return;
+                }
+                if let Some(max_tool_calls) = request.budget.max_tool_calls {
+                    if total_tool_calls >= max_tool_calls {
+                        self.emitter.emit(RunEventKind::RunFailed {
+                            error: Error::new(ErrorCode::BudgetExceeded),
+                        });
+                        return;
+                    }
+                }
+
+                // Authorise.
+                let decision = self.policy.authorize(call, &request.policy);
+                self.session.append(SessionEntry {
+                    timestamp_ms: now_ms(self.clock.as_ref()),
+                    kind: SessionEntryKind::PolicyDecision {
+                        call_id: call.id.clone(),
+                        decision: decision.clone(),
+                    },
+                });
+                match decision {
+                    PolicyDecision::Allow => {}
+                    PolicyDecision::Deny { .. } => {
+                        // Never execute (R20: a policy denial is distinct from a tool failure).
+                        self.emitter.emit(RunEventKind::RunFailed {
+                            error: Error::new(ErrorCode::PolicyDenied),
+                        });
+                        return;
+                    }
+                    PolicyDecision::RequireApproval { reason } => {
+                        match self
+                            .approve(&request, call, &reason, &mut approval_seq)
+                            .await
+                        {
+                            ApprovalOutcome::Approved => {}
+                            ApprovalOutcome::Denied => {
+                                self.emitter.emit(RunEventKind::RunFailed {
+                                    error: Error::new(ErrorCode::PolicyDenied),
+                                });
+                                return;
+                            }
+                            ApprovalOutcome::Expired => {
+                                // Fail closed: timeout or client loss → approval_required,
+                                // run cancelled. Never an implicit yes (R20).
+                                self.emitter.emit(RunEventKind::RunFailed {
+                                    error: Error::new(ErrorCode::ApprovalRequired),
+                                });
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                // Execute.
+                let tool = request
+                    .tools
+                    .get(&call.name)
+                    .expect("validated during collection")
+                    .clone();
+                self.emitter.emit(RunEventKind::ToolStarted {
+                    call_id: call.id.clone(),
+                    tool_name: call.name.clone(),
+                });
+
+                let raw = match execute_with_deadline(tool.as_ref(), call, &request, cancel.clone())
+                    .await
+                {
+                    Ok(value) => value,
+                    Err(error) => {
+                        // A tool that reports cancellation cancels the run (exit 8), not a
+                        // tool failure (exit 7).
+                        if error.code() == ErrorCode::Cancelled {
+                            self.emitter.emit(RunEventKind::RunCancelled);
+                        } else {
+                            self.emitter.emit(RunEventKind::RunFailed { error });
+                        }
+                        return;
+                    }
+                };
+
+                // Transform. A refusal never leaks raw output (R20).
+                let output = match self.transform.transform(&raw, call) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.emitter.emit(RunEventKind::RunFailed { error });
+                        return;
+                    }
+                };
+
+                let result = ToolResult {
+                    call_id: call.id.clone(),
+                    output,
+                    meta: None,
+                };
+
+                // Append (transformed result only) and account.
+                self.session.append(SessionEntry {
+                    timestamp_ms: now_ms(self.clock.as_ref()),
+                    kind: SessionEntryKind::ToolResult(result.clone()),
+                });
+                messages.push(Message::tool_result(result.clone()));
+                self.emitter.emit(RunEventKind::ToolFinished {
+                    call_id: call.id.clone(),
+                    tool_name: call.name.clone(),
+                    result,
+                });
+                total_tool_calls += 1;
+            }
+
+            turns += 1;
+        }
+    }
+
+    /// Authorise with a bounded wait (R20). Returns `Expired` on timeout — fail closed.
+    async fn approve(
+        &mut self,
+        request: &RunRequest,
+        call: &ToolCall,
+        reason: &str,
+        approval_seq: &mut u64,
+    ) -> ApprovalOutcome {
+        *approval_seq += 1;
+        let req = ApprovalRequest {
+            id: ApprovalId::new(*approval_seq),
+            tool_call: call.clone(),
+            wait_ms: request.limits.approval_wait_ms,
+            reason: reason.to_string(),
+        };
+        self.emitter.emit(RunEventKind::ApprovalRequired {
+            request: req.clone(),
+        });
+
+        let wait = Duration::from_millis(request.limits.approval_wait_ms);
+        let outcome = match tokio::time::timeout(wait, self.approval.request(&req)).await {
+            Ok(outcome) => outcome,
+            Err(_elapsed) => ApprovalOutcome::Expired,
+        };
+        self.emitter.emit(RunEventKind::ApprovalResolved {
+            request_id: req.id,
+            outcome,
+        });
+        outcome
+    }
+}
+
+/// Run one tool call, enforcing the per-tool deadline when configured (R23).
+async fn execute_with_deadline(
+    tool: &dyn Tool,
+    call: &ToolCall,
+    request: &RunRequest,
+    cancel: CancellationToken,
+) -> Result<serde_json::Value, Error> {
+    match request.limits.tool_deadline_ms {
+        Some(ms) => {
+            match tokio::time::timeout(
+                Duration::from_millis(ms),
+                tool.execute(&call.arguments, cancel),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_elapsed) => Err(Error::with_detail(
+                    ErrorCode::ToolFailed,
+                    json!({ "reason": "tool_deadline_exceeded", "call_id": call.id.as_str() }),
+                )),
+            }
+        }
+        None => tool.execute(&call.arguments, cancel).await,
+    }
+}
+
+fn input_entries(messages: &[Message], clock: &dyn Clock) -> Vec<SessionEntry> {
+    messages
+        .iter()
+        .cloned()
+        .map(|message| SessionEntry {
+            timestamp_ms: now_ms(clock),
+            kind: SessionEntryKind::Input(message),
+        })
+        .collect()
+}
+
+fn now_ms(clock: &dyn Clock) -> u64 {
+    clock
+        .now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}

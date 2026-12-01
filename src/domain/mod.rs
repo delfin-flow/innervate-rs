@@ -1,0 +1,19 @@
+//! Pure domain model: types, rules and deterministic logic (JigsawFlow §8.1).
+//!
+//! Everything here is serialisable data or pure functions — no I/O, no registry access,
+//! no OS touch. Note 03 serialises these types onto the wire; they are the single
+//! definition and must not be re-declared elsewhere.
+
+pub mod approval;
+pub mod budget;
+pub mod config;
+pub mod effect;
+pub mod error;
+pub mod event;
+pub mod exit;
+pub mod message;
+pub mod policy;
+pub mod request;
+pub mod session;
+pub mod tool;
+pub mod usage;

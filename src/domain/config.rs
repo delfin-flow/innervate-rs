@@ -1,0 +1,212 @@
+//! Configuration schema (R13/R21): precedence `CLI flag > env > config file > default`.
+//!
+//! **Credentials are never part of configuration** (R21): provider keys and host
+//! credentials are read from the environment only, by the component that needs them —
+//! never from this file, never logged, never in a tool description. This schema has no
+//! credential field by design.
+
+use serde::{Deserialize, Serialize};
+
+/// The config file path relative to the XDG config dir (`$XDG_CONFIG_HOME`, falling back
+/// to `~/.config`). Resolution of the base dir is the loader's job (note 03); domain
+/// stays pure.
+pub const CONFIG_RELATIVE_PATH: &str = "innervate/config.toml";
+
+/// Which provider adapter backs a run. Only the `genai` adapter is planned (feature-gated,
+/// note 04); this is the stable selection knob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ProviderSelection {
+    #[default]
+    Genai,
+}
+
+/// Where a session's append-only event log is stored (R26). `File` is deferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SessionStore {
+    #[default]
+    Memory,
+    File,
+}
+
+/// Deadlines and limits (R23). `approval_wait_ms` is the bounded approval wait (R20).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Limits {
+    pub max_turns: Option<u64>,
+    pub max_tool_calls: Option<u64>,
+    pub approval_wait_ms: u64,
+    pub run_deadline_ms: Option<u64>,
+    pub tool_deadline_ms: Option<u64>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_turns: None,
+            max_tool_calls: None,
+            approval_wait_ms: 60_000,
+            run_deadline_ms: None,
+            tool_deadline_ms: None,
+        }
+    }
+}
+
+/// The fully resolved application configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub provider_model_id: Option<String>,
+    pub provider: ProviderSelection,
+    pub policy_profile_path: Option<String>,
+    pub session_store: SessionStore,
+    pub limits: Limits,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            provider_model_id: None,
+            provider: ProviderSelection::Genai,
+            policy_profile_path: None,
+            session_store: SessionStore::Memory,
+            limits: Limits::default(),
+        }
+    }
+}
+
+/// A source layer for configuration, in precedence order (highest first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConfigLayer {
+    Cli,
+    Env,
+    File,
+    Default,
+}
+
+/// A partial configuration from one layer. Every field is `Option`: `None` = "this layer
+/// does not set it", so precedence can be applied field-by-field.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConfigOverrides {
+    pub provider_model_id: Option<String>,
+    pub provider: Option<ProviderSelection>,
+    pub policy_profile_path: Option<String>,
+    pub session_store: Option<SessionStore>,
+    pub max_turns: Option<u64>,
+    pub max_tool_calls: Option<u64>,
+    pub approval_wait_ms: Option<u64>,
+    pub run_deadline_ms: Option<u64>,
+    pub tool_deadline_ms: Option<u64>,
+}
+
+impl AppConfig {
+    /// Resolve layers into one config. Precedence is `Cli > Env > File > Default`; the
+    /// caller may pass layers in any order (they are sorted here). First `Some` wins per
+    /// field, and any field no layer sets falls back to the default.
+    pub fn resolve(layers: &[(ConfigLayer, ConfigOverrides)]) -> AppConfig {
+        let mut ordered: Vec<&(ConfigLayer, ConfigOverrides)> = layers.iter().collect();
+        ordered.sort_by_key(|(layer, _)| *layer);
+
+        let mut provider_model_id = None;
+        let mut provider = None;
+        let mut policy_profile_path = None;
+        let mut session_store = None;
+        let mut max_turns = None;
+        let mut max_tool_calls = None;
+        let mut approval_wait_ms = None;
+        let mut run_deadline_ms = None;
+        let mut tool_deadline_ms = None;
+
+        for (_, overrides) in ordered {
+            if provider_model_id.is_none() {
+                provider_model_id = overrides.provider_model_id.clone();
+            }
+            if provider.is_none() {
+                provider = overrides.provider;
+            }
+            if policy_profile_path.is_none() {
+                policy_profile_path = overrides.policy_profile_path.clone();
+            }
+            if session_store.is_none() {
+                session_store = overrides.session_store;
+            }
+            if max_turns.is_none() {
+                max_turns = overrides.max_turns;
+            }
+            if max_tool_calls.is_none() {
+                max_tool_calls = overrides.max_tool_calls;
+            }
+            if approval_wait_ms.is_none() {
+                approval_wait_ms = overrides.approval_wait_ms;
+            }
+            if run_deadline_ms.is_none() {
+                run_deadline_ms = overrides.run_deadline_ms;
+            }
+            if tool_deadline_ms.is_none() {
+                tool_deadline_ms = overrides.tool_deadline_ms;
+            }
+        }
+
+        let defaults = Limits::default();
+        AppConfig {
+            provider_model_id,
+            provider: provider.unwrap_or_default(),
+            policy_profile_path,
+            session_store: session_store.unwrap_or_default(),
+            limits: Limits {
+                max_turns,
+                max_tool_calls,
+                approval_wait_ms: approval_wait_ms.unwrap_or(defaults.approval_wait_ms),
+                run_deadline_ms,
+                tool_deadline_ms,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn precedence_is_cli_over_env_over_file_over_default() {
+        let cli = ConfigOverrides {
+            provider_model_id: Some("cli-model".into()),
+            ..ConfigOverrides::default()
+        };
+        let env = ConfigOverrides {
+            provider_model_id: Some("env-model".into()),
+            max_turns: Some(7),
+            ..ConfigOverrides::default()
+        };
+        let file = ConfigOverrides {
+            provider_model_id: Some("file-model".into()),
+            max_turns: Some(5),
+            approval_wait_ms: Some(999),
+            ..ConfigOverrides::default()
+        };
+        // Deliberately out of order to prove resolution sorts by precedence.
+        let cfg = AppConfig::resolve(&[
+            (ConfigLayer::File, file),
+            (ConfigLayer::Cli, cli),
+            (ConfigLayer::Env, env),
+        ]);
+
+        assert_eq!(cfg.provider_model_id.as_deref(), Some("cli-model"));
+        assert_eq!(cfg.limits.max_turns, Some(7), "env beats file");
+        assert_eq!(
+            cfg.limits.approval_wait_ms, 999,
+            "file sets what nothing else does"
+        );
+        assert_eq!(
+            cfg.provider,
+            ProviderSelection::Genai,
+            "default when no layer sets it"
+        );
+        assert_eq!(cfg.session_store, SessionStore::Memory);
+    }
+
+    #[test]
+    fn no_layer_yields_defaults() {
+        let cfg = AppConfig::resolve(&[]);
+        assert_eq!(cfg, AppConfig::default());
+        assert_eq!(cfg.limits.approval_wait_ms, 60_000);
+    }
+}
