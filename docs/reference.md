@@ -91,10 +91,19 @@ confinement = "off"                  # "off" (default) or "landlock"; INNERVATE_
 [limits]
 max_turns = 20
 max_tool_calls = 40
+max_outstanding_calls = 4          # tool calls in flight at once; 1 = serial, 0 is refused
 approval_wait_ms = 60000
 run_deadline_ms = 300000
 tool_deadline_ms = 30000
 ```
+
+`max_outstanding_calls` bounds the run loop's parallel fan-out (R23/D15). A multi-call model
+message is admitted as a **batch** — every call is canonicalised, authorised and (if gated)
+approved before the first one executes — then executed in waves: consecutive read-only,
+idempotent calls may overlap up to the cap, while a write or destructive call always runs alone.
+Results are committed in the declared order whatever the completion order, so the event and
+session sequences do not depend on the cap. The default is `4`; `1` keeps execution serial; `0`
+is a configuration error, never a silent choice.
 
 The policy profile (referenced above) is the host-owned, immutable-for-the-run snapshot (R13):
 

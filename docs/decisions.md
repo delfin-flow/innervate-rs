@@ -5,6 +5,49 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D15 — Bounded parallel fan-out: pure planning, atomic admission, declared-order commit
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** a multi-call model message is executed in **waves** chosen by a pure planner
+  (`domain/concurrency.rs`). A call is eligible to share a wave **iff** it is declared `ReadOnly`
+  and `idempotent`; every `Write`, every `Destructive` call and anything without a declared
+  idempotence is its own barrier wave (`Solo`). The planner emits maximal runs of consecutive
+  eligible calls, so two reads of the same resource may overlap (read-vs-read cannot conflict) and
+  no read is ever placed next to a barrier. An unrecognised future effect class is serialised — the
+  rule is *declared*, not inferred (R23). Admission is **atomic for the batch**: canonical
+  resource resolution, `policy.authorize` and approval resolution run for every call, in declared
+  order, before any execution; one denial, expiry or unresolvable resource fails the run with the
+  first call still unexecuted. This is a deliberate behaviour change from the serial loop (which
+  had already executed call 1 when call 2 was denied) and the fail-closed improvement the batch
+  admits. Execution then proceeds wave by wave: `ToolStarted` is emitted at launch in declared
+  order, a `Semaphore` bounds in-flight work at `max_outstanding_calls` (default `4`, `Some(1)` is
+  serial, `Some(0)` is a config error), and `FuturesOrdered` commits in declared order — transform,
+  `ToolResult` append, transcript push, `ToolFinished`. Nothing is emitted or appended from inside
+  a concurrent future, so the event and session sequences are identical under any cap. The first
+  error **in commit order** fails the run (a denial keeps `policy_denied`, a tool failure keeps
+  `tool_failed`, a cancellation keeps `cancelled`); remaining futures are dropped and the process
+  supervisor's drop guards reap their groups (D9). Cancellation is one token and one
+  `RunCancelled`, never one per call. Whole-batch `max_tool_calls` admission happens up front
+  too.
+- **Why:** parallel reads are the cheap part of latency; writes are where order is semantics. The
+  planner being pure means the ordering rule is unit-testable without an async runtime, and the
+  conservative eligibility rule means a new tool cannot accidentally acquire concurrency by being
+  mislabelled — it must declare both properties. Declared-order commit is what keeps replay and
+  the wire stream honest: timing changes, the record does not. Atomic admission closes a real
+  fail-closed gap: today a batch can execute its first call and only then discover that the second
+  is forbidden, leaving a partial effect with no authorising decision for the remainder. Pulling
+  approvals forward has the same shape — the human is asked about the whole batch before any of it
+  runs. `Some(1)` preserves today's *execution* serialism (the `ToolStarted` events for a wave are
+  emitted at launch, so the event sequence still differs from the old strict interleaving, which
+  is why determinism is asserted against the same committed order, not against the pre-D15
+  stream).
+- **What it forecloses:** parallel writes, speculative execution of an unauthorised call, ordering
+  inferred from completion order, per-call cancellation events, and an unbounded fan-out (the cap
+  is a ceiling, defaulted and clamped). It also forecloses treating effect metadata as authority:
+  the planner only *schedules*; policy still decides per call during admission.
+
+---
+
 ## D14 — A session log is one append-only file per run, and replay is a read of that file
 
 - **Date:** 2026-12-01 · **Status:** accepted

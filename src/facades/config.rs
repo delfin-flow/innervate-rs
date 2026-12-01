@@ -69,6 +69,7 @@ impl Config for FileConfig {
                     session_store: raw.session_store,
                     max_turns: raw.limits.max_turns,
                     max_tool_calls: raw.limits.max_tool_calls,
+                    max_outstanding_calls: raw.limits.max_outstanding_calls,
                     approval_wait_ms: raw.limits.approval_wait_ms,
                     run_deadline_ms: raw.limits.run_deadline_ms,
                     tool_deadline_ms: raw.limits.tool_deadline_ms,
@@ -162,6 +163,7 @@ struct RawConfig {
 struct RawLimits {
     max_turns: Option<u64>,
     max_tool_calls: Option<u64>,
+    max_outstanding_calls: Option<u64>,
     approval_wait_ms: Option<u64>,
     run_deadline_ms: Option<u64>,
     tool_deadline_ms: Option<u64>,

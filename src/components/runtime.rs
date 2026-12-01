@@ -729,6 +729,7 @@ fn budget_from_limits(limits: &Limits) -> Budget {
     Budget {
         max_turns: limits.max_turns,
         max_tool_calls: limits.max_tool_calls,
+        max_outstanding_calls: limits.max_outstanding_calls,
         max_wall_time_ms: limits.run_deadline_ms,
         max_tool_runtime_ms: limits.tool_deadline_ms,
         ..Budget::default()

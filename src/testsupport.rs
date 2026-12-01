@@ -175,6 +175,13 @@ impl FakeTool {
         self.recorder = Some(recorder);
         self
     }
+
+    /// Override the declared effect (R11), so a suite can pair a read with the barrier call the
+    /// planner must serialise.
+    pub fn with_effect(mut self, effect: Effect) -> Self {
+        self.effect = effect;
+        self
+    }
 }
 
 impl Tool for FakeTool {
@@ -227,17 +234,143 @@ impl Tool for FakeTool {
 }
 
 // ---------------------------------------------------------------------------
+// BarrierTool — a concurrency witness with no timing assertions.
+// ---------------------------------------------------------------------------
+
+/// One witnessed entry: which call entered, and how many calls were inside at that instant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WitnessEntry {
+    pub call_id: String,
+    pub in_flight: usize,
+}
+
+/// A test-only tool that proves overlap by *observation*: it records how many calls are inside
+/// it when it enters, then waits on a shared barrier. Two calls release each other; a call that
+/// never gets a partner times out (bounded, so a serial run fails instead of hanging). It never
+/// asserts on elapsed time.
+pub struct BarrierTool {
+    id: ToolId,
+    name: String,
+    barrier: Arc<tokio::sync::Barrier>,
+    wait: Duration,
+    witness: Arc<Mutex<Vec<WitnessEntry>>>,
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    max_in_flight: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl BarrierTool {
+    pub fn new(name: &str, barrier: Arc<tokio::sync::Barrier>) -> Self {
+        Self {
+            id: ToolId::new(format!("fake.{name}")),
+            name: name.to_string(),
+            barrier,
+            wait: Duration::from_secs(5),
+            witness: Arc::new(Mutex::new(Vec::new())),
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            max_in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+
+    /// Bound the barrier wait, so a serial run fails closed instead of hanging the suite.
+    pub fn with_wait(mut self, wait: Duration) -> Self {
+        self.wait = wait;
+        self
+    }
+
+    pub fn witness(&self) -> Arc<Mutex<Vec<WitnessEntry>>> {
+        Arc::clone(&self.witness)
+    }
+
+    pub fn max_in_flight(&self) -> usize {
+        self.max_in_flight.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Tool for BarrierTool {
+    fn id(&self) -> &ToolId {
+        &self.id
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn description(&self) -> &str {
+        "fake tool: records concurrency, then meets a barrier (test double)"
+    }
+
+    fn effect(&self) -> Effect {
+        Effect::read_only()
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({ "type": "object", "properties": { "id": { "type": "string" } } })
+    }
+
+    fn execute<'a>(
+        &'a self,
+        arguments: &'a ToolArguments,
+        _limits: &'a ResourceLimits,
+        cancel: CancellationToken,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, Error>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let call_id = arguments
+                .as_value()
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            let inside = self
+                .in_flight
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            self.max_in_flight
+                .fetch_max(inside, std::sync::atomic::Ordering::SeqCst);
+            self.witness
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(WitnessEntry {
+                    call_id: call_id.clone(),
+                    in_flight: inside,
+                });
+
+            let outcome = tokio::select! {
+                result = tokio::time::timeout(self.wait, self.barrier.wait()) => result,
+                _ = cancel.cancelled() => {
+                    self.in_flight
+                        .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    return Err(Error::new(ErrorCode::Cancelled));
+                }
+            };
+            self.in_flight
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+
+            match outcome {
+                Ok(_) => Ok(json!({ "call_id": call_id, "in_flight": inside })),
+                Err(_elapsed) => Err(Error::with_detail(
+                    ErrorCode::ToolFailed,
+                    json!({ "kind": "barrier_timeout", "call_id": call_id }),
+                )),
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
 // FakePolicy — a fixed decision for every call.
 // ---------------------------------------------------------------------------
 
 pub struct FakePolicy {
     decision: PolicyDecision,
+    deny_name: Option<String>,
 }
 
 impl FakePolicy {
     pub fn allow() -> Self {
         Self {
             decision: PolicyDecision::Allow,
+            deny_name: None,
         }
     }
 
@@ -246,6 +379,7 @@ impl FakePolicy {
             decision: PolicyDecision::Deny {
                 reason: reason.to_string(),
             },
+            deny_name: None,
         }
     }
 
@@ -254,19 +388,34 @@ impl FakePolicy {
             decision: PolicyDecision::RequireApproval {
                 reason: reason.to_string(),
             },
+            deny_name: None,
         }
+    }
+
+    /// Refuse exactly the named tool and allow everything else. This is how a batch-admission
+    /// test can deny a later call while an earlier one would otherwise have run.
+    pub fn denying_tool(mut self, name: &str, reason: &str) -> Self {
+        self.decision = PolicyDecision::Deny {
+            reason: reason.to_string(),
+        };
+        self.deny_name = Some(name.to_string());
+        self
     }
 }
 
 impl Policy for FakePolicy {
     fn authorize(
         &self,
-        _call: &ToolCall,
+        call: &ToolCall,
         _effect: Effect,
         _resource: Option<&str>,
         _snapshot: &PolicySnapshot,
     ) -> PolicyDecision {
-        self.decision.clone()
+        match &self.deny_name {
+            Some(name) if call.name == *name => self.decision.clone(),
+            Some(_) => PolicyDecision::Allow,
+            None => self.decision.clone(),
+        }
     }
 }
 
@@ -543,11 +692,11 @@ impl Confinement for FakeConfinement {
     }
 }
 
-/// Convenience: build a run-catalogue out of `FakeTool`s.
-pub fn catalog(tools: Vec<FakeTool>) -> crate::domain::tool::ToolCatalog {
+/// Convenience: build a run-catalogue out of any test tool doubles (`FakeTool`, `BarrierTool`).
+pub fn catalog(tools: Vec<impl Tool + 'static>) -> crate::domain::tool::ToolCatalog {
     tools
         .into_iter()
         .fold(crate::domain::tool::ToolCatalog::new(), |catalog, tool| {
-            catalog.with(Arc::new(tool))
+            catalog.with(Arc::new(tool) as Arc<dyn Tool>)
         })
 }

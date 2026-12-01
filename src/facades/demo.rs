@@ -40,6 +40,10 @@ use crate::domain::tool::{ToolArguments, ToolCatalog, ToolId};
 /// - `TOOL <name> <json>`  → `ToolCallStarted` + `ToolCallReady` for `<name>`, then
 ///   `RunEnded(ToolCall)`; the following turn (after the tool result) emits
 ///   `TextDelta("done")` + `RunEnded(Completed)`.
+/// - `TOOLS <json array>`  → one turn declaring several calls at once: each entry is
+///   `{"name": <string>, "arguments": <object>}`, emitted in array order with unique ids
+///   (`demo-<index>-<name>`), then `RunEnded(ToolCall)`. This is the scripted multi-call shape
+///   the run loop's bounded fan-out is exercised with.
 /// - anything else         → `TextDelta("demo")`, then `RunEnded(Completed)`.
 pub struct DemoProvider;
 
@@ -101,6 +105,48 @@ fn script(request: &ModelRequest) -> Vec<ProviderEvent> {
                 provider_details: json!({}),
             },
         ];
+    }
+
+    if let Some(rest) = directive.strip_prefix("TOOLS ") {
+        // A multi-call turn: declared order is the array order, ids are unique per position.
+        let entries: Vec<Value> = serde_json::from_str(rest).unwrap_or_default();
+        let calls: Vec<(String, Value)> = entries
+            .into_iter()
+            .filter_map(|entry| {
+                let name = entry.get("name")?.as_str()?.to_string();
+                let arguments = entry.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                Some((name, arguments))
+            })
+            .collect();
+        if calls.is_empty() {
+            return vec![
+                ProviderEvent::TextDelta {
+                    text: "demo".to_string(),
+                },
+                ProviderEvent::RunEnded {
+                    stop_reason: StopReason::Completed,
+                    provider_details: json!({}),
+                },
+            ];
+        }
+        let mut events = Vec::with_capacity(calls.len() * 2 + 1);
+        for (index, (name, arguments)) in calls.into_iter().enumerate() {
+            let id = format!("demo-{index}-{name}");
+            events.push(ProviderEvent::ToolCallStarted {
+                call_id: ToolId::new(id.clone()),
+                tool_name: name.clone(),
+            });
+            events.push(ProviderEvent::ToolCallReady {
+                call_id: ToolId::new(id),
+                tool_name: name,
+                arguments,
+            });
+        }
+        events.push(ProviderEvent::RunEnded {
+            stop_reason: StopReason::ToolCall,
+            provider_details: json!({}),
+        });
+        return events;
     }
 
     if let Some(rest) = directive.strip_prefix("TOOL ") {

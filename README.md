@@ -51,8 +51,9 @@ innervate replay <run_id>  # re-emit a recorded run's session entries, in order 
 innervate stop             # shut the runtime down
 ```
 
-The shipped default is a deterministic **demo provider** (`TEXT <s>` / `TOOL <name> <json>`),
-selected by `provider = "demo"`. The real **`genai` adapter** is available behind
+The shipped default is a deterministic **demo provider** (`TEXT <s>` / `TOOL <name> <json>` /
+`TOOLS [{"name": … , "arguments": …}, …]` for a multi-call turn), selected by
+`provider = "demo"`. The real **`genai` adapter** is available behind
 `--features provider-genai` and selected in config (`provider = "genai"` +
 `provider_model_id = "…"` + `INNERVATE_PROVIDER_KEY`); it also accepts a per-request model
 selection for the reasoning-only expert seam (D10/R31). The demo tool catalogue (`echo`,

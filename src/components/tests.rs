@@ -598,3 +598,431 @@ async fn the_provider_selection_is_recorded_in_the_session_log() {
     assert_eq!(recorded[0].provider, "fake");
     assert_eq!(recorded[0].model, "fake-model");
 }
+
+// ---------------------------------------------------------------------------
+// R23 / D15 — bounded parallel fan-out
+// ---------------------------------------------------------------------------
+
+fn request_with(tools: ToolCatalog, limits: Limits, budget: Budget) -> RunRequest {
+    RunRequest {
+        limits,
+        budget,
+        ..request(tools)
+    }
+}
+
+fn budget_with_cap(cap: u64) -> Budget {
+    Budget {
+        max_outstanding_calls: Some(cap),
+        ..Budget::default()
+    }
+}
+
+fn started_ids(events: &[RunEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            RunEventKind::ToolStarted { call_id, .. } => Some(call_id.as_str().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn finished_ids(events: &[RunEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            RunEventKind::ToolFinished { call_id, .. } => Some(call_id.as_str().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn policy_decision_count(entries: &[crate::domain::session::SessionEntry]) -> usize {
+    entries
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.kind,
+                crate::domain::session::SessionEntryKind::PolicyDecision { .. }
+            )
+        })
+        .count()
+}
+
+fn tool_result_count(entries: &[crate::domain::session::SessionEntry]) -> usize {
+    entries
+        .iter()
+        .filter(|entry| {
+            matches!(
+                entry.kind,
+                crate::domain::session::SessionEntryKind::ToolResult(_)
+            )
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn independent_reads_overlap_and_commit_in_declared_order() {
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let tool = BarrierTool::new("meet", Arc::clone(&barrier)).with_wait(Duration::from_secs(5));
+    let witness = tool.witness();
+
+    let provider = FakeProvider::new()
+        .turn(vec![
+            FakeProvider::ev_ready("c1", "meet", json!({ "id": "one" })),
+            FakeProvider::ev_ready("c2", "meet", json!({ "id": "two" })),
+            FakeProvider::ev_ended(StopReason::ToolCall),
+        ])
+        .turn(vec![
+            FakeProvider::ev_text("done"),
+            FakeProvider::ev_ended(StopReason::Completed),
+        ]);
+    let loop_ = loop_with(
+        provider,
+        FakePolicy::allow(),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Approved),
+        memory(),
+    );
+    let events = loop_
+        .run(request(catalog(vec![tool])), CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+
+    // Two calls can only leave the shared barrier together: overlap is observed, never timed.
+    let entries = witness
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    assert_eq!(entries.len(), 2, "both calls entered: {events:?}");
+    assert!(
+        entries.iter().any(|entry| entry.in_flight == 2),
+        "the witness must see both calls inside at once: {entries:?} / {events:?}"
+    );
+
+    assert_eq!(started_ids(&events), vec!["c1", "c2"], "{events:?}");
+    assert_eq!(finished_ids(&events), vec!["c1", "c2"], "{events:?}");
+    assert!(
+        matches!(
+            events.last().map(|event| &event.kind),
+            Some(RunEventKind::RunFinished {
+                outcome: innervate_run_outcome
+            }) if innervate_run_outcome.tool_calls == 2
+        ),
+        "both calls are accounted for: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn one_outstanding_call_serialises_the_same_script() {
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let tool = BarrierTool::new("meet", Arc::clone(&barrier)).with_wait(Duration::from_millis(200));
+    let witness = tool.witness();
+
+    let provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_ready("c1", "meet", json!({ "id": "one" })),
+        FakeProvider::ev_ready("c2", "meet", json!({ "id": "two" })),
+        FakeProvider::ev_ended(StopReason::ToolCall),
+    ]);
+    let loop_ = loop_with(
+        provider,
+        FakePolicy::allow(),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Approved),
+        memory(),
+    );
+    let events = loop_
+        .run(
+            request_with(catalog(vec![tool]), Limits::default(), budget_with_cap(1)),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+    let entries = witness
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    assert_eq!(
+        entries.len(),
+        1,
+        "a serial run never pairs the witness: {events:?}"
+    );
+    assert_eq!(entries[0].in_flight, 1, "{entries:?}");
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.kind,
+            RunEventKind::RunFailed { error } if error.code() == ErrorCode::ToolFailed
+        )),
+        "the bounded barrier wait fails the serial run: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn admission_denies_a_later_call_before_any_execution() {
+    let recorder: Recorder = Arc::new(std::sync::Mutex::new(vec![]));
+    let provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_ready("c1", "reader", json!({})),
+        FakeProvider::ev_ready("c2", "writer", json!({})),
+        FakeProvider::ev_ended(StopReason::ToolCall),
+    ]);
+    let session = memory();
+    let loop_ = loop_with(
+        provider,
+        FakePolicy::allow().denying_tool("writer", "test denial"),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Approved),
+        session.clone(),
+    );
+    let events = loop_
+        .run(
+            request(catalog(vec![
+                FakeTool::new("reader").recording(recorder.clone()),
+                FakeTool::new("writer")
+                    .with_effect(crate::domain::effect::Effect::write())
+                    .recording(recorder.clone()),
+            ])),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+    assert!(
+        recorder.lock().unwrap().is_empty(),
+        "the whole batch is admitted before anything executes: {events:?}"
+    );
+    assert!(
+        !started_ids(&events).iter().any(|id| id == "c1"),
+        "{events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.kind,
+            RunEventKind::RunFailed { error } if error.code() == ErrorCode::PolicyDenied
+        )),
+        "{events:?}"
+    );
+
+    let entries = session.entries();
+    assert_eq!(
+        policy_decision_count(&entries),
+        2,
+        "both decisions are recorded before the failure"
+    );
+    assert_eq!(tool_result_count(&entries), 0, "nothing was committed");
+}
+
+#[tokio::test]
+async fn an_error_in_a_read_wave_never_reaches_a_later_write() {
+    let recorder: Recorder = Arc::new(std::sync::Mutex::new(vec![]));
+    let provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_ready("c1", "boom", json!({})),
+        FakeProvider::ev_ready("c2", "writer", json!({})),
+        FakeProvider::ev_ended(StopReason::ToolCall),
+    ]);
+    let loop_ = loop_with(
+        provider,
+        FakePolicy::allow(),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Approved),
+        memory(),
+    );
+    let events = loop_
+        .run(
+            request(catalog(vec![
+                FakeTool::new("boom")
+                    .failing(crate::domain::error::Error::new(ErrorCode::ToolFailed))
+                    .with_effect(crate::domain::effect::Effect::read_only())
+                    .recording(recorder.clone()),
+                FakeTool::new("writer")
+                    .with_effect(crate::domain::effect::Effect::write())
+                    .recording(recorder.clone()),
+            ])),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+    assert!(
+        !recorder.lock().unwrap().iter().any(|name| name == "writer"),
+        "the failed read wave drops the later write before it runs: {events:?}"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.kind,
+            RunEventKind::RunFailed { error } if error.code() == ErrorCode::ToolFailed
+        )),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_batch_over_the_tool_call_budget_fails_before_executing() {
+    let recorder: Recorder = Arc::new(std::sync::Mutex::new(vec![]));
+    let provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_ready("c1", "echo", json!({ "msg": "a" })),
+        FakeProvider::ev_ready("c2", "echo", json!({ "msg": "b" })),
+        FakeProvider::ev_ended(StopReason::ToolCall),
+    ]);
+    let loop_ = loop_with(
+        provider,
+        FakePolicy::allow(),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Approved),
+        memory(),
+    );
+    let budget = Budget {
+        max_tool_calls: Some(1),
+        ..Budget::default()
+    };
+    let events = loop_
+        .run(
+            request_with(
+                catalog(vec![FakeTool::new("echo").recording(recorder.clone())]),
+                Limits::default(),
+                budget,
+            ),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+    assert!(recorder.lock().unwrap().is_empty(), "{events:?}");
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.kind,
+            RunEventKind::RunFailed { error } if error.code() == ErrorCode::BudgetExceeded
+        )),
+        "{events:?}"
+    );
+    assert!(started_ids(&events).is_empty(), "{events:?}");
+}
+
+#[tokio::test]
+async fn a_zero_outstanding_cap_is_a_config_error() {
+    let recorder: Recorder = Arc::new(std::sync::Mutex::new(vec![]));
+    let provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_ready("c1", "echo", json!({})),
+        FakeProvider::ev_ended(StopReason::ToolCall),
+    ]);
+    let loop_ = loop_with(
+        provider,
+        FakePolicy::allow(),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Approved),
+        memory(),
+    );
+    let events = loop_
+        .run(
+            request_with(
+                catalog(vec![FakeTool::new("echo").recording(recorder.clone())]),
+                Limits::default(),
+                budget_with_cap(0),
+            ),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+    assert_eq!(events.len(), 1, "nothing is recorded before the refusal");
+    match &events[0].kind {
+        RunEventKind::RunFailed { error } => {
+            assert_eq!(error.code(), ErrorCode::Internal);
+            assert_eq!(
+                error.detail().and_then(|detail| detail.get("kind")),
+                Some(&json!("config"))
+            );
+        }
+        other => panic!("expected a config refusal, got {other:?}"),
+    }
+    assert!(recorder.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn determinism_cap_one_and_cap_four_record_the_same_sequences() {
+    async fn run(
+        cap: u64,
+        session: Arc<MemorySession>,
+    ) -> (Vec<RunEvent>, Vec<crate::domain::session::SessionEntry>) {
+        let provider = FakeProvider::new()
+            .turn(vec![
+                FakeProvider::ev_ready("c1", "echo", json!({ "msg": "a" })),
+                FakeProvider::ev_ready("c2", "echo", json!({ "msg": "b" })),
+                FakeProvider::ev_ended(StopReason::ToolCall),
+            ])
+            .turn(vec![
+                FakeProvider::ev_text("done"),
+                FakeProvider::ev_ended(StopReason::Completed),
+            ]);
+        let loop_ = loop_with(
+            provider,
+            FakePolicy::allow(),
+            FakeTransform::identity(),
+            FakeApprovalSource::answer(ApprovalOutcome::Approved),
+            session.clone(),
+        );
+        let events = loop_
+            .run(
+                request_with(
+                    catalog(vec![FakeTool::new("echo")]),
+                    Limits::default(),
+                    budget_with_cap(cap),
+                ),
+                CancellationToken::new(),
+            )
+            .collect::<Vec<_>>()
+            .await;
+        (events, session.entries())
+    }
+
+    let (serial_events, serial_entries) = run(1, memory()).await;
+    let (parallel_events, parallel_entries) = run(4, memory()).await;
+
+    assert_eq!(
+        serial_events, parallel_events,
+        "the cap changes timing, never the event sequence"
+    );
+    assert_eq!(
+        serial_entries, parallel_entries,
+        "the cap changes timing, never the session sequence"
+    );
+    assert_eq!(started_ids(&serial_events), vec!["c1", "c2"]);
+}
+
+#[tokio::test]
+async fn a_pre_cancelled_run_emits_cancelled_once_and_executes_nothing() {
+    let recorder: Recorder = Arc::new(std::sync::Mutex::new(vec![]));
+    let provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_ready("c1", "echo", json!({})),
+        FakeProvider::ev_ended(StopReason::ToolCall),
+    ]);
+    let loop_ = loop_with(
+        provider,
+        FakePolicy::allow(),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Approved),
+        memory(),
+    );
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let events = loop_
+        .run(
+            request(catalog(vec![
+                FakeTool::new("echo").recording(recorder.clone())
+            ])),
+            cancel,
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+    let cancelled = events
+        .iter()
+        .filter(|event| matches!(event.kind, RunEventKind::RunCancelled))
+        .count();
+    assert_eq!(
+        cancelled, 1,
+        "one cancellation event, never one per call: {events:?}"
+    );
+    assert!(recorder.lock().unwrap().is_empty());
+}

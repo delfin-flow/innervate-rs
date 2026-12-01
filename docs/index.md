@@ -43,6 +43,7 @@ that amends any of them.
 | D12 | kernel confinement: daemon-side Landlock before the async runtime, reporting what it enforced |
 | D13 | approvals are answered by the client; standing answers stay client-side, every resolution is audited |
 | D14 | one append-only session file per run; `replay` reads that file and reproduces order, not timing |
+| D15 | bounded parallel fan-out: pure wave planner, atomic batch admission, declared-order commit, `max_outstanding_calls` |
 | D8 | canonicalise before authorise; caps ride the snapshot |
 | D9 | argv-only `process.run`, the group-killing supervisor, the declared resource field |
 

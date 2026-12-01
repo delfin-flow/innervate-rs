@@ -34,19 +34,22 @@ live registry and the recorded runs (so a run survives a restart), and `replay <
 recorded entries in append order from the file alone — no provider, no tools, no clock — with the
 docs saying plainly that it reproduces event order, not real timing or races. The log records the
 policy snapshot a run authorises against (`PolicyRecorded`) beside each decision and its resolution.
-The gate is green on both suites — `just check` (fmt, clippy `-D warnings`, hygiene, 190 Rust tests,
+S4h added the bounded fan-out (R23/D15): a pure wave planner (`domain/concurrency.rs`) puts only
+declared read-only, idempotent calls in a shared wave, a whole batch is admitted — canonicalised,
+authorised and approved — before the first execution, a `Semaphore` bounds in-flight work at
+`max_outstanding_calls` (default 4), and `FuturesOrdered` commits transform/`ToolResult`/
+`ToolFinished` in declared order, so the event and session sequences are identical at every cap.
+The gate is green on both suites — `just check` (fmt, clippy `-D warnings`, hygiene, 205 Rust tests,
 including the R30 security fixture families, the S4d kernel-refusal cases, the adapter's
-accumulator/mapping/cancellation tests, the approval parser/audit cases and the session store's
-modes/round-trip/crash-tail/corrupt-log tests) and `just integration` (TypeScript, 8 files / 49
-tests).
+accumulator/mapping/cancellation tests, the approval parser/audit cases, the session store's
+modes/round-trip/crash-tail/corrupt-log tests, and S4h's planner, witness, admission, determinism
+and budget cases) and `just integration` (TypeScript, 8 files / 50 tests).
 
 S4 was too large for one focused run and is decomposed into S4a–S4h, one card per coherent
-capability (each carries its own hand-off note). S4a–S4g are delivered; **S4h is next**, and it is
-independent of the delivered set.
-Two cards are queued behind the S4 sweep: **S4h** (bounded parallel tool fan-out, R23) is the
-prerequisite for experts running concurrently, and **S5** (reasoning-only experts, D10/R31) needs
-the real provider from S4e. Delegation in S5 is a **linear pass of the work item** — an expert may
-return a work order for the parent, which then acts or delegates again; it is never a
+capability (each carries its own hand-off note). S4a–S4h are delivered; **S5 is next**.
+**S5** (reasoning-only experts, D10/R31) needs the real provider from S4e and the fan-out from S4h
+only where experts run concurrently. Delegation in S5 is a **linear pass of the work item** — an
+expert may return a work order for the parent, which then acts or delegates again; it is never a
 sub-sub-agent tree.
 
 ## Story cards
@@ -63,7 +66,7 @@ sub-sub-agent tree.
 | ✅ | S4e — `genai` provider adapter | `--features provider-genai`, contract-owned accumulator, usage/opaque details, per-request model selection, no-tools request | D6, R10, R21, R22, R25, R31 |
 | ✅ | S4f — Approval CLI | interactive y/a/n over the socket, canonical resource + effect in the request, non-TTY/`--json`/`--non-interactive` fail closed, audited `--auto-approve`, `SessionEntryKind::ApprovalResolved` | R1, R20, R26; TS approval cases + Rust parser/audit tests (D13) |
 | ✅ | S4g — File sessions + replay | NDJSON append-only log per run, restart-visible `sessions`, `replay <run_id>`, `PolicyRecorded` snapshot entry | R26; scrub + mode + crash-tail/corrupt tests (D14) |
-| ⬜ | S4h — Bounded parallel tool fan-out | independent read-only calls concurrently, declared-order commit, semaphore cap, approvals resolved before fan-out | R23; determinism + budget tests |
+| ✅ | S4h — Bounded parallel tool fan-out | independent read-only calls concurrently, declared-order commit, semaphore cap, approvals resolved before fan-out | R23; determinism + budget tests |
 | ⬜ | S5 — Reasoning-only experts (D10) | expert tools over one empty-catalogue `ModelRequest`, typed model selection, budget-gated, usage roll-up, work orders that continue the parent's loop linearly | R31; no-tools / no-recursion / statelessness tests |
 
 ## Hand-offs
@@ -83,14 +86,15 @@ are a separate, private artifact referenced by stem only.
 | `08-s4e-genai-adapter.md` | S4e — the `genai` adapter, the completion boundary, per-request model selection (D6/R31) |
 | `09-s4f-approval-cli.md` | S4f — the approval CLI, the client-side standing answer, the audited resolution (D13) |
 | `10-s4g-file-sessions.md` | S4g — the append-only per-run log, the split `Session`/`SessionStore` contract, replay honesty (D14) |
+| `11-s4h-parallel-fanout.md` | S4h — the pure wave planner, atomic batch admission, declared-order commit, `max_outstanding_calls` (D15) |
 
-The S4f–S4g model notes ran in order (stems):
+The S4f–S4h model notes ran in order (stems):
 `…-06-flash-innervate-s4f-approval-cli` (delivered),
-`…-07-flash-innervate-s4g-file-sessions` (delivered).
+`…-07-flash-innervate-s4g-file-sessions` (delivered),
+`…-08-flash-innervate-s4h-parallel-fanout` (delivered).
 
 Queued notes (stems, run order):
-`2026-12-01-08-flash-innervate-s4h-parallel-fanout` (S4h — next),
-`2026-12-01-09-flash-innervate-s5-experts` (S5 — after S4h).
+`2026-12-01-09-flash-innervate-s5-experts` (S5 — next).
 
 ## Known issues
 

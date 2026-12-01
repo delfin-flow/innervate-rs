@@ -125,4 +125,48 @@ describe("run command (R24/R29)", () => {
       }
     });
   });
+
+  it("a multi-call turn starts and finishes in declared order (R23)", async () => {
+    await withTestEnv(async ({ env }) => {
+      const daemon = await startDaemon(env);
+      try {
+        const prompt = `TOOLS ${JSON.stringify([
+          { name: "echo", arguments: { msg: "a" } },
+          { name: "echo", arguments: { msg: "b" } },
+        ])}`;
+        const result = runCli(["--json", "run", prompt], { env });
+        expect(result.status).toBe(0);
+
+        const events = result.stdout
+          .trim()
+          .split("\n")
+          .filter((line) => line.trim().length > 0)
+          .map((line) => JSON.parse(line))
+          .filter((envelope) => envelope.type === "event")
+          .map((envelope) => envelope.event as Record<string, unknown>);
+
+        const relevant = events.filter((event) =>
+          ["tool_call_ready", "tool_started", "tool_finished"].includes(event.kind as string),
+        );
+        expect(relevant.map((event) => event.kind)).toEqual([
+          "tool_call_ready",
+          "tool_call_ready",
+          "tool_started",
+          "tool_started",
+          "tool_finished",
+          "tool_finished",
+        ]);
+
+        const ids = (kind: string) =>
+          events.filter((event) => event.kind === kind).map((event) => event.call_id);
+        const declared = ["demo-0-echo", "demo-1-echo"];
+        expect(ids("tool_call_ready")).toEqual(declared);
+        expect(ids("tool_started")).toEqual(declared);
+        expect(ids("tool_finished")).toEqual(declared);
+        expect(events[events.length - 1].kind).toBe("run_finished");
+      } finally {
+        daemon.kill();
+      }
+    });
+  });
 });

@@ -11,9 +11,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_core::Stream;
+use futures_util::stream::FuturesOrdered;
 use futures_util::StreamExt;
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::contracts::approval::ApprovalSource;
@@ -26,6 +27,7 @@ use crate::contracts::session::{Session, SessionStore};
 use crate::contracts::tool::Tool;
 use crate::contracts::transform::Transform;
 use crate::domain::approval::{ApprovalId, ApprovalOutcome, ApprovalRequest};
+use crate::domain::concurrency::{plan, PlannedCall, Wave};
 use crate::domain::effect::Effect;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::{
@@ -112,6 +114,17 @@ struct Driver {
     emitter: Emitter,
 }
 
+/// A call the batch admission stage has fully cleared: canonical resource substituted into its
+/// arguments, the tool resolved, the effect recorded. Nothing here can still be refused, so the
+/// execution stage never consults policy again.
+struct AdmittedCall {
+    index: usize,
+    call: ToolCall,
+    tool: Arc<dyn Tool>,
+    effect: Effect,
+    resource: Option<String>,
+}
+
 /// The per-run event emitter: assigns the strictly increasing `seq` (R24).
 struct Emitter {
     seq: u64,
@@ -149,6 +162,16 @@ impl Driver {
     /// The state machine. The terminal event is always `RunFinished`, `RunFailed` or
     /// `RunCancelled`.
     async fn run(mut self, mut request: RunRequest, cancel: CancellationToken) {
+        // The concurrency cap is validated before anything is recorded: `Some(0)` is a config
+        // error, not a silent serial or unbounded run (R20/R23).
+        let max_outstanding_calls = match request.budget.outstanding_call_cap() {
+            Ok(cap) => cap,
+            Err(error) => {
+                self.emitter.emit(RunEventKind::RunFailed { error });
+                return;
+            }
+        };
+
         let mut messages = std::mem::take(&mut request.messages);
         let mut usage = Usage::default();
         let mut turns: u64 = 0;
@@ -340,29 +363,37 @@ impl Driver {
             });
             messages.push(assistant);
 
-            // Validate done → authorise → (approve) → execute → transform → append,
-            // in declared order (R22: multi-call messages dispatch in declared order).
-            for call in &calls {
+            // Admission: canonicalise, authorise and resolve approvals for the **whole**
+            // batch, in declared order, before executing any of it (D15). A denial, an
+            // expired approval or an unresolvable resource therefore fails the run before the
+            // first call has run — the fail-closed improvement the batch admits.
+            if let Some(max_tool_calls) = request.budget.max_tool_calls {
+                let requested = calls.len() as u64;
+                if total_tool_calls.saturating_add(requested) > max_tool_calls {
+                    self.emitter.emit(RunEventKind::RunFailed {
+                        error: Error::new(ErrorCode::BudgetExceeded),
+                    });
+                    return;
+                }
+            }
+
+            let limits = request.policy.resource_limits();
+            let mut admitted: Vec<AdmittedCall> = Vec::with_capacity(calls.len());
+            for (index, call) in calls.iter().enumerate() {
                 if cancel.is_cancelled() {
                     self.emitter.emit(RunEventKind::RunCancelled);
                     return;
-                }
-                if let Some(max_tool_calls) = request.budget.max_tool_calls {
-                    if total_tool_calls >= max_tool_calls {
-                        self.emitter.emit(RunEventKind::RunFailed {
-                            error: Error::new(ErrorCode::BudgetExceeded),
-                        });
-                        return;
-                    }
                 }
 
                 // Canonicalise the resource, then authorise it (R14/R15). No path is ever
                 // authorised as the model spelled it. The tool declares which argument names its
                 // resource (`path` for the file and git families, `cwd` for `process.run`).
-                let resource_field = request
+                let tool = request
                     .tools
                     .get(&call.name)
-                    .and_then(|tool| tool.resource_field());
+                    .expect("validated during collection")
+                    .clone();
+                let resource_field = tool.resource_field();
                 let resource = match canonical_resource(
                     self.fs.as_ref(),
                     call,
@@ -379,11 +410,7 @@ impl Driver {
                         return;
                     }
                 };
-                let effect = request
-                    .tools
-                    .get(&call.name)
-                    .map(|tool| tool.effect())
-                    .unwrap_or_else(Effect::read_only);
+                let effect = tool.effect();
 
                 // Authorise.
                 let decision =
@@ -440,68 +467,132 @@ impl Driver {
                     }
                 }
 
-                // Execute.
-                let tool = request
-                    .tools
-                    .get(&call.name)
-                    .expect("validated during collection")
-                    .clone();
-                self.emitter.emit(RunEventKind::ToolStarted {
-                    call_id: call.id.clone(),
-                    tool_name: call.name.clone(),
+                admitted.push(AdmittedCall {
+                    index,
+                    call: with_canonical_resource(call, resource_field, resource.as_deref()),
+                    tool,
+                    effect,
+                    resource,
                 });
+            }
 
-                let limits = request.policy.resource_limits();
-                let call = &with_canonical_resource(call, resource_field, resource.as_deref());
-                let raw = match execute_with_deadline(
-                    tool.as_ref(),
-                    call,
-                    &request,
-                    &limits,
-                    cancel.clone(),
-                )
-                .await
-                {
-                    Ok(value) => value,
-                    Err(error) => {
-                        // A tool that reports cancellation cancels the run (exit 8), not a
-                        // tool failure (exit 7).
-                        if error.code() == ErrorCode::Cancelled {
-                            self.emitter.emit(RunEventKind::RunCancelled);
-                        } else {
-                            self.emitter.emit(RunEventKind::RunFailed { error });
+            // Execution: maximal runs of eligible reads may overlap, bounded by the
+            // outstanding-call cap; every write is its own wave (R23/D15). `ToolStarted` is
+            // emitted at launch, in declared order; commits happen in declared order, so the
+            // recorded event and session sequences never depend on which future finishes first.
+            let planned: Vec<PlannedCall> = admitted
+                .iter()
+                .map(|admitted| PlannedCall {
+                    index: admitted.index,
+                    effect: admitted.effect,
+                    resource: admitted.resource.clone(),
+                    idempotent: admitted.effect.idempotent,
+                })
+                .collect();
+            let semaphore = Arc::new(Semaphore::new(max_outstanding_calls));
+
+            for wave in plan(&planned) {
+                if cancel.is_cancelled() {
+                    self.emitter.emit(RunEventKind::RunCancelled);
+                    return;
+                }
+                let indices = match wave {
+                    Wave::Concurrent(indices) => indices,
+                    Wave::Solo(index) => vec![index],
+                };
+
+                let mut outstanding = FuturesOrdered::new();
+                for index in indices {
+                    let admitted = &admitted[index];
+                    self.emitter.emit(RunEventKind::ToolStarted {
+                        call_id: admitted.call.id.clone(),
+                        tool_name: admitted.call.name.clone(),
+                    });
+
+                    // Own everything the future needs: a wave's futures are independent of
+                    // the loop's borrows, and nothing is emitted or appended from inside one.
+                    let tool = Arc::clone(&admitted.tool);
+                    let call = admitted.call.clone();
+                    let limits = limits.clone();
+                    let tool_deadline_ms = request.limits.tool_deadline_ms;
+                    let cancel = cancel.clone();
+                    let semaphore = Arc::clone(&semaphore);
+                    outstanding.push_back(async move {
+                        let permit = tokio::select! {
+                            permit = semaphore.acquire_owned() => permit,
+                            // A wait for a permit is still cancellable: the run never hangs on
+                            // a queue once its token is spent.
+                            _ = cancel.cancelled() => {
+                                return (index, Err(Error::new(ErrorCode::Cancelled)));
+                            }
+                        };
+                        let _permit = match permit {
+                            Ok(permit) => permit,
+                            // The semaphore is never closed during a run; treating a closed one
+                            // as an internal failure keeps the fail-closed shape if it ever is.
+                            Err(_) => return (index, Err(Error::new(ErrorCode::Internal))),
+                        };
+                        let outcome = execute_with_deadline(
+                            tool.as_ref(),
+                            &call,
+                            tool_deadline_ms,
+                            &limits,
+                            cancel,
+                        )
+                        .await;
+                        (index, outcome)
+                    });
+                }
+
+                while let Some((index, outcome)) = outstanding.next().await {
+                    let admitted = &admitted[index];
+                    if cancel.is_cancelled() {
+                        self.emitter.emit(RunEventKind::RunCancelled);
+                        return;
+                    }
+                    let raw = match outcome {
+                        Ok(value) => value,
+                        Err(error) => {
+                            // A tool that reports cancellation cancels the run (exit 8), not
+                            // a tool failure (exit 7).
+                            if error.code() == ErrorCode::Cancelled {
+                                self.emitter.emit(RunEventKind::RunCancelled);
+                            } else {
+                                self.emitter.emit(RunEventKind::RunFailed { error });
+                            }
+                            return;
                         }
-                        return;
-                    }
-                };
+                    };
 
-                // Transform. A refusal never leaks raw output (R20).
-                let output = match self.transform.transform(&raw, call) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        self.emitter.emit(RunEventKind::RunFailed { error });
-                        return;
-                    }
-                };
+                    // Transform. A refusal never leaks raw output (R20).
+                    let output = match self.transform.transform(&raw, &admitted.call) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            self.emitter.emit(RunEventKind::RunFailed { error });
+                            return;
+                        }
+                    };
 
-                let result = ToolResult {
-                    call_id: call.id.clone(),
-                    output,
-                    meta: None,
-                };
+                    let result = ToolResult {
+                        call_id: admitted.call.id.clone(),
+                        output,
+                        meta: None,
+                    };
 
-                // Append (transformed result only) and account.
-                self.session.append(SessionEntry {
-                    timestamp_ms: now_ms(self.clock.as_ref()),
-                    kind: SessionEntryKind::ToolResult(result.clone()),
-                });
-                messages.push(Message::tool_result(result.clone()));
-                self.emitter.emit(RunEventKind::ToolFinished {
-                    call_id: call.id.clone(),
-                    tool_name: call.name.clone(),
-                    result,
-                });
-                total_tool_calls += 1;
+                    // Append (transformed result only) and account. Commit order is declared
+                    // order (R26/D14), whatever the completion order was.
+                    self.session.append(SessionEntry {
+                        timestamp_ms: now_ms(self.clock.as_ref()),
+                        kind: SessionEntryKind::ToolResult(result.clone()),
+                    });
+                    messages.push(Message::tool_result(result.clone()));
+                    self.emitter.emit(RunEventKind::ToolFinished {
+                        call_id: admitted.call.id.clone(),
+                        tool_name: admitted.call.name.clone(),
+                        result,
+                    });
+                    total_tool_calls += 1;
+                }
             }
 
             turns += 1;
@@ -590,15 +681,17 @@ fn with_canonical_resource(
     }
 }
 
-/// Run one tool call, enforcing the per-tool deadline when configured (R23).
+/// Run one tool call, enforcing the per-tool deadline when configured (R23). Takes owned-by-the-
+/// caller values only, so a concurrent wave can hold one of these per call without borrowing the
+/// loop.
 async fn execute_with_deadline(
     tool: &dyn Tool,
     call: &ToolCall,
-    request: &RunRequest,
+    tool_deadline_ms: Option<u64>,
     limits: &ResourceLimits,
     cancel: CancellationToken,
 ) -> Result<serde_json::Value, Error> {
-    match request.limits.tool_deadline_ms {
+    match tool_deadline_ms {
         Some(ms) => {
             match tokio::time::timeout(
                 Duration::from_millis(ms),

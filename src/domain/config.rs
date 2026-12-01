@@ -41,6 +41,9 @@ pub enum SessionStoreKind {
 pub struct Limits {
     pub max_turns: Option<u64>,
     pub max_tool_calls: Option<u64>,
+    /// Maximum tool calls in flight at once (R23). `None` = the default cap (4); `Some(1)` is
+    /// serial execution; `Some(0)` is a configuration error.
+    pub max_outstanding_calls: Option<u64>,
     pub approval_wait_ms: u64,
     pub run_deadline_ms: Option<u64>,
     pub tool_deadline_ms: Option<u64>,
@@ -51,6 +54,7 @@ impl Default for Limits {
         Self {
             max_turns: None,
             max_tool_calls: None,
+            max_outstanding_calls: None,
             approval_wait_ms: 60_000,
             run_deadline_ms: None,
             tool_deadline_ms: None,
@@ -103,6 +107,7 @@ pub struct ConfigOverrides {
     pub session_store: Option<SessionStoreKind>,
     pub max_turns: Option<u64>,
     pub max_tool_calls: Option<u64>,
+    pub max_outstanding_calls: Option<u64>,
     pub approval_wait_ms: Option<u64>,
     pub run_deadline_ms: Option<u64>,
     pub tool_deadline_ms: Option<u64>,
@@ -124,6 +129,7 @@ impl AppConfig {
         let mut session_store = None;
         let mut max_turns = None;
         let mut max_tool_calls = None;
+        let mut max_outstanding_calls = None;
         let mut approval_wait_ms = None;
         let mut run_deadline_ms = None;
         let mut tool_deadline_ms = None;
@@ -148,6 +154,9 @@ impl AppConfig {
             if max_tool_calls.is_none() {
                 max_tool_calls = overrides.max_tool_calls;
             }
+            if max_outstanding_calls.is_none() {
+                max_outstanding_calls = overrides.max_outstanding_calls;
+            }
             if approval_wait_ms.is_none() {
                 approval_wait_ms = overrides.approval_wait_ms;
             }
@@ -171,6 +180,7 @@ impl AppConfig {
             limits: Limits {
                 max_turns,
                 max_tool_calls,
+                max_outstanding_calls,
                 approval_wait_ms: approval_wait_ms.unwrap_or(defaults.approval_wait_ms),
                 run_deadline_ms,
                 tool_deadline_ms,
