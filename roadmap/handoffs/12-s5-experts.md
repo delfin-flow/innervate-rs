@@ -2,6 +2,9 @@
 
 ## Delivered
 
+Implementation commit: `5f834fc` (`feat(experts): reasoning-only expert tools with $meta usage
+roll-up (S5, D10/R31/D16)`).
+
 - **Domain profile.** `domain/expert.rs` defines `ExpertProfile { name, charter, not_for,
   system_prompt, selection, max_material_bytes, max_output_bytes, timeout_ms }` with
   `tool_name() -> "expert.<name>"` and `description() -> "<charter>\n\nNot for: <not_for>"`. The

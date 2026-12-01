@@ -284,7 +284,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
   no tool definitions and streams text only; the selection is recorded in the session log. A
   request naming an unregistered provider fails closed (`capability_missing`). S5 composes this
   seam as a `Tool`; no further adapter change is required.
-- **Implemented in S5 (2026-12-01):** `domain/expert.rs` holds the host-owned profile; the
+- **Implemented in S5 (2026-12-01, commit `5f834fc`):** `domain/expert.rs` holds the host-owned profile; the
   `[[expert]]` config tables become `expert.<name>` tools (`components/tools/expert.rs`), each one
   a single `ModelRequest` with an empty catalogue, the profile's selection, no continuation state
   and a byte-capped answer. The published description is the charter plus a mandatory "Not for:"
