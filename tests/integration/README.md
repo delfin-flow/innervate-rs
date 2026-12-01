@@ -1,0 +1,67 @@
+# innervate integration tests
+
+A black-box Vitest suite for the compiled `innervate` binary. It spawns the binary as
+subprocesses, speaks the versioned socket protocol directly where needed, and checks exit
+codes, event order, terminal state and process-group behaviour. It never imports application
+source code and never drives a live model.
+
+## Requirements
+
+- Node.js 20 or later
+- pnpm (the repository's package manager)
+- A compiled `innervate` binary
+
+## Run
+
+From this directory:
+
+```sh
+pnpm install
+INNERVATE_BIN=/absolute/path/to/innervate pnpm test
+```
+
+From the repository root, `just integration` builds the binary once and runs this suite
+(`pnpm --dir tests/integration install` once first).
+
+`INNERVATE_BIN` is required. If it is omitted, the suite fails with a direct, actionable
+message. The binary path must be absolute.
+
+Type-check the suite with:
+
+```sh
+npx tsc --noEmit
+```
+
+## Isolation and safety
+
+Each test creates its own temp root and its own `XDG_RUNTIME_DIR` (isolating the control
+socket and keeping socket paths short). Daemons are started per test and killed in a
+`finally`/`afterAll` cleanup. Readiness is established by a socket handshake, never `sleep`.
+Tests assert protocol event order and terminal state, never timings; the only bounded polls
+are for process reaping (a liveness property, not an event-ordering assertion).
+
+## What the suite covers
+
+- **CLI surface (R1)** — help/version, the exit-code table (usage 2, config 3, not-running 4,
+  policy-denied 5, approval 6, tool-failure 7, cancelled 8), missing prompt, bad config.
+- **Daemon (R2/R3/R4)** — start, second-start refusal, stale-socket reclaim, symlink refusal,
+  clean shutdown unlinks the socket.
+- **Run + streaming (R24)** — stdout/stderr separation, `--json` NDJSON with `schema_version`,
+  `capability_missing` vs `policy_denied` vs `approval_required`, redaction.
+- **Protocol (R5/R6)** — version negotiation (`unsupported_version`), oversized-frame
+  rejection, `runs.attach` reconnect (mid-run and finished), `run_not_found`.
+- **Approvals (R20)** — approved / denied / expired / client-gone, all fail closed.
+- **Process groups (R16)** — cancelling a run kills the whole process group (grandchild dies);
+  `stop` reaps in-flight runs.
+
+## Note-03 provider
+
+The runtime under test uses a deterministic demo provider and a demo tool catalogue
+(`echo`, `secret`, `slow`, `spawn`) — the note-03 stand-in for the real `genai` adapter and
+tool set. The demo prompt grammar is:
+
+| Prompt | Behaviour |
+| --- | --- |
+| `TEXT <s>` | one `text_delta` of `<s>`, then `run_finished` |
+| `TOOL <name> <json>` | one tool call to `<name>` with `<json>`, then (after the tool result) `text_delta("done")` and `run_finished` |
+| anything else | `text_delta("demo")`, then `run_finished` |
