@@ -101,6 +101,7 @@ async fn socket_path_replays_the_in_process_suite() {
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         Arc::new(MemorySession::default()),
+        Arc::new(FakeFs),
     );
 
     let approvals = Arc::new(ApprovalBridge::new());

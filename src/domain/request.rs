@@ -30,4 +30,8 @@ pub struct RunRequest {
     pub budget: Budget,
     pub limits: Limits,
     pub provider_details: Value,
+    /// The base directory a relative resource path is resolved against (R14). `None` lets the
+    /// filesystem facade use the process working directory; a host embedding the library sets it
+    /// explicitly so a relative path never depends on how the process was started.
+    pub cwd: Option<String>,
 }

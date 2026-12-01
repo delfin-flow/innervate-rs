@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::approval::ApprovalSource;
 use crate::contracts::clock::Clock;
+use crate::contracts::fs::Fs;
 use crate::contracts::policy::Policy;
 use crate::contracts::provider::{Provider, ProviderEvent};
 use crate::contracts::run_service::{RunEventStream, RunService};
@@ -25,13 +26,14 @@ use crate::contracts::session::Session;
 use crate::contracts::tool::Tool;
 use crate::contracts::transform::Transform;
 use crate::domain::approval::{ApprovalId, ApprovalOutcome, ApprovalRequest};
+use crate::domain::effect::Effect;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::{RunEvent, RunEventKind, RunOutcome, StopReason};
 use crate::domain::message::Message;
-use crate::domain::policy::PolicyDecision;
+use crate::domain::policy::{PolicyDecision, ResourceLimits};
 use crate::domain::request::{ModelRequest, RunRequest};
 use crate::domain::session::{SessionEntry, SessionEntryKind};
-use crate::domain::tool::{ToolCall, ToolResult};
+use crate::domain::tool::{ToolArguments, ToolCall, ToolResult};
 use crate::domain::usage::Usage;
 
 /// The run loop: provider + policy + transform + approval + clock + session, wired once
@@ -43,6 +45,7 @@ pub struct RunLoop {
     approval: Arc<dyn ApprovalSource>,
     clock: Arc<dyn Clock>,
     session: Arc<dyn Session>,
+    fs: Arc<dyn Fs>,
 }
 
 impl RunLoop {
@@ -53,6 +56,7 @@ impl RunLoop {
         approval: Arc<dyn ApprovalSource>,
         clock: Arc<dyn Clock>,
         session: Arc<dyn Session>,
+        fs: Arc<dyn Fs>,
     ) -> Self {
         Self {
             provider,
@@ -61,6 +65,7 @@ impl RunLoop {
             approval,
             clock,
             session,
+            fs,
         }
     }
 }
@@ -76,6 +81,7 @@ impl RunService for RunLoop {
             approval: Arc::clone(&self.approval),
             clock: Arc::clone(&self.clock),
             session: Arc::clone(&self.session),
+            fs: Arc::clone(&self.fs),
             emitter: Emitter::new(tx),
         };
 
@@ -96,6 +102,7 @@ struct Driver {
     approval: Arc<dyn ApprovalSource>,
     clock: Arc<dyn Clock>,
     session: Arc<dyn Session>,
+    fs: Arc<dyn Fs>,
     emitter: Emitter,
 }
 
@@ -299,8 +306,27 @@ impl Driver {
                     }
                 }
 
+                // Canonicalise the resource, then authorise it (R14/R15). No path is ever
+                // authorised as the model spelled it.
+                let resource = match canonical_resource(self.fs.as_ref(), call, &request).await {
+                    Ok(resource) => resource,
+                    Err(error) => {
+                        // A resource that cannot be resolved is a typed refusal: never a
+                        // fall-through to execution (R20).
+                        self.emitter.emit(RunEventKind::RunFailed { error });
+                        return;
+                    }
+                };
+                let effect = request
+                    .tools
+                    .get(&call.name)
+                    .map(|tool| tool.effect())
+                    .unwrap_or_else(Effect::read_only);
+
                 // Authorise.
-                let decision = self.policy.authorize(call, &request.policy);
+                let decision =
+                    self.policy
+                        .authorize(call, effect, resource.as_deref(), &request.policy);
                 self.session.append(SessionEntry {
                     timestamp_ms: now_ms(self.clock.as_ref()),
                     kind: SessionEntryKind::PolicyDecision {
@@ -352,8 +378,16 @@ impl Driver {
                     tool_name: call.name.clone(),
                 });
 
-                let raw = match execute_with_deadline(tool.as_ref(), call, &request, cancel.clone())
-                    .await
+                let limits = request.policy.resource_limits();
+                let call = &with_canonical_resource(call, resource.as_deref());
+                let raw = match execute_with_deadline(
+                    tool.as_ref(),
+                    call,
+                    &request,
+                    &limits,
+                    cancel.clone(),
+                )
+                .await
                 {
                     Ok(value) => value,
                     Err(error) => {
@@ -434,18 +468,61 @@ impl Driver {
     }
 }
 
+/// The argument name a tool family declares as its resource (R12: one resource domain per tool).
+const RESOURCE_FIELD: &str = "path";
+
+/// R14 step 2: resolve the call's resource **before** any authorisation, so the policy decides on
+/// the object the facade will open and not on the string the model produced (R15). A call with no
+/// resource field is not a resource operation and yields `None`.
+async fn canonical_resource(
+    fs: &dyn Fs,
+    call: &ToolCall,
+    request: &RunRequest,
+) -> Result<Option<String>, Error> {
+    let Some(path) = call
+        .arguments
+        .as_value()
+        .get(RESOURCE_FIELD)
+        .and_then(|value| value.as_str())
+    else {
+        return Ok(None);
+    };
+    let canonical = fs
+        .canonicalize(path, request.cwd.as_deref(), request.policy.follow_symlinks)
+        .await?;
+    Ok(Some(canonical))
+}
+
+/// Hand the tool the canonical resource, not the model's spelling of it: a re-resolution would
+/// reopen the TOCTOU window the canonicalisation exists to close (R15).
+fn with_canonical_resource(call: &ToolCall, resource: Option<&str>) -> ToolCall {
+    let Some(resource) = resource else {
+        return call.clone();
+    };
+    let mut value = call.arguments.as_value().clone();
+    if let Some(object) = value.as_object_mut() {
+        object.insert(RESOURCE_FIELD.to_string(), json!(resource));
+    }
+    ToolCall {
+        id: call.id.clone(),
+        name: call.name.clone(),
+        arguments: ToolArguments::from_json(value),
+    }
+}
+
 /// Run one tool call, enforcing the per-tool deadline when configured (R23).
 async fn execute_with_deadline(
     tool: &dyn Tool,
     call: &ToolCall,
     request: &RunRequest,
+    limits: &ResourceLimits,
     cancel: CancellationToken,
 ) -> Result<serde_json::Value, Error> {
     match request.limits.tool_deadline_ms {
         Some(ms) => {
             match tokio::time::timeout(
                 Duration::from_millis(ms),
-                tool.execute(&call.arguments, cancel),
+                tool.execute(&call.arguments, limits, cancel),
             )
             .await
             {
@@ -456,7 +533,7 @@ async fn execute_with_deadline(
                 )),
             }
         }
-        None => tool.execute(&call.arguments, cancel).await,
+        None => tool.execute(&call.arguments, limits, cancel).await,
     }
 }
 

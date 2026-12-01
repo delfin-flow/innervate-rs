@@ -22,7 +22,7 @@ use crate::domain::approval::{ApprovalOutcome, ApprovalRequest};
 use crate::domain::effect::Effect;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::StopReason;
-use crate::domain::policy::{PolicyDecision, PolicySnapshot};
+use crate::domain::policy::{PolicyDecision, PolicySnapshot, ResourceLimits};
 use crate::domain::request::ModelRequest;
 use crate::domain::tool::{ToolArguments, ToolCall, ToolId};
 
@@ -199,6 +199,7 @@ impl Tool for FakeTool {
     fn execute<'a>(
         &'a self,
         _arguments: &'a ToolArguments,
+        _limits: &'a ResourceLimits,
         cancel: CancellationToken,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, Error>> + Send + 'a>>
     {
@@ -256,8 +257,128 @@ impl FakePolicy {
 }
 
 impl Policy for FakePolicy {
-    fn authorize(&self, _call: &ToolCall, _snapshot: &PolicySnapshot) -> PolicyDecision {
+    fn authorize(
+        &self,
+        _call: &ToolCall,
+        _effect: Effect,
+        _resource: Option<&str>,
+        _snapshot: &PolicySnapshot,
+    ) -> PolicyDecision {
         self.decision.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FakeFs — a lexical-only `Fs` for suites that never touch the OS.
+// ---------------------------------------------------------------------------
+
+/// A deterministic `Fs` double: `canonicalize` is lexical (joins `base`, normalises, refuses an
+/// escaping `..`), and every data operation fails closed. The conformance suites use it so the
+/// loop's canonicalise-then-authorise stage is exercised with no filesystem dependency; the real
+/// facade is covered by its own tests and the R30 fixture family.
+pub struct FakeFs;
+
+impl crate::contracts::fs::Fs for FakeFs {
+    fn canonicalize<'a>(
+        &'a self,
+        path: &'a str,
+        base: Option<&'a str>,
+        _follow_symlinks: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, Error>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let joined = match base {
+                Some(base) if !path.starts_with('/') => {
+                    let base = crate::domain::policy::normalise(std::path::Path::new(base))
+                        .ok_or_else(|| {
+                            Error::with_detail(
+                                ErrorCode::Internal,
+                                json!({ "kind": "invalid_base" }),
+                            )
+                        })?;
+                    let joined = std::path::Path::new(&base).join(path);
+                    let normal = crate::domain::policy::normalise(&joined).ok_or_else(|| {
+                        Error::with_detail(
+                            ErrorCode::PolicyDenied,
+                            json!({ "kind": "path_escape" }),
+                        )
+                    })?;
+                    if !normal.starts_with(&base) {
+                        return Err(Error::with_detail(
+                            ErrorCode::PolicyDenied,
+                            json!({ "kind": "path_escape" }),
+                        ));
+                    }
+                    normal
+                }
+                _ => std::path::PathBuf::from(path),
+            };
+            crate::domain::policy::normalise(&joined)
+                .map(|p| p.to_string_lossy().into_owned())
+                .ok_or_else(|| {
+                    Error::with_detail(ErrorCode::PolicyDenied, json!({ "kind": "path_escape" }))
+                })
+        })
+    }
+
+    fn read<'a>(
+        &'a self,
+        _path: &'a str,
+        _max_bytes: Option<u64>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, Error>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            Err(Error::with_detail(
+                ErrorCode::ToolFailed,
+                json!({ "kind": "fake_fs_read" }),
+            ))
+        })
+    }
+
+    fn write<'a>(
+        &'a self,
+        _path: &'a str,
+        _data: &'a [u8],
+        _max_bytes: Option<u64>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send + 'a>> {
+        Box::pin(async move {
+            Err(Error::with_detail(
+                ErrorCode::ToolFailed,
+                json!({ "kind": "fake_fs_write" }),
+            ))
+        })
+    }
+
+    fn list<'a>(
+        &'a self,
+        _path: &'a str,
+        _max_entries: Option<u64>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<String>, Error>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            Err(Error::with_detail(
+                ErrorCode::ToolFailed,
+                json!({ "kind": "fake_fs_list" }),
+            ))
+        })
+    }
+
+    fn stat<'a>(
+        &'a self,
+        _path: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<crate::contracts::fs::FsStat, Error>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            Err(Error::with_detail(
+                ErrorCode::ToolFailed,
+                json!({ "kind": "fake_fs_stat" }),
+            ))
+        })
     }
 }
 

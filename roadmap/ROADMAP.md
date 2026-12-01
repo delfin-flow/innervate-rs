@@ -2,16 +2,17 @@
 
 ## Current state
 
-The process model is complete (S3): one binary is both runtime and client, the versioned control
-socket and the daemon run with a single-instance guard, config/policy loading is live, and the gate
-is green on both suites — `just check` and `just integration` (TypeScript, 6 files / 30 tests).
-What ships today is the **demo** provider and a **demo** tool catalogue (`echo`, `secret`, `slow`,
-`spawn`); the real provider adapter, the concrete tools, confinement and persistence are next.
-No card is in progress.
+The tool layer has started (S4a): the narrow `fs.*` family (`fs.list`, `fs.stat`, `fs.read`,
+`fs.write`, `fs.write_tmp`) executes through the `Fs` contract behind a dirfd-relative `cap-std`
+facade, the run loop canonicalises a resource before authorising it, and the host-owned snapshot
+now carries allowed roots, byte/entry caps and the symlink rule. The gate is green on both suites —
+`just check` (86 Rust tests, including the R30 security fixture family) and `just integration`
+(TypeScript, 7 files / 34 tests). The **demo** provider and the demo tools (`echo`, `secret`, `slow`,
+`spawn`) are still registered as stand-ins.
 
 S4 was too large for one focused run and is decomposed into S4a–S4g, one card per coherent
-capability (each carries its own hand-off note). **S4a is next**; S4b/S4c build on the policy
-extension S4a lands, and S4d builds on S4a+S4b. S4e, S4f and S4g are independent of the tools.
+capability (each carries its own hand-off note). **S4b is next**; S4c builds on the same policy
+extension, and S4d builds on S4a+S4b. S4e, S4f and S4g are independent of the tools.
 
 ## Story cards
 
@@ -20,7 +21,7 @@ extension S4a lands, and S4d builds on S4a+S4b. S4e, S4f and S4g are independent
 | ✅ | S1 — Provider spike | ADOPT/OWN verdict for the provider path | report stem `2026-12-01-01-…`; D6 updated |
 | ✅ | S2 — Initialize the repo | JigsawFlow shape, contracts, boot, run loop + fake provider, hygiene guard | `just check` green; first commit is the whole shape (R7); log `01`–`02` |
 | ✅ | S3 — CLI surface + socket + TS suite | `--start`/client split, versioned socket protocol, single-instance guard, `tests/integration` pnpm package | `just check` + `just integration` green; log `03` |
-| ⬜ | S4a — `fs.*` tools + `Fs` facade + policy roots/limits | file tools behind dirfd access, canonicalise-then-authorise, byte/entry caps | R11–R15, R20; R30 fs fixtures |
+| ✅ | S4a — `fs.*` tools + `Fs` facade + policy roots/limits | file tools behind dirfd access, canonicalise-then-authorise, byte/entry caps | R11–R15, R20; R30 fs fixtures |
 | ⬜ | S4b — `process.run` + `git.read` + process supervisor | argv-only (no shell), executable allow-list, group kill on cancel, capped streams | R16, R23; grandchild reaping test |
 | ⬜ | S4c — `http.get` + network facade | connect-time egress (pinned address, no proxies, no redirects), body cap | R18; R30 network fixtures |
 | ⬜ | S4d — Landlock confinement | kernel ruleset at the resource boundary, honest ABI probe, fail closed | R15; docs + decision entry |
@@ -38,10 +39,10 @@ are a separate, private artifact referenced by stem only.
 | `01-s1-provider-spike.md` | S1 — provider spike verdict (ADOPT `genai`, contract owns the accumulator) |
 | `02-s2-initialize-repo.md` | S2 — the JigsawFlow shape and the deferred scope boundary (D7) |
 | `03-s3-cli-socket-ts-suite.md` | S3 — process model, wire protocol, approvals over the socket, TS suite |
+| `04-s4a-fs-tools.md` | S4a — the `fs.*` family, the dirfd-relative facade, the policy roots/limits |
 
-The S4a–S4g model notes are queued in run order (stems):
-`2026-12-01-01-flash-innervate-s4a-fs-tools-policy`,
-`…-02-flash-innervate-s4b-process-git-tools`,
+The S4b–S4g model notes are queued in run order (stems):
+`2026-12-01-02-flash-innervate-s4b-process-git-tools`,
 `…-03-flash-innervate-s4c-http-tool`,
 `…-04-flash-innervate-s4d-landlock`,
 `…-05-flash-innervate-s4e-genai-adapter`,

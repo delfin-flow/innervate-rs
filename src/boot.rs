@@ -11,13 +11,16 @@ use crate::components::approval_bridge::ApprovalBridge;
 use crate::components::run_loop::RunLoop;
 use crate::components::runtime::Runtime;
 use crate::components::session::MemorySession;
+use crate::components::tools::fs::fs_tools;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
+use crate::contracts::fs::Fs;
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::Session;
 use crate::domain::error::Error;
 use crate::facades::clock::SystemClock;
 use crate::facades::demo::{demo_catalog, DemoProvider, DemoTransform, SnapshotPolicy};
+use crate::facades::fs::RealFs;
 use crate::registry::app;
 
 /// Register the foundation capabilities available in this milestone.
@@ -26,6 +29,12 @@ pub fn bootstrap() -> Result<(), Error> {
     let session = Arc::new(MemorySession::default()) as Arc<dyn Session>;
     let bridge = Arc::new(ApprovalBridge::new());
 
+    // R15: the fs facade is the only place the file system is touched; the tools execute through
+    // the contract, and the loop canonicalises and authorises every resource before them.
+    let fs_impl = RealFs::new(RealFs::default_temp_root())?;
+    let temp_root = fs_impl.temp_root().to_path_buf();
+    let fs: Arc<dyn Fs> = Arc::new(fs_impl);
+
     let run_service: Arc<dyn RunService> = Arc::new(RunLoop::new(
         Arc::new(DemoProvider),
         Arc::new(SnapshotPolicy),
@@ -33,17 +42,26 @@ pub fn bootstrap() -> Result<(), Error> {
         bridge.clone() as Arc<dyn ApprovalSource>,
         clock.clone(),
         session.clone(),
+        fs.clone(),
     ));
+
+    // The published catalogue: the demo stand-ins stay registered (the black-box suite asserts
+    // them) beside the real narrow `fs.*` family (R12).
+    let mut tools = demo_catalog();
+    for tool in fs_tools(fs.clone(), temp_root) {
+        tools = tools.with(tool);
+    }
 
     let runtime = Runtime::new(
         run_service.clone(),
         bridge.clone() as Arc<dyn ApprovalRegistry>,
-        demo_catalog(),
+        tools,
         crate::facades::random::hex(8),
     );
 
-    app::register(clock);
-    app::register(session);
+    app::register(clock.clone());
+    app::register(session.clone());
+    app::register(fs);
     app::register(bridge.clone() as Arc<dyn ApprovalSource>);
     app::register(bridge as Arc<dyn ApprovalRegistry>);
     app::register(run_service);
@@ -65,5 +83,9 @@ mod tests {
         assert!(app::get::<Arc<dyn ApprovalSource>>().is_ok());
         assert!(app::get::<Arc<dyn ApprovalRegistry>>().is_ok());
         assert!(app::get::<Runtime>().is_ok());
+        assert!(
+            app::get::<Arc<dyn Fs>>().is_ok(),
+            "the fs facade is registered"
+        );
     }
 }

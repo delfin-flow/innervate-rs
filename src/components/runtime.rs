@@ -399,6 +399,7 @@ impl RuntimeState {
             budget: budget_from_limits(&self.limits),
             limits: self.limits.clone(),
             provider_details: json!({}),
+            cwd: None,
         };
 
         let record = Arc::new(RunRecord::new(run_id.clone()));

@@ -30,6 +30,7 @@ fn request(tools: ToolCatalog) -> RunRequest {
         budget: Budget::default(),
         limits: Limits::default(),
         provider_details: json!({}),
+        cwd: None,
     }
 }
 
@@ -54,6 +55,7 @@ fn loop_with(
         Arc::new(approval),
         Arc::new(FakeClock::at_unix_ms(0)),
         session,
+        Arc::new(FakeFs),
     )
 }
 

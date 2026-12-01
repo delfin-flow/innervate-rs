@@ -48,10 +48,14 @@ innervate cancel <run_id>  # cancel one run
 innervate stop             # shut the runtime down
 ```
 
-This milestone ships a deterministic **demo provider** (`TEXT <s>` / `TOOL <name> <json>`) and a
-demo tool catalogue (`echo`, `secret`, `slow`, `spawn`) as stand-ins for the real `genai` adapter and
-concrete tools. Configuration lives in `$XDG_CONFIG_HOME/innervate/config.toml`; credentials are read
-from the environment (`INNERVATE_PROVIDER_KEY`), never from the file.
+This milestone ships a deterministic **demo provider** (`TEXT <s>` / `TOOL <name> <json>`) and keeps
+the demo tool catalogue (`echo`, `secret`, `slow`, `spawn`) registered as a stand-in for the real
+`genai` adapter. The first real capability family is the narrow **`fs.*`** set (`fs.list`, `fs.stat`,
+`fs.read`, `fs.write`, `fs.write_tmp`), executed through the `Fs` contract behind a dirfd-relative
+facade; the run's policy profile decides its roots, byte/entry caps and symlink behaviour.
+Configuration lives in `$XDG_CONFIG_HOME/innervate/config.toml`; credentials are read from the
+environment (`INNERVATE_PROVIDER_KEY`), never from the file. Every dependency is justified in
+`docs/reference.md` (R10).
 
 ## Where to read next
 

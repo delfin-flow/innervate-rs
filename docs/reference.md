@@ -74,25 +74,53 @@ The policy profile (referenced above) is the host-owned, immutable-for-the-run s
 
 ```toml
 # policy.toml — all fields optional
-read_only = false
-allowed_tools = ["echo", "secret"]   # absent = all registered tools allowed
+read_only = false                    # true denies every non-read-only tool
+allowed_tools = ["fs.read", "fs.list"]   # absent = all registered tools allowed
 require_approval = false
 network_allowed = false
 credentials_allowed = false
+
+# Resource rules for the `fs.*` tools (R13/R15). Absolute paths only: a relative root never
+# matches a canonical resource, so it denies (fail closed).
+allowed_roots = ["/srv/work"]        # absent = no resource rule
+max_read_bytes = 262144              # a larger read fails with `read_cap_exceeded`
+max_write_bytes = 262144             # a larger write fails with `write_cap_exceeded`
+max_list_entries = 200               # default 1000 when unset
+follow_symlinks = false              # default false: a symlink component is refused
 ```
 
-## Note-03 provider and tools
+The rules are applied in the loop **before** the tool runs: the resource path is canonicalised
+against the run's base directory, a `..` that escapes it is refused, then the snapshot decides
+(`policy_denied` is a different outcome from a tool failure, R5/R20).
 
-This milestone ships the deterministic **demo provider** and a **demo tool catalogue** (`echo`,
-`secret`, `slow`, `spawn`) — the stand-in for the real `genai` adapter and the concrete tool set
-(`fs.*`, `process.run`, `git.read`, `http.get`), which land in the next milestone together with
-their facades and confinement. The demo provider maps the prompt to a script:
+## Provider and tools
+
+This milestone still ships the deterministic **demo provider** — the stand-in for the real `genai`
+adapter — and keeps the **demo tool catalogue** (`echo`, `secret`, `slow`, `spawn`) registered
+beside the first real family. The demo provider maps the prompt to a script:
 
 | Prompt | Behaviour |
 |---|---|
 | `TEXT <s>` | one `text_delta` of `<s>`, then `run_finished` |
 | `TOOL <name> <json>` | one tool call to `<name>`, then (after the result) `text_delta("done")` and `run_finished` |
 | anything else | `text_delta("demo")`, then `run_finished` |
+
+### `fs.*` (the first real tool family)
+
+One verb over one resource domain each, executed through the `Fs` contract behind the
+`facades/fs.rs` facade (dirfd-relative `cap-std` access — R15):
+
+| Tool | Effect | Arguments | Result |
+|---|---|---|---|
+| `fs.list` | read-only | `path` | `path`, `entries` (sorted), `count` |
+| `fs.stat` | read-only | `path` | `path`, `exists`, `is_file`, `is_dir`, `size_bytes` |
+| `fs.read` | read-only | `path` | `path`, `contents` (UTF-8, lossy), `size_bytes` |
+| `fs.write` | write | `path`, `contents` | `path`, `bytes_written` |
+| `fs.write_tmp` | write | `contents` | `path` (inside the run temp dir), `bytes_written` |
+
+Schemas are strict: a missing or unknown field is `tool_invalid_input`. The run loop canonicalises
+the `path` argument and authorises the result before the tool executes, and hands the tool the
+canonical path. `process.run`, `git.read`, `http.get` and Landlock confinement are still to come.
 
 ## Platform
 
@@ -111,9 +139,10 @@ src/
   contracts/           Provider, Tool, Policy, Transform, Transport, Session, Clock, Fs, Config,
                        ApprovalSource/ApprovalRegistry, RunService
   facades/             clock, socket (transport + runtime dir + lock), config/policy loader,
-                       demo provider + tools, random (the OS seam; `unsafe` lives only here)
+                       fs (cap-std, the only file-system touch), demo provider + tools, random
+                       (the OS seam; `unsafe` lives only here)
   components/          run loop (state machine), fragment accumulator, session storage,
-                       approval bridge, runtime (daemon), client
+                       approval bridge, runtime (daemon), client, tools (`fs.*`)
   commands/            CLI surface, one module per subcommand, thin handlers
   registry.rs          the singleton registry (define_registry!)
   boot.rs              the only place that constructs and registers
@@ -135,6 +164,7 @@ roadmap/               ROADMAP.md + handoffs/
 | `clap` | the CLI surface (R1): derive-based parsing of the full command set |
 | `toml` | the config file and policy profile (R13/R21) |
 | `libc` | `flock` (advisory lock) and process-group signalling — std exposes neither |
+| `cap-std` | dirfd-relative (capability-relative) file-system access for the `fs.*` tools — the checks apply to the object actually opened (R15) |
 | `assert_cmd` + `predicates` (dev) | the Rust binary surface lock (R29) |
 
 ## Exit codes (R1)

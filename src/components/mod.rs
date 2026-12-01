@@ -8,6 +8,7 @@ pub mod client;
 pub mod run_loop;
 pub mod runtime;
 pub mod session;
+pub mod tools;
 
 #[cfg(test)]
 mod tests;

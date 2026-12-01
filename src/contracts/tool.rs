@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::domain::effect::Effect;
 use crate::domain::error::Error;
+use crate::domain::policy::ResourceLimits;
 use crate::domain::tool::{ToolArguments, ToolId};
 
 /// A capability the host registered and exposed to the model.
@@ -23,11 +24,13 @@ pub trait Tool: Send + Sync {
     /// Execute with validated arguments, returning the raw output.
     ///
     /// The implementation validates `arguments` against [`Tool::input_schema`] and returns
-    /// `tool_invalid_input` on mismatch (R22). The loop passes the raw output through the
-    /// transform before the model sees it (R14/R15).
+    /// `tool_invalid_input` on mismatch (R22). `limits` carries the run's host-owned byte/entry
+    /// caps (R13), so a tool never invents its own authority. The loop passes the raw output
+    /// through the transform before the model sees it (R14/R15).
     fn execute<'a>(
         &'a self,
         arguments: &'a ToolArguments,
+        limits: &'a ResourceLimits,
         cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>>;
 }

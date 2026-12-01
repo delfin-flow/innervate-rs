@@ -35,6 +35,7 @@ that amends any of them.
 | D5 | name |
 | D6 | provider contract + spike verdict (`ADOPT genai`) |
 | D7 | milestone scope boundary (what the first commit defers) |
+| D8 | canonicalise before authorise; caps ride the snapshot |
 
 ## reference.md
 
@@ -42,8 +43,8 @@ that amends any of them.
 |---|---|
 | Command set, flags, JSON output | `## CLI surface` |
 | Single instance, socket, framing, handshake, requests, approvals | `## Runtime and protocol` |
-| Config file, precedence, policy profile | `## Configuration` |
-| Demo provider and demo tool catalogue (Note-03) | `## Note-03 provider and tools` |
+| Config file, precedence, policy profile (incl. resource rules) | `## Configuration` |
+| Provider, demo catalogue and the `fs.*` family | `## Provider and tools` |
 | Platform limits | `## Platform` |
 | Source tree | `## Shape` |
 | Crates and why each is there | `## Dependencies` |

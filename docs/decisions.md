@@ -5,6 +5,26 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D8 — Resources are canonicalised before authorisation; caps ride the snapshot
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** a tool call's resource (`path`) is resolved to a canonical absolute path by the
+  `Fs` contract **before** the policy decides, the policy receives that canonical resource plus the
+  tool's declared effect, and the tool then executes on the canonical path. Byte/entry caps travel
+  from the `PolicySnapshot` into `Tool::execute` as `ResourceLimits`; the facade applies them while
+  reading, never after buffering.
+- **Why:** R15 is explicit that a string check does not make `fs.read` safe — symlinks, `..`,
+  mount points and TOCTOU survive it. Authorising the canonical resource and opening the object
+  dirfd-relative (`cap-std`) makes the check and the open refer to the same object. Caps in the
+  snapshot keep the per-run host data the single source of authority: a per-boot facade limit would
+  be a second authority that silently diverges from the profile.
+- **What it forecloses:** tools that open paths on their own authority; a policy engine that only
+  sees the model's spelling of a path; and per-tool limit configuration that bypasses the profile.
+  Relative paths may not climb above the run's base directory; absolute paths are decided by
+  `allowed_roots` alone (`None` = no resource rule, the documented permissive default).
+
+---
+
 ## D7 — Milestone scope boundary (first commit)
 
 - **Date:** 2026-12-01 · **Status:** accepted

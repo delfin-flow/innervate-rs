@@ -32,6 +32,8 @@ clap = { version = "4", features = ["derive"] }
 toml = "0.8"
 # Advisory lock (flock) and process-group signalling (R3/R16). std exposes neither.
 libc = "0.2"
+# R15: dirfd-relative (capability-relative) filesystem access for the `fs.*` tools.
+cap-std = "4"
 
 [dev-dependencies]
 # Declared now so note 03's tests/cli.rs binary suite compiles from the start (R29).

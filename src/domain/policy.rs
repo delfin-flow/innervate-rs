@@ -1,7 +1,14 @@
 //! Policy snapshot (R13) and the decision sum type (never booleans).
+//!
+//! The snapshot is the host-owned data that decides a run: which tools are allowed, whether the
+//! run is read-only, which filesystem roots a resource may live in, and the byte/entry caps a
+//! resource operation may consume. It is fixed at run start and only the host changes it (R13).
+
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::effect::{Effect, EffectClass};
 use super::tool::ToolCall;
 
 /// The outcome of authorising one tool call. A sum type, not a boolean: the three
@@ -13,11 +20,27 @@ pub enum PolicyDecision {
     RequireApproval { reason: String },
 }
 
+/// How many entries a directory listing may return when the host sets no cap. An unbounded
+/// listing is never published to the model, so this is always present in [`ResourceLimits`].
+pub const DEFAULT_LIST_CAP: u64 = 1_000;
+
+/// The per-run byte/entry caps a resource operation may consume (R13), handed to a tool at
+/// execution so the limit comes from the host-owned snapshot rather than the tool's own guess.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResourceLimits {
+    pub max_read_bytes: Option<u64>,
+    pub max_write_bytes: Option<u64>,
+    pub max_list_entries: Option<u64>,
+}
+
 /// Host-owned, immutable-for-the-run policy data (R13).
 ///
 /// The model can never raise its own permissions: this snapshot is fixed at run start
 /// and only the host changes it. `allowed_tools: None` means "all registered tools
 /// allowed, subject to the other rules"; a `Some(list)` restricts to that list.
+/// `allowed_roots: None` means "no resource rules"; a `Some(list)` confines every
+/// filesystem resource to those roots (absolute paths; a relative root never matches a
+/// canonical resource, so it denies — fail closed).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicySnapshot {
     #[serde(default)]
@@ -30,6 +53,21 @@ pub struct PolicySnapshot {
     pub network_allowed: bool,
     #[serde(default)]
     pub credentials_allowed: bool,
+    /// Absolute filesystem roots a resource may live in (R13/R15).
+    #[serde(default)]
+    pub allowed_roots: Option<Vec<String>>,
+    /// Cap on the bytes one `fs.read` may return (R13).
+    #[serde(default)]
+    pub max_read_bytes: Option<u64>,
+    /// Cap on the bytes one `fs.write` may store (R13).
+    #[serde(default)]
+    pub max_write_bytes: Option<u64>,
+    /// Cap on the entries one `fs.list` may return (R13).
+    #[serde(default)]
+    pub max_list_entries: Option<u64>,
+    /// Whether canonicalisation follows symlinks; the default refuses them (R15).
+    #[serde(default)]
+    pub follow_symlinks: bool,
 }
 
 impl PolicySnapshot {
@@ -38,6 +76,24 @@ impl PolicySnapshot {
         self.allowed_tools
             .as_ref()
             .is_none_or(|list| list.iter().any(|t| t == tool_name))
+    }
+
+    /// The byte/entry caps this run grants a resource operation.
+    pub fn resource_limits(&self) -> ResourceLimits {
+        ResourceLimits {
+            max_read_bytes: self.max_read_bytes,
+            max_write_bytes: self.max_write_bytes,
+            max_list_entries: Some(self.max_list_entries.unwrap_or(DEFAULT_LIST_CAP)),
+        }
+    }
+
+    /// Whether an already-canonical, absolute resource may be used (R15). Pure: no I/O, so it
+    /// is unit-testable without the loop or a filesystem.
+    pub fn resource_allowed(&self, resource: &str) -> bool {
+        match &self.allowed_roots {
+            None => true,
+            Some(roots) => roots.iter().any(|root| root_contains(root, resource)),
+        }
     }
 }
 
@@ -56,5 +112,216 @@ impl PolicyDecision {
             };
         }
         PolicyDecision::Allow
+    }
+
+    /// The full host-owned rule set for one call: allowed tools, read-only mode (R13), the
+    /// canonical resource (R14/R15) and approval. Denials are decided before approval.
+    pub fn authorize_call(
+        snapshot: &PolicySnapshot,
+        call: &ToolCall,
+        effect: Effect,
+        resource: Option<&str>,
+    ) -> Self {
+        if let PolicyDecision::Deny { reason } = PolicyDecision::from_snapshot(snapshot, call) {
+            return PolicyDecision::Deny { reason };
+        }
+        if snapshot.read_only && effect.class != EffectClass::ReadOnly {
+            return PolicyDecision::Deny {
+                reason: format!("{} mutates state and the run is read-only", call.name),
+            };
+        }
+        if let Some(resource) = resource {
+            if !snapshot.resource_allowed(resource) {
+                return PolicyDecision::Deny {
+                    reason: "the resource is outside the run's allowed roots".to_string(),
+                };
+            }
+        }
+        PolicyDecision::from_snapshot(snapshot, call)
+    }
+}
+
+/// Whether `root` contains `resource`, both already canonical and absolute. The comparison is
+/// component-wise (so `/srv/rooted` is not inside `/srv/root`) and pure.
+pub fn root_contains(root: &str, resource: &str) -> bool {
+    let (Some(root), Some(resource)) = (normalise(Path::new(root)), normalise(Path::new(resource)))
+    else {
+        return false;
+    };
+    resource.starts_with(&root)
+}
+
+/// Lexically normalise an absolute path: drop `.`, resolve `..` against earlier components.
+/// Returns `None` for a relative path or a path that escapes above the filesystem root — both
+/// are refused rather than guessed at (R20).
+pub fn normalise(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::Prefix(_) => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() || out.as_os_str().is_empty() {
+                    return None;
+                }
+            }
+            Component::Normal(part) => out.push(part),
+        }
+    }
+    if out.is_absolute() {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::tool::{ToolArguments, ToolId};
+    use serde_json::json;
+
+    fn call(name: &str, args: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: ToolId::new("c1"),
+            name: name.to_string(),
+            arguments: ToolArguments::from_json(args),
+        }
+    }
+
+    fn snapshot(roots: &[&str]) -> PolicySnapshot {
+        PolicySnapshot {
+            allowed_roots: Some(roots.iter().map(|r| r.to_string()).collect()),
+            ..PolicySnapshot::default()
+        }
+    }
+
+    #[test]
+    fn defaults_keep_the_permissive_shape_and_deserialise_without_the_new_fields() {
+        let parsed: PolicySnapshot = serde_json::from_value(json!({ "read_only": false })).unwrap();
+        assert_eq!(parsed, PolicySnapshot::default());
+        assert!(parsed.allowed_roots.is_none());
+        assert!(!parsed.follow_symlinks);
+        assert_eq!(parsed.resource_limits().max_read_bytes, None);
+        assert_eq!(
+            parsed.resource_limits().max_list_entries,
+            Some(DEFAULT_LIST_CAP)
+        );
+    }
+
+    #[test]
+    fn roots_are_component_wise_not_string_prefixes() {
+        let policy = snapshot(&["/srv/root"]);
+        assert!(policy.resource_allowed("/srv/root/file.txt"));
+        assert!(policy.resource_allowed("/srv/root"));
+        assert!(!policy.resource_allowed("/srv/rooted/file.txt"));
+        assert!(!policy.resource_allowed("/srv/other"));
+        assert!(!policy.resource_allowed("/srv/root/../etc/passwd"));
+        assert!(!policy.resource_allowed("relative/path"));
+    }
+
+    #[test]
+    fn no_roots_means_no_resource_rule() {
+        let policy = PolicySnapshot::default();
+        assert!(policy.resource_allowed("/anywhere/at/all"));
+    }
+
+    #[test]
+    fn read_only_denies_mutating_tools_and_allows_reads() {
+        let policy = PolicySnapshot {
+            read_only: true,
+            ..PolicySnapshot::default()
+        };
+        let read = call("fs.read", json!({ "path": "/srv/root/a" }));
+        let write = call(
+            "fs.write",
+            json!({ "path": "/srv/root/a", "contents": "x" }),
+        );
+
+        assert_eq!(
+            PolicyDecision::authorize_call(
+                &policy,
+                &read,
+                Effect::read_only(),
+                Some("/srv/root/a")
+            ),
+            PolicyDecision::Allow
+        );
+        assert!(matches!(
+            PolicyDecision::authorize_call(&policy, &write, Effect::write(), Some("/srv/root/a")),
+            PolicyDecision::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn a_resource_outside_the_roots_is_denied_with_a_reason() {
+        let policy = snapshot(&["/srv/root"]);
+        let read = call("fs.read", json!({ "path": "/etc/passwd" }));
+        match PolicyDecision::authorize_call(
+            &policy,
+            &read,
+            Effect::read_only(),
+            Some("/etc/passwd"),
+        ) {
+            PolicyDecision::Deny { reason } => assert!(reason.contains("allowed roots")),
+            other => panic!("expected a denial, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn allowed_tools_is_checked_before_the_resource_rule() {
+        let policy = PolicySnapshot {
+            allowed_tools: Some(vec!["fs.list".to_string()]),
+            allowed_roots: Some(vec!["/srv/root".to_string()]),
+            ..PolicySnapshot::default()
+        };
+        let read = call("fs.read", json!({ "path": "/etc/passwd" }));
+        match PolicyDecision::authorize_call(
+            &policy,
+            &read,
+            Effect::read_only(),
+            Some("/etc/passwd"),
+        ) {
+            PolicyDecision::Deny { reason } => assert!(reason.contains("allowed tools")),
+            other => panic!("expected a denial, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn approval_is_only_returned_when_every_denial_rule_passed() {
+        let policy = PolicySnapshot {
+            require_approval: true,
+            allowed_roots: Some(vec!["/srv/root".to_string()]),
+            ..PolicySnapshot::default()
+        };
+        let read = call("fs.read", json!({ "path": "/srv/root/a" }));
+        assert!(matches!(
+            PolicyDecision::authorize_call(
+                &policy,
+                &read,
+                Effect::read_only(),
+                Some("/srv/root/a")
+            ),
+            PolicyDecision::RequireApproval { .. }
+        ));
+        assert!(matches!(
+            PolicyDecision::authorize_call(
+                &policy,
+                &read,
+                Effect::read_only(),
+                Some("/etc/passwd")
+            ),
+            PolicyDecision::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn normalise_resolves_dot_and_parent_but_refuses_escapes() {
+        assert_eq!(
+            normalise(Path::new("/srv/./root/../root/a")),
+            Some(PathBuf::from("/srv/root/a"))
+        );
+        assert_eq!(normalise(Path::new("/../etc")), None);
+        assert_eq!(normalise(Path::new("relative")), None);
     }
 }

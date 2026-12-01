@@ -28,6 +28,7 @@ fn request(tools: ToolCatalog) -> RunRequest {
         budget: Budget::default(),
         limits: Limits::default(),
         provider_details: json!({}),
+        cwd: None,
     }
 }
 
@@ -50,6 +51,7 @@ async fn library_path_runs_end_to_end() {
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         Arc::new(MemorySession::default()),
+        Arc::new(FakeFs),
     );
 
     let events = loop_
@@ -89,6 +91,7 @@ async fn session_records_transformed_results_only() {
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         session.clone(),
+        Arc::new(FakeFs),
     );
     let _ = loop_
         .run(

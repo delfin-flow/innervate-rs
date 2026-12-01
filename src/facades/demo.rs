@@ -147,9 +147,11 @@ impl Policy for SnapshotPolicy {
     fn authorize(
         &self,
         call: &crate::domain::tool::ToolCall,
+        effect: Effect,
+        resource: Option<&str>,
         snapshot: &PolicySnapshot,
     ) -> PolicyDecision {
-        PolicyDecision::from_snapshot(snapshot, call)
+        PolicyDecision::authorize_call(snapshot, call, effect, resource)
     }
 }
 
@@ -212,6 +214,7 @@ impl Tool for EchoTool {
     fn execute<'a>(
         &'a self,
         args: &'a ToolArguments,
+        _limits: &crate::domain::policy::ResourceLimits,
         _cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
         Box::pin(async move {
@@ -241,6 +244,7 @@ impl Tool for SecretTool {
     fn execute<'a>(
         &'a self,
         _args: &'a ToolArguments,
+        _limits: &crate::domain::policy::ResourceLimits,
         _cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
         Box::pin(async move { Ok(json!({ "secret": "s3cr3t-value-never-leak" })) })
@@ -267,6 +271,7 @@ impl Tool for SlowTool {
     fn execute<'a>(
         &'a self,
         args: &'a ToolArguments,
+        _limits: &crate::domain::policy::ResourceLimits,
         cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
         Box::pin(async move {
@@ -306,6 +311,7 @@ impl Tool for SpawnTool {
     fn execute<'a>(
         &'a self,
         args: &'a ToolArguments,
+        _limits: &crate::domain::policy::ResourceLimits,
         cancel: CancellationToken,
     ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
         Box::pin(async move {

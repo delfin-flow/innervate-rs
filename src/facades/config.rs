@@ -167,10 +167,39 @@ mod tests {
     }
 
     #[test]
+    fn policy_profile_carries_the_resource_rules() {
+        let dir = std::env::temp_dir().join(format!("innervate-policy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("policy.toml");
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(
+            br#"read_only = true
+allowed_roots = ["/srv/work"]
+max_read_bytes = 1024
+max_write_bytes = 2048
+max_list_entries = 10
+follow_symlinks = true
+"#,
+        )
+        .unwrap();
+
+        let snapshot = load_policy(Some(path.to_str().unwrap())).expect("policy profile");
+        assert!(snapshot.read_only);
+        assert_eq!(snapshot.allowed_roots, Some(vec!["/srv/work".to_string()]));
+        let limits = snapshot.resource_limits();
+        assert_eq!(limits.max_read_bytes, Some(1024));
+        assert_eq!(limits.max_write_bytes, Some(2048));
+        assert_eq!(limits.max_list_entries, Some(10));
+        assert!(snapshot.follow_symlinks);
+    }
+
+    #[test]
     fn policy_profile_defaults_when_absent() {
         let snapshot = load_policy(None).expect("default policy");
         assert!(!snapshot.read_only);
         assert!(!snapshot.require_approval);
         assert!(snapshot.allowed_tools.is_none());
+        assert!(snapshot.allowed_roots.is_none());
+        assert!(!snapshot.follow_symlinks);
     }
 }
