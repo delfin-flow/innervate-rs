@@ -5,6 +5,7 @@ pub mod approval;
 pub mod clock;
 pub mod config;
 pub mod fs;
+pub mod network;
 pub mod policy;
 pub mod process;
 pub mod provider;

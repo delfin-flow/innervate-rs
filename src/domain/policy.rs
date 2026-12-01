@@ -32,6 +32,14 @@ pub const DEFAULT_OUTPUT_CAP: u64 = 64 * 1024;
 /// How long one supervised process may run when the host sets no deadline (R23).
 pub const DEFAULT_PROCESS_TIMEOUT_MS: u64 = 30_000;
 
+/// How many body bytes one `http.get` may return when the host sets no cap (R18). A response
+/// body is never unbounded, so this is always present in [`ResourceLimits`].
+pub const DEFAULT_RESPONSE_CAP: u64 = 64 * 1024;
+
+/// How long one `http.get` may take when the host sets no deadline (R18/R23). The loop's
+/// `tool_deadline_ms` still bounds the whole tool call; this is the transfer's own budget.
+pub const DEFAULT_NETWORK_TIMEOUT_MS: u64 = 15_000;
+
 /// The per-run byte/entry caps a resource operation may consume (R13), handed to a tool at
 /// execution so the limit comes from the host-owned snapshot rather than the tool's own guess.
 ///
@@ -50,6 +58,18 @@ pub struct ResourceLimits {
     /// Executables this run may spawn — bare names or absolute paths. `None` denies every
     /// executable: process execution is the escape hatch, so it defaults closed (R16/R20).
     pub allowed_executables: Option<Vec<String>>,
+    /// Whether `http.get` may reach the network at all (R18). Defaults closed.
+    pub network_allowed: bool,
+    /// Hosts `http.get` may reach (exact, case-insensitive matches; no wildcards). `None` places
+    /// no host rule on public addresses; `Some(list)` restricts to exactly that list and an empty
+    /// list admits nothing (R18/R20).
+    pub allowed_hosts: Option<Vec<String>>,
+    /// Whether `http.get` may use cleartext `http://`. Defaults closed: https only (R18).
+    pub allow_plaintext_http: bool,
+    /// Cap on the body bytes one `http.get` returns (R18). Defaults to [`DEFAULT_RESPONSE_CAP`].
+    pub max_response_bytes: Option<u64>,
+    /// Deadline for one `http.get` in ms (R18/R23). Defaults to [`DEFAULT_NETWORK_TIMEOUT_MS`].
+    pub network_timeout_ms: Option<u64>,
 }
 
 impl ResourceLimits {
@@ -70,6 +90,32 @@ impl ResourceLimits {
         Duration::from_millis(
             self.process_timeout_ms
                 .unwrap_or(DEFAULT_PROCESS_TIMEOUT_MS),
+        )
+    }
+
+    /// Whether `host` (already lowercase, no port) is on the run's host allow-list (R18). An
+    /// unset list places no host rule; a set list matches exactly, so `example.com` never admits
+    /// `evil.example.com` and an empty list admits nothing (R20).
+    pub fn allows_host(&self, host: &str) -> bool {
+        match &self.allowed_hosts {
+            None => true,
+            Some(list) => list.iter().any(|allowed| {
+                let allowed = allowed.trim().trim_end_matches('.').to_ascii_lowercase();
+                !allowed.is_empty() && allowed == host
+            }),
+        }
+    }
+
+    /// The response-body cap, defaulted because a body is never unbounded (R18).
+    pub fn response_cap(&self) -> u64 {
+        self.max_response_bytes.unwrap_or(DEFAULT_RESPONSE_CAP)
+    }
+
+    /// The transfer deadline, defaulted so no fetch runs unbounded (R18/R23).
+    pub fn network_timeout(&self) -> Duration {
+        Duration::from_millis(
+            self.network_timeout_ms
+                .unwrap_or(DEFAULT_NETWORK_TIMEOUT_MS),
         )
     }
 }
@@ -122,6 +168,21 @@ pub struct PolicySnapshot {
     /// whole tool call, so this is the supervisor's own guarantee, not a replacement for it.
     #[serde(default)]
     pub process_timeout_ms: Option<u64>,
+    /// Hosts `http.get` may reach (R18). `None` places no host rule on public addresses;
+    /// `Some(list)` restricts to exactly that list. Exact, case-insensitive, no wildcards.
+    #[serde(default)]
+    pub allowed_hosts: Option<Vec<String>>,
+    /// Whether `http.get` may use cleartext `http://` (R18). Defaults closed: https only.
+    #[serde(default)]
+    pub allow_plaintext_http: bool,
+    /// Cap on the body bytes one `http.get` returns (R18). Defaults to
+    /// [`DEFAULT_RESPONSE_CAP`] when unset.
+    #[serde(default)]
+    pub max_response_bytes: Option<u64>,
+    /// Deadline for one `http.get` in ms (R18/R23). Defaults to
+    /// [`DEFAULT_NETWORK_TIMEOUT_MS`] when unset.
+    #[serde(default)]
+    pub network_timeout_ms: Option<u64>,
 }
 
 impl PolicySnapshot {
@@ -144,6 +205,14 @@ impl PolicySnapshot {
                     .unwrap_or(DEFAULT_PROCESS_TIMEOUT_MS),
             ),
             allowed_executables: self.allowed_executables.clone(),
+            network_allowed: self.network_allowed,
+            allowed_hosts: self.allowed_hosts.clone(),
+            allow_plaintext_http: self.allow_plaintext_http,
+            max_response_bytes: Some(self.max_response_bytes.unwrap_or(DEFAULT_RESPONSE_CAP)),
+            network_timeout_ms: Some(
+                self.network_timeout_ms
+                    .unwrap_or(DEFAULT_NETWORK_TIMEOUT_MS),
+            ),
         }
     }
 
@@ -209,6 +278,60 @@ pub fn root_contains(root: &str, resource: &str) -> bool {
         return false;
     };
     resource.starts_with(&root)
+}
+
+/// The host of an absolute URL as the host allow-list sees it (R18): lowercase, without userinfo,
+/// port or IPv6 brackets. Pure and deliberately narrow — anything it cannot read unambiguously
+/// returns `None`, and the caller refuses rather than guessing (R20). This is a *pre-flight* check
+/// only; the egress decision is still made at connect time on the resolved address.
+pub fn url_host(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() {
+        return None;
+    }
+    // Userinfo is refused at execution; the host still has to be read past it here.
+    let authority = match authority.rsplit_once('@') {
+        Some(("", _)) => return None,
+        Some((_, host)) => host,
+        None => authority,
+    };
+    let host = if let Some(stripped) = authority.strip_prefix('[') {
+        let (host, tail) = stripped.split_once(']')?;
+        if !(tail.is_empty() || tail.starts_with(':')) {
+            return None;
+        }
+        host
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+                host
+            }
+            Some(_) => return None,
+            None => authority,
+        }
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.contains('@') || host.chars().any(|c| c.is_whitespace() || c == '\0')
+    {
+        return None;
+    }
+    Some(host)
+}
+
+/// Whether a URL carries userinfo (`scheme://user:pass@host`). Credentials in a URL are how a
+/// model smuggles a credential into a request log, so they are refused rather than stripped (R21).
+pub fn url_has_userinfo(url: &str) -> bool {
+    url.split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .is_some_and(|authority| authority.contains('@'))
 }
 
 /// Lexically normalise an absolute path: drop `.`, resolve `..` against earlier components.
@@ -373,6 +496,69 @@ mod tests {
             ),
             PolicyDecision::Deny { .. }
         ));
+    }
+
+    #[test]
+    fn the_host_allow_list_matches_exactly_and_defaults_open_on_public_addresses() {
+        let mut limits = ResourceLimits::default();
+        assert!(limits.allows_host("example.com"), "no list, no host rule");
+
+        limits.allowed_hosts = Some(vec!["Example.COM".to_string(), "api.test.".to_string()]);
+        assert!(limits.allows_host("example.com"));
+        assert!(limits.allows_host("api.test"));
+        assert!(
+            !limits.allows_host("evil.example.com"),
+            "no subdomain match"
+        );
+        assert!(!limits.allows_host("example.com.evil.test"));
+
+        limits.allowed_hosts = Some(Vec::new());
+        assert!(
+            !limits.allows_host("example.com"),
+            "an empty list admits nothing"
+        );
+    }
+
+    #[test]
+    fn the_network_defaults_fail_closed_and_caps_are_always_present() {
+        let defaults = PolicySnapshot::default().resource_limits();
+        assert!(!defaults.network_allowed);
+        assert!(!defaults.allow_plaintext_http);
+        assert_eq!(defaults.response_cap(), DEFAULT_RESPONSE_CAP);
+        assert_eq!(
+            defaults.network_timeout(),
+            Duration::from_millis(DEFAULT_NETWORK_TIMEOUT_MS)
+        );
+    }
+
+    #[test]
+    fn url_host_reads_the_authority_only() {
+        assert_eq!(
+            url_host("https://Example.COM:8443/a/b?c=d#e"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(
+            url_host("http://example.com"),
+            Some("example.com".to_string())
+        );
+        assert_eq!(url_host("https://[::1]:443/x"), Some("::1".to_string()));
+        assert_eq!(
+            url_host("https://user:pw@host.test/x"),
+            Some("host.test".to_string())
+        );
+        assert!(url_has_userinfo("https://user:pw@host.test/x"));
+        assert!(url_has_userinfo("https://user@host.test/x"));
+        assert!(!url_has_userinfo("https://host.test/a@b"));
+        for bad in [
+            "example.com",
+            "https://",
+            "https://host:port/x",
+            "https://@host/x",
+            "https://[::1/x",
+            "",
+        ] {
+            assert_eq!(url_host(bad), None, "{bad} must not parse");
+        }
     }
 
     #[test]

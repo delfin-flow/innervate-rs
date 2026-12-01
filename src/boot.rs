@@ -12,10 +12,12 @@ use crate::components::run_loop::RunLoop;
 use crate::components::runtime::Runtime;
 use crate::components::session::MemorySession;
 use crate::components::tools::fs::fs_tools;
+use crate::components::tools::http::http_tools;
 use crate::components::tools::process_tools;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
 use crate::contracts::fs::Fs;
+use crate::contracts::network::Network;
 use crate::contracts::process::Process;
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::Session;
@@ -23,6 +25,7 @@ use crate::domain::error::Error;
 use crate::facades::clock::SystemClock;
 use crate::facades::demo::{demo_catalog, DemoProvider, DemoTransform, SnapshotPolicy};
 use crate::facades::fs::RealFs;
+use crate::facades::network::RealNetwork;
 use crate::facades::process::RealProcess;
 use crate::registry::app;
 
@@ -41,6 +44,11 @@ pub fn bootstrap() -> Result<(), Error> {
     // R16: the process supervisor is the only place a child is spawned; the process-backed tools
     // build argv from validated arguments and execute through this contract.
     let process: Arc<dyn Process> = Arc::new(RealProcess::new());
+
+    // R18: the network facade is the only place an outbound connection is opened. The shipped
+    // default is https only, public addresses only, no proxies — the run's snapshot then decides
+    // whether `http.get` may be used at all and which hosts it may reach.
+    let network: Arc<dyn Network> = Arc::new(RealNetwork::new());
 
     let run_service: Arc<dyn RunService> = Arc::new(RunLoop::new(
         Arc::new(DemoProvider),
@@ -61,6 +69,9 @@ pub fn bootstrap() -> Result<(), Error> {
     for tool in process_tools(process.clone()) {
         tools = tools.with(tool);
     }
+    for tool in http_tools(network.clone()) {
+        tools = tools.with(tool);
+    }
 
     let runtime = Runtime::new(
         run_service.clone(),
@@ -73,6 +84,7 @@ pub fn bootstrap() -> Result<(), Error> {
     app::register(session.clone());
     app::register(fs);
     app::register(process);
+    app::register(network);
     app::register(bridge.clone() as Arc<dyn ApprovalSource>);
     app::register(bridge as Arc<dyn ApprovalRegistry>);
     app::register(run_service);
@@ -101,6 +113,10 @@ mod tests {
         assert!(
             app::get::<Arc<dyn Process>>().is_ok(),
             "the process supervisor is registered"
+        );
+        assert!(
+            app::get::<Arc<dyn Network>>().is_ok(),
+            "the network facade is registered"
         );
     }
 }

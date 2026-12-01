@@ -39,6 +39,7 @@ that amends any of them.
 | D8 | resources are canonicalised before authorisation; caps ride the snapshot |
 | D9 | `process.run` argv-only, group-killing supervisor, tool declares its resource |
 | D10 | secondary model queries (experts) are reasoning-only tools, never nested runs |
+| D11 | `http.get` decides egress at connect time on a pinned address |
 | D8 | canonicalise before authorise; caps ride the snapshot |
 | D9 | argv-only `process.run`, the group-killing supervisor, the declared resource field |
 
@@ -48,8 +49,8 @@ that amends any of them.
 |---|---|
 | Command set, flags, JSON output | `## CLI surface` |
 | Single instance, socket, framing, handshake, requests, approvals | `## Runtime and protocol` |
-| Config file, precedence, policy profile (resource + process rules) | `## Configuration` |
-| Provider, demo catalogue, `fs.*` and the process-backed pair | `## Provider and tools` |
+| Config file, precedence, policy profile (resource + process + egress rules) | `## Configuration` |
+| Provider, demo catalogue, `fs.*`, the process-backed pair and `http.get` | `## Provider and tools` |
 | Platform limits | `## Platform` |
 | Source tree | `## Shape` |
 | Crates and why each is there | `## Dependencies` |

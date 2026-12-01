@@ -37,6 +37,10 @@ cap-std = "4"
 # R16/R23: process-group signalling for the supervisor. `libc::killpg` is an `unsafe` call and
 # the crate denies `unsafe_code`; `nix` is the safe wrapper around exactly that syscall.
 nix = { version = "0.32.0", features = ["signal"] }
+# R18: the `http.get` transport. Chosen for the three properties connect-time egress needs:
+# redirects can be disabled, a resolved `SocketAddr` can be pinned for one host, and the body
+# streams so it can be cut at the cap. No `system-proxy`, no cookies, no HTTP/2.
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 
 [dev-dependencies]
 # Declared now so note 03's tests/cli.rs binary suite compiles from the start (R29).

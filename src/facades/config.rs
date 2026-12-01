@@ -235,6 +235,43 @@ process_timeout_ms = 1500
     }
 
     #[test]
+    fn policy_profile_carries_the_egress_rules() {
+        let dir = std::env::temp_dir().join(format!("innervate-policy-net-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("policy.toml");
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(
+            br#"network_allowed = true
+allowed_hosts = ["docs.example.com"]
+allow_plaintext_http = true
+max_response_bytes = 4096
+network_timeout_ms = 2500
+"#,
+        )
+        .unwrap();
+
+        let snapshot = load_policy(Some(path.to_str().unwrap())).expect("policy profile");
+        let limits = snapshot.resource_limits();
+        assert!(limits.network_allowed);
+        assert!(limits.allows_host("docs.example.com"));
+        assert!(!limits.allows_host("example.com"));
+        assert!(limits.allow_plaintext_http);
+        assert_eq!(limits.response_cap(), 4096);
+        assert_eq!(
+            limits.network_timeout(),
+            std::time::Duration::from_millis(2500)
+        );
+
+        let defaults = PolicySnapshot::default().resource_limits();
+        assert!(!defaults.network_allowed, "the network defaults closed");
+        assert!(!defaults.allow_plaintext_http, "https only by default");
+        assert_eq!(
+            defaults.response_cap(),
+            crate::domain::policy::DEFAULT_RESPONSE_CAP
+        );
+    }
+
+    #[test]
     fn policy_profile_defaults_when_absent() {
         let snapshot = load_policy(None).expect("default policy");
         assert!(!snapshot.read_only);

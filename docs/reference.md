@@ -93,6 +93,13 @@ follow_symlinks = false              # default false: a symlink component is ref
 allowed_executables = ["cargo", "git"]   # bare names or absolute paths
 max_output_bytes = 65536             # per stream (stdout and stderr separately); default 64 KiB
 process_timeout_ms = 30000           # the supervisor's own deadline; default 30 s
+
+# Egress rules for `http.get` (R18). The address decision is made at connect time; these fields
+# only say whether the tool may be used and which hosts it may name.
+allowed_hosts = ["docs.example.com"] # exact, case-insensitive, no wildcards; absent = no host rule
+allow_plaintext_http = false         # default false: https only
+max_response_bytes = 65536           # body cap; a larger body is cut and flagged `truncated`
+network_timeout_ms = 15000           # the transfer's own deadline; default 15 s
 ```
 
 The rules are applied in the loop **before** the tool runs: the resource path is canonicalised
@@ -148,7 +155,28 @@ when allow-listed, an executable outside the run's `allowed_executables`, and a 
 not canonicalised and authorised (it is the tool's declared resource field). `git.read` builds its
 argv itself: `git --no-pager -C <canonical root> <verb>`, with `GIT_PAGER=cat`, no terminal prompt
 and no optional locks; the verb set is closed and `show`'s `<rev>:<file>` is validated, never
-parsed from a model-chosen string. `http.get` and Landlock confinement are still to come.
+parsed from a model-chosen string. Landlock confinement is still to come.
+
+### `http.get` (the egress surface)
+
+One `GET` over one URL, executed through the `Network` contract behind `facades/network.rs`.
+Egress is decided **at connect time**, not on the URL string (R18): the facade resolves the host
+itself, refuses the whole name if **any** answer is loopback, private, link-local (including
+`169.254.169.254`), CGNAT, unique-local, site-local, multicast, unspecified or broadcast, and then
+pins one approved `SocketAddr` for the connection. Redirects are never followed (a 3xx is
+`tool_failed` with `kind: "redirect_refused"`), proxy environment variables are never consulted,
+the body is streamed and cut at the cap, and response headers are filtered to a canonical
+allow-list (`cache-control`, `content-length`, `content-type`, `etag`, `last-modified`).
+
+| Tool | Effect | Arguments | Result |
+|---|---|---|---|
+| `http.get` | read-only, external network, not idempotent | `url` (absolute https) | `url`, `status`, `headers` (`name`/`value`), `body`, `truncated` |
+
+A run whose snapshot has `network_allowed = false` (the default) is refused with `policy_denied`
+(`kind: "network_denied"`) before the transport is touched; a host outside `allowed_hosts`
+(`kind: "host_not_allowed"`) and cleartext `http://` without `allow_plaintext_http`
+(`kind: "scheme_not_allowed"`) are policy denials too. A URL the tool cannot read unambiguously
+(no scheme, userinfo, unknown field) is `tool_invalid_input`, never a policy denial (R5).
 
 ## Platform
 
@@ -165,13 +193,13 @@ src/
   domain/              message, tool call, catalogue, policy, budget, usage, error, exit, event,
                        config, approval, protocol (the versioned wire envelopes)
   contracts/           Provider, Tool, Policy, Transform, Transport, Session, Clock, Fs, Process,
-                       Config, ApprovalSource/ApprovalRegistry, RunService
+                       Network, Config, ApprovalSource/ApprovalRegistry, RunService
   facades/             clock, socket (transport + runtime dir + lock), config/policy loader,
                        fs (cap-std, the only file-system touch), process (the supervisor),
-                       demo provider + tools, random
+                       network (the only outbound connection), demo provider + tools, random
   components/          run loop (state machine), fragment accumulator, session storage,
                        approval bridge, runtime (daemon), client, tools (`fs.*`, `process.run`,
-                       `git.read`)
+                       `git.read`, `http.get`)
   commands/            CLI surface, one module per subcommand, thin handlers
   registry.rs          the singleton registry (define_registry!)
   boot.rs              the only place that constructs and registers
@@ -195,6 +223,7 @@ roadmap/               ROADMAP.md + handoffs/
 | `libc` | `flock` (advisory lock) and the demo tool's process-group signalling — std exposes neither |
 | `nix` | the *safe* wrapper around `killpg` for the process supervisor — `libc` needs `unsafe`, which the crate denies (R16/R23) |
 | `cap-std` | dirfd-relative (capability-relative) file-system access for the `fs.*` tools — the checks apply to the object actually opened (R15) |
+| `reqwest` (no default features: `rustls`, `stream`) | the `http.get` transport. Chosen because R18 needs exactly three things a smaller client does not offer together: redirects can be disabled, a resolved `SocketAddr` can be pinned for one host (the connect-time egress decision), and the body streams so it can be cut at the cap. No proxy, cookie or HTTP/2 feature is enabled |
 | `assert_cmd` + `predicates` (dev) | the Rust binary surface lock (R29) |
 
 ## Exit codes (R1)

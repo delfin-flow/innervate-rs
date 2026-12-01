@@ -2,20 +2,23 @@
 
 ## Current state
 
-The tool layer now has two real families. S4a delivered the narrow `fs.*` set (`fs.list`, `fs.stat`,
-`fs.read`, `fs.write`, `fs.write_tmp`) over the `Fs` contract behind a dirfd-relative `cap-std`
-facade, with canonicalise-then-authorise and snapshot-carried roots/byte caps. S4b added the
-process-backed pair `process.run` (argv only, never a shell) and `git.read` (closed read-only verb
-set) over the `Process` supervisor: executable allow-list, scrubbed environment (R21), capped
+The tool layer now has three real families. S4a delivered the narrow `fs.*` set (`fs.list`,
+`fs.stat`, `fs.read`, `fs.write`, `fs.write_tmp`) over the `Fs` contract behind a dirfd-relative
+`cap-std` facade, with canonicalise-then-authorise and snapshot-carried roots/byte caps. S4b added
+the process-backed pair `process.run` (argv only, never a shell) and `git.read` (closed read-only
+verb set) over the `Process` supervisor: executable allow-list, scrubbed environment (R21), capped
 streams, a per-process deadline, and process-group termination on cancel (SIGTERM → SIGKILL →
-reap), so a grandchild never outlives the call. The gate is green on both suites — `just check`
-(120 Rust tests, including the R30 security fixture family and the loop-level process fixtures) and
-`just integration` (TypeScript, 7 files / 34 tests). The **demo** provider and the demo tools
-(`echo`, `secret`, `slow`, `spawn`) are still registered as stand-ins.
+reap), so a grandchild never outlives the call. S4c added `http.get` over the `Network` contract:
+egress decided **at connect time** — resolve, refuse the union of answers that includes any
+loopback/private/link-local/metadata/CGNAT/ULA address, then pin the approved address; no
+redirects, no proxies, a canonical header allow-list, a streamed body cap, and snapshot-carried
+host/cleartext/byte/timeout rules. The gate is green on both suites — `just check` (141 Rust tests,
+including the R30 security fixture families for `fs.*` and egress) and `just integration`
+(TypeScript, 7 files / 34 tests). The **demo** provider and the demo tools (`echo`, `secret`,
+`slow`, `spawn`) are still registered as stand-ins.
 
-S4 was too large for one focused run and is decomposed into S4a–S4g, one card per coherent
-capability (each carries its own hand-off note). **S4c is next**; S4d builds on S4a+S4b. S4e, S4f
-and S4g are independent of the tools.
+S4 was too large for one focused run and is decomposed into S4a–S4h, one card per coherent
+capability (each carries its own hand-off note). **S4d is next**; S4e–S4g are independent of it.
 
 Two cards are queued behind the S4 sweep: **S4h** (bounded parallel tool fan-out, R23) is the
 prerequisite for experts running concurrently, and **S5** (reasoning-only experts, D10/R31) needs
@@ -32,7 +35,7 @@ sub-sub-agent tree.
 | ✅ | S3 — CLI surface + socket + TS suite | `--start`/client split, versioned socket protocol, single-instance guard, `tests/integration` pnpm package | `just check` + `just integration` green; log `03` |
 | ✅ | S4a — `fs.*` tools + `Fs` facade + policy roots/limits | file tools behind dirfd access, canonicalise-then-authorise, byte/entry caps | R11–R15, R20; R30 fs fixtures |
 | ✅ | S4b — `process.run` + `git.read` + process supervisor | argv-only (no shell), executable allow-list, group kill on cancel, capped streams | R16, R23; grandchild reaping test |
-| ⬜ | S4c — `http.get` + network facade | connect-time egress (pinned address, no proxies, no redirects), body cap | R18; R30 network fixtures |
+| ✅ | S4c — `http.get` + network facade | connect-time egress (pinned address, no proxies, no redirects), body cap | R18; R30 network fixtures |
 | ⬜ | S4d — Landlock confinement | kernel ruleset at the resource boundary, honest ABI probe, fail closed | R15; docs + decision entry |
 | ⬜ | S4e — `genai` provider adapter | `--features provider-genai`, contract-owned accumulator, usage/opaque details | D6, R10, R21, R22, R25 |
 | ⬜ | S4f — Approval CLI | interactive allow/allow-for-run/deny, non-TTY fails closed, auditable auto-approve | R1, R20; TS approval cases |
@@ -52,9 +55,9 @@ are a separate, private artifact referenced by stem only.
 | `03-s3-cli-socket-ts-suite.md` | S3 — process model, wire protocol, approvals over the socket, TS suite |
 | `04-s4a-fs-tools.md` | S4a — the `fs.*` family, the dirfd-relative facade, the policy roots/limits |
 | `05-s4b-process-git-tools.md` | S4b — the `Process` supervisor, `process.run`/`git.read`, group termination |
+| `06-s4c-http-tool.md` | S4c — the `Network` facade, connect-time egress, `http.get` |
 
-The S4c–S4g model notes are queued in run order (stems):
-`…-03-flash-innervate-s4c-http-tool`,
+The S4d–S4g model notes are queued in run order (stems):
 `…-04-flash-innervate-s4d-landlock`,
 `…-05-flash-innervate-s4e-genai-adapter`,
 `…-06-flash-innervate-s4f-approval-cli`,

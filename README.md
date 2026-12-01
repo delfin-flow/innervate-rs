@@ -56,6 +56,9 @@ facade; the run's policy profile decides its roots, byte/entry caps and symlink 
 process-backed pair `process.run` (argv only, never a shell) and `git.read` (closed verb set) runs
 through the `Process` supervisor: executable allow-list, scrubbed environment, capped streams, a
 deadline, and process-group termination on cancel so a grandchild never outlives the call.
+`http.get` runs through the `Network` facade, which decides egress at connect time (resolve, refuse
+any non-public answer, pin the approved address), never follows redirects, ignores proxy variables
+and caps the body.
 Configuration lives in `$XDG_CONFIG_HOME/innervate/config.toml`; credentials are read from the
 environment (`INNERVATE_PROVIDER_KEY`), never from the file. Every dependency is justified in
 `docs/reference.md` (R10).
@@ -65,7 +68,7 @@ environment (`INNERVATE_PROVIDER_KEY`), never from the file. Every dependency is
 | Question | Read |
 |---|---|
 | How does it work? | `docs/proposal.md` (authoritative design) |
-| Why was it decided that way? | `docs/decisions.md` (D1–D9) |
+| Why was it decided that way? | `docs/decisions.md` (D1–D11) |
 | What is the exact CLI / protocol / config surface? | `docs/reference.md` |
 | What is done and what is next? | `roadmap/ROADMAP.md` + `roadmap/handoffs/` |
 | How do I contribute? | `AGENTS.md` (working contract), `docs/index.md` (topic map) |

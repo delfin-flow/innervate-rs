@@ -2,8 +2,9 @@
 //! not to use" descriptions, strict input schemas.
 //!
 //! Note 04 adds the narrow `fs.*` family; note 05 adds the process-backed pair `process.run` and
-//! `git.read` over the `Process` supervisor. The demo tools live in the demo facade and stay
-//! registered beside these until the real provider adapter lands.
+//! `git.read` over the `Process` supervisor; note 06 adds `http.get` over the `Network` contract
+//! (R18). The demo tools live in the demo facade and stay registered beside these until the real
+//! provider adapter lands.
 
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ use crate::domain::tool::ToolCatalog;
 
 pub mod fs;
 pub mod git;
+pub mod http;
 pub mod process;
 
 /// The process-backed tool family over one supervisor: `process.run` and `git.read`.

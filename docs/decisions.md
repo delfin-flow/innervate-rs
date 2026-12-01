@@ -5,6 +5,45 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D11 — `http.get` decides egress at connect time on a pinned address, never on the URL string
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** one narrow `Tool` (`http.get`) over one pure `Network` contract, implemented by
+  `facades/network.rs`. A fetch parses narrowly (absolute `http(s)`, no userinfo), checks the
+  scheme against a host-owned allow-list, **resolves the host itself**, refuses the whole name if
+  *any* returned address is loopback, private, link-local (including `169.254.169.254`), CGNAT,
+  unique-local, deprecated site-local, multicast, unspecified or broadcast, and then **pins one
+  approved `SocketAddr`** for the connection. Redirects are never followed (a 3xx is
+  `tool_failed` / `kind: "redirect_refused"`), proxy environment variables are never consulted
+  (`no_proxy()` plus no `system-proxy` feature), the body streams and is cut at the cap with a
+  `truncated` flag, and response headers are filtered to a canonical allow-list. The policy
+  snapshot carries the host-owned gates — `network_allowed` (default false), `allowed_hosts`
+  (exact, case-insensitive), `allow_plaintext_http` (default false), `max_response_bytes` and
+  `network_timeout_ms` — into `ResourceLimits`, so the tool refuses before the transport and the
+  limits are never the tool's own guess.
+- **Why:** R18 says URL validation alone misses exactly the cases that matter — a redirect to
+  loopback, a DNS answer that rebinds between check and connect, an IPv6 local range, an ambient
+  proxy, a metadata endpoint. The only address a URL check can be wrong about is the one the socket
+  dials, so the decision has to happen there: resolve, filter the union, and connect to the exact
+  address that was filtered. Filtering the union (rather than picking a "good" answer) means a
+  mixed DNS reply is a refusal, not a coin flip; pinning means a second lookup cannot move the
+  target. Refusing redirects outright is cheaper and safer than re-validating each hop, and the
+  canonical header form keeps the peer from using headers as a channel (R14/R15). Putting the
+  host/cleartext rules in the snapshot keeps one authority (R13) — the facade re-checks the address
+  as a second, independent layer and never falls back to an unvalidated connection (R20).
+- **What it forecloses:** proxy support (a host that wants one must add an explicit, policy-owned
+  proxy — never an environment variable); HTTP methods other than `GET`, request bodies and
+  model-chosen request headers (that is a different capability with its own decisions); automatic
+  redirect following; content-negotiation-based access to non-public address spaces (a host that
+  needs an internal service needs its own explicitly permitted path, not a relaxed default); and
+  treating the response headers as a general-purpose channel.
+- **Requires:** `reqwest` with no default features (`rustls`, `stream`) — the smallest client that
+  can disable redirects, pin a resolved address and stream a body; no cookie, HTTP/2 or system
+  proxy feature is enabled. A test-only resolver seam (and a similarly named local-peer seam) exists
+  for the R30 fixtures; `boot` uses neither.
+
+---
+
 ## D10 — Secondary model queries ("experts") are reasoning-only tools, never nested runs
 
 - **Date:** 2026-12-01 · **Status:** accepted
