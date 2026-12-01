@@ -50,6 +50,9 @@ pub struct ModelRequest {
 /// A run request: everything the run loop needs for one run.
 #[derive(Clone)]
 pub struct RunRequest {
+    /// The run's identity (R26). The session store writes that run's log under this id, so
+    /// it travels with the request rather than being inferred from the transcript.
+    pub run_id: String,
     pub messages: Vec<Message>,
     pub tools: ToolCatalog,
     pub policy: PolicySnapshot,

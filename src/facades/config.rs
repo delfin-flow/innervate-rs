@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use crate::contracts::config::Config;
 use crate::domain::config::{
-    AppConfig, ConfigLayer, ConfigOverrides, ProviderSelection, SessionStore,
+    AppConfig, ConfigLayer, ConfigOverrides, ProviderSelection, SessionStoreKind,
 };
 use crate::domain::confinement::ConfinementMode;
 use crate::domain::error::{Error, ErrorCode};
@@ -151,7 +151,7 @@ struct RawConfig {
     provider_model_id: Option<String>,
     provider: Option<ProviderSelection>,
     policy_profile_path: Option<String>,
-    session_store: Option<SessionStore>,
+    session_store: Option<SessionStoreKind>,
     /// `off` (default) or `landlock` (R15).
     confinement: Option<ConfinementMode>,
     #[serde(default)]
@@ -190,6 +190,21 @@ mod tests {
         let cfg = FileConfig::new(Some(path));
         let err = cfg.load().unwrap_err();
         assert_eq!(err.detail().unwrap()["kind"], "config");
+    }
+
+    #[test]
+    fn the_session_store_selection_reads_the_documented_spelling() {
+        let dir =
+            std::env::temp_dir().join(format!("innervate-cfg-sessions-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, b"session_store = \"file\"\n").unwrap();
+        let cfg = FileConfig::new(Some(path.clone())).load().expect("config");
+        assert_eq!(cfg.session_store, SessionStoreKind::File);
+
+        std::fs::write(&path, b"session_store = \"memory\"\n").unwrap();
+        let cfg = FileConfig::new(Some(path)).load().expect("config");
+        assert_eq!(cfg.session_store, SessionStoreKind::Memory);
     }
 
     #[test]

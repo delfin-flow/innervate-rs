@@ -2,8 +2,9 @@
 //!
 //! It is a thin adapter over the [`RunService`] contract (R2): a `runs.start` request becomes
 //! a [`RunService::run`] call whose events are buffered and streamed to the client over the
-//! [`Transport`]. The run registry is in-memory only (note 02's store), so `sessions.list` is
-//! empty after a restart — documented, not a file store.
+//! [`Transport`]. The *event* registry is in-memory (an attachable run needs its stream), but
+//! `sessions.list` also asks the [`SessionStore`] what was recorded: with the file store a run
+//! stays visible after a restart (R26), with the memory default it does not.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -20,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 use crate::contracts::approval::ApprovalRegistry;
 use crate::contracts::confinement::Confinement;
 use crate::contracts::run_service::RunService;
+use crate::contracts::session::SessionStore;
 use crate::contracts::transport::Transport;
 use crate::domain::budget::Budget;
 use crate::domain::config::Limits;
@@ -42,6 +44,7 @@ pub struct Runtime {
     tools: ToolCatalog,
     instance_id: String,
     confinement: Arc<dyn Confinement>,
+    sessions: Arc<dyn SessionStore>,
 }
 
 impl Runtime {
@@ -51,6 +54,7 @@ impl Runtime {
         tools: ToolCatalog,
         instance_id: String,
         confinement: Arc<dyn Confinement>,
+        sessions: Arc<dyn SessionStore>,
     ) -> Self {
         Self {
             run_service,
@@ -58,6 +62,7 @@ impl Runtime {
             tools,
             instance_id,
             confinement,
+            sessions,
         }
     }
 
@@ -77,6 +82,7 @@ impl Runtime {
             limits,
             instance_id: self.instance_id.clone(),
             confinement: self.confinement.clone(),
+            sessions: self.sessions.clone(),
             runs: Mutex::new(HashMap::new()),
             shutdown: CancellationToken::new(),
             started: Instant::now(),
@@ -137,6 +143,7 @@ struct RuntimeState {
     limits: Limits,
     instance_id: String,
     confinement: Arc<dyn Confinement>,
+    sessions: Arc<dyn SessionStore>,
     runs: Mutex<HashMap<String, Arc<RunRecord>>>,
     shutdown: CancellationToken,
     started: Instant,
@@ -399,6 +406,8 @@ impl RuntimeState {
 
         let run_id = self.next_run_id();
         let request = RunRequest {
+            // R26: the run's identity is what its session log is filed under.
+            run_id: run_id.clone(),
             messages: vec![Message::user(prompt)],
             tools: self.tools.clone(),
             policy: self.policy.clone(),
@@ -598,7 +607,7 @@ impl RuntimeState {
     ) -> Result<(), Error> {
         self.send(
             transport,
-            Envelope::result(id, json!({ "sessions": self.list_runs() })),
+            Envelope::result(id, json!({ "sessions": self.list_sessions() })),
         )
         .await
     }
@@ -670,6 +679,39 @@ impl RuntimeState {
             // Wake on a new event (or lag — we re-scan the buffer either way).
             let _ = rx.recv().await;
         }
+    }
+
+    /// The union of the live registry and the store's recorded runs (R26). A live run's state
+    /// comes from the registry — it is the only thing that knows a run is still going — while a
+    /// recorded run that the registry no longer holds (this daemon restarted, or another
+    /// instance wrote it) is reported from its log alone, with additive fields the live shape
+    /// does not have.
+    fn list_sessions(&self) -> Vec<serde_json::Value> {
+        let mut rows: std::collections::BTreeMap<String, serde_json::Value> = self
+            .list_runs()
+            .into_iter()
+            .map(|run| {
+                let run_id = run["run_id"].as_str().unwrap_or_default().to_string();
+                (run_id, run)
+            })
+            .collect();
+
+        // A store that cannot be read must not hide the runs this daemon does know: the
+        // recorded half degrades to nothing rather than failing the request.
+        for record in self.sessions.recorded().unwrap_or_default() {
+            rows.entry(record.run_id.clone()).or_insert_with(|| {
+                json!({
+                    "run_id": record.run_id,
+                    "state": record.state.as_str(),
+                    "entries": record.entries,
+                    "started_ms": record.started_ms,
+                    "updated_ms": record.updated_ms,
+                    "storage": "file",
+                })
+            });
+        }
+
+        rows.into_values().collect()
     }
 
     fn list_runs(&self) -> Vec<serde_json::Value> {

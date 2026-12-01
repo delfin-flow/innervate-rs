@@ -46,6 +46,8 @@ innervate run --auto-approve "TOOL echo {}"   # explicit, audited host decision
 innervate status           # instance id, protocol version, runs
 innervate tools            # tool catalogue for the daemon's policy profile
 innervate cancel <run_id>  # cancel one run
+innervate sessions         # the runs the daemon knows + the ones its session store recorded
+innervate replay <run_id>  # re-emit a recorded run's session entries, in order (no provider)
 innervate stop             # shut the runtime down
 ```
 
@@ -66,6 +68,10 @@ and caps the body. A call the policy gates is decided by the attached client: `r
 terminal (`y` / `a` for the rest of the run / `n`), fails closed with exit 6 when it cannot ask
 (`--json`, a pipe, `--non-interactive`), and `--auto-approve` is an explicit host opt-in whose
 answer (`auto_approved`) is recorded in the session log (D13).
+Sessions are memory-only by default; `session_store = "file"` (R26) writes one append-only NDJSON
+audit log per run under `$XDG_STATE_HOME/innervate/sessions/` (`0600` in a `0700` directory), which
+survives a restart and can be replayed deterministically — replay reproduces the recorded event
+order, not the original timing or races.
 Configuration lives in `$XDG_CONFIG_HOME/innervate/config.toml`; credentials are read from the
 environment (`INNERVATE_PROVIDER_KEY`), never from the file. Every dependency is justified in
 `docs/reference.md` (R10).
@@ -75,7 +81,7 @@ environment (`INNERVATE_PROVIDER_KEY`), never from the file. Every dependency is
 | Question | Read |
 |---|---|
 | How does it work? | `docs/proposal.md` (authoritative design) |
-| Why was it decided that way? | `docs/decisions.md` (D1–D13) |
+| Why was it decided that way? | `docs/decisions.md` (D1–D14) |
 | What is the exact CLI / protocol / config surface? | `docs/reference.md` |
 | What is done and what is next? | `roadmap/ROADMAP.md` + `roadmap/handoffs/` |
 | How do I contribute? | `AGENTS.md` (working contract), `docs/index.md` (topic map) |

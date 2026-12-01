@@ -25,6 +25,7 @@ use crate::testsupport::*;
 
 fn request(tools: ToolCatalog) -> RunRequest {
     RunRequest {
+        run_id: "test-run".to_string(),
         messages: vec![],
         tools,
         policy: PolicySnapshot::default(),
@@ -47,7 +48,7 @@ fn loop_with(
     policy: FakePolicy,
     transform: FakeTransform,
     approval: FakeApprovalSource,
-    session: Arc<dyn Session>,
+    session: Arc<MemorySession>,
 ) -> RunLoop {
     RunLoop::new(
         Arc::new(provider),

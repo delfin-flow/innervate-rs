@@ -22,6 +22,7 @@ use innervate_rs::testsupport::*;
 
 fn request(tools: ToolCatalog) -> RunRequest {
     RunRequest {
+        run_id: "test-run".to_string(),
         messages: vec![],
         tools,
         policy: PolicySnapshot::default(),

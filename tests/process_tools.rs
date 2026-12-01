@@ -74,6 +74,7 @@ async fn run_call(
         real_fs(root),
     );
     let request = RunRequest {
+        run_id: "test-run".to_string(),
         messages: vec![],
         tools,
         policy,
@@ -330,6 +331,7 @@ async fn cancelling_a_run_reaps_the_grandchild() {
         real_fs(&root),
     );
     let request = RunRequest {
+        run_id: "test-run".to_string(),
         messages: vec![],
         tools,
         policy: policy(&root, &[&executable]),

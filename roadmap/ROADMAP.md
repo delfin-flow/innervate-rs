@@ -26,15 +26,23 @@ dependency tree. S4f gave the approval path a human interface (D13): the request
 canonical resource and the effect class, the attached client renders it and answers `y` / `a`
 (standing, for the rest of the run) / `n`, a client that cannot ask (`--json`, a pipe,
 `--non-interactive`) fails closed with exit 6, and every resolution — human, standing,
-`--auto-approve` or expired — is appended to the session log as `ApprovalResolved`. The gate is
-green on both suites — `just check` (fmt, clippy `-D warnings`, hygiene, 175 Rust tests, including
-the R30 security fixture families, the S4d kernel-refusal cases, the adapter's
-accumulator/mapping/cancellation tests and the approval parser/audit cases) and `just integration`
-(TypeScript, 7 files / 43 tests).
+`--auto-approve` or expired — is appended to the session log as `ApprovalResolved`. S4g made
+sessions durable (R26/D14): a second contract, `SessionStore`, opens the append-only log of **one
+run** (`$XDG_STATE_HOME/innervate/sessions/<run_id>.ndjson`, `0600` in a `0700` directory, the run id
+validated before it becomes a filename), memory stays the default, `sessions` is the union of the
+live registry and the recorded runs (so a run survives a restart), and `replay <run_id>` re-emits the
+recorded entries in append order from the file alone — no provider, no tools, no clock — with the
+docs saying plainly that it reproduces event order, not real timing or races. The log records the
+policy snapshot a run authorises against (`PolicyRecorded`) beside each decision and its resolution.
+The gate is green on both suites — `just check` (fmt, clippy `-D warnings`, hygiene, 190 Rust tests,
+including the R30 security fixture families, the S4d kernel-refusal cases, the adapter's
+accumulator/mapping/cancellation tests, the approval parser/audit cases and the session store's
+modes/round-trip/crash-tail/corrupt-log tests) and `just integration` (TypeScript, 8 files / 49
+tests).
 
 S4 was too large for one focused run and is decomposed into S4a–S4h, one card per coherent
-capability (each carries its own hand-off note). S4a–S4f are delivered; **S4g is next**, and S4h is
-independent of it.
+capability (each carries its own hand-off note). S4a–S4g are delivered; **S4h is next**, and it is
+independent of the delivered set.
 
 Two cards are queued behind the S4 sweep: **S4h** (bounded parallel tool fan-out, R23) is the
 prerequisite for experts running concurrently, and **S5** (reasoning-only experts, D10/R31) needs
@@ -55,7 +63,7 @@ sub-sub-agent tree.
 | ✅ | S4d — Landlock confinement | kernel ruleset at the resource boundary, honest ABI probe, fail closed | R15; docs + decision entry |
 | ✅ | S4e — `genai` provider adapter | `--features provider-genai`, contract-owned accumulator, usage/opaque details, per-request model selection, no-tools request | D6, R10, R21, R22, R25, R31 |
 | ✅ | S4f — Approval CLI | interactive y/a/n over the socket, canonical resource + effect in the request, non-TTY/`--json`/`--non-interactive` fail closed, audited `--auto-approve`, `SessionEntryKind::ApprovalResolved` | R1, R20, R26; TS approval cases + Rust parser/audit tests (D13) |
-| ⬜ | S4g — File sessions + replay | NDJSON append-only log, restart-visible `sessions`, `replay <run_id>` | R26; scrub + mode tests |
+| ✅ | S4g — File sessions + replay | NDJSON append-only log per run, restart-visible `sessions`, `replay <run_id>`, `PolicyRecorded` snapshot entry | R26; scrub + mode + crash-tail/corrupt tests (D14) |
 | ⬜ | S4h — Bounded parallel tool fan-out | independent read-only calls concurrently, declared-order commit, semaphore cap, approvals resolved before fan-out | R23; determinism + budget tests |
 | ⬜ | S5 — Reasoning-only experts (D10) | expert tools over one empty-catalogue `ModelRequest`, typed model selection, budget-gated, usage roll-up, work orders that continue the parent's loop linearly | R31; no-tools / no-recursion / statelessness tests |
 
@@ -75,7 +83,8 @@ are a separate, private artifact referenced by stem only.
 | `07-s4d-landlock.md` | S4d — the `Confinement` contract, the Landlock ruleset, the application point (D12) |
 | `08-s4e-genai-adapter.md` | S4e — the `genai` adapter, the completion boundary, per-request model selection (D6/R31) |
 | `09-s4f-approval-cli.md` | S4f — the approval CLI, the client-side standing answer, the audited resolution (D13) |
+| `10-s4g-file-sessions.md` | S4g — the append-only per-run log, the split `Session`/`SessionStore` contract, replay honesty (D14) |
 
-The S4f–S4g model notes are queued in run order (stems):
+The S4f–S4g model notes ran in order (stems):
 `…-06-flash-innervate-s4f-approval-cli` (delivered),
-`…-07-flash-innervate-s4g-file-sessions`.
+`…-07-flash-innervate-s4g-file-sessions` (delivered).

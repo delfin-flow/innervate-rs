@@ -1,11 +1,17 @@
 //! Session entries (R26): the append-only audit log, not a flattened prompt.
+//!
+//! An entry is one line of the log: a timestamp plus a self-describing `kind` (the enum is
+//! internally tagged and flattened, so a record reads as
+//! `{"timestamp_ms":…,"kind":"input","role":"User","content":…}` instead of a nested tagged
+//! blob). That shape is what `replay` re-emits, one envelope per entry, and it keeps the file
+//! store readable by any `jq`-shaped tool.
 
 use serde::{Deserialize, Serialize};
 
 use super::approval::ApprovalOutcome;
 use super::event::StopReason;
 use super::message::Message;
-use super::policy::PolicyDecision;
+use super::policy::{PolicyDecision, PolicySnapshot};
 use super::request::ModelSelection;
 use super::tool::{ToolCall, ToolId, ToolResult};
 use super::usage::Usage;
@@ -15,16 +21,22 @@ use super::usage::Usage;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionEntry {
     pub timestamp_ms: u64,
+    #[serde(flatten)]
     pub kind: SessionEntryKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SessionEntryKind {
     Input(Message),
     Assistant(Message),
     /// The provider/model selection a turn was issued under (R6's provider axis, D10/R31).
     /// Recorded explicitly, never inferred from the transcript.
     ProviderSelected(ModelSelection),
+    /// The policy the run authorised every call against (R26: "policy decision + snapshot").
+    /// One entry per run, written before the first call: a decision whose rules are not in the
+    /// log explains nothing after the fact, and the host may have changed the profile since.
+    PolicyRecorded(PolicySnapshot),
     ToolCall(ToolCall),
     PolicyDecision {
         call_id: ToolId,
@@ -43,4 +55,160 @@ pub enum SessionEntryKind {
         stop_reason: StopReason,
         usage: Usage,
     },
+}
+
+impl SessionEntryKind {
+    /// The serialised tag, for a renderer that must not depend on `Debug` output.
+    pub fn tag(&self) -> &'static str {
+        match self {
+            SessionEntryKind::Input(_) => "input",
+            SessionEntryKind::Assistant(_) => "assistant",
+            SessionEntryKind::ProviderSelected(_) => "provider_selected",
+            SessionEntryKind::PolicyRecorded(_) => "policy_recorded",
+            SessionEntryKind::ToolCall(_) => "tool_call",
+            SessionEntryKind::PolicyDecision { .. } => "policy_decision",
+            SessionEntryKind::ApprovalResolved { .. } => "approval_resolved",
+            SessionEntryKind::ToolResult(_) => "tool_result",
+            SessionEntryKind::Outcome { .. } => "outcome",
+        }
+    }
+}
+
+/// What a recorded run's log says about how it ended. Derived from the last entry only: a
+/// log that stops before its `Outcome` never recorded how the run finished, and saying so
+/// is more honest than guessing (`running` is a live registry fact, not a file fact).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    /// The log ends with an `Outcome` that is not a cancellation.
+    Finished,
+    /// The log ends with an `Outcome` whose stop reason is `Cancelled`.
+    Cancelled,
+    /// The log has no recorded `Outcome` (the daemon stopped, or the run failed mid-flight).
+    Incomplete,
+}
+
+impl SessionState {
+    /// The wire/CLI spelling, matching the runtime's live state vocabulary where they overlap.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SessionState::Finished => "finished",
+            SessionState::Cancelled => "cancelled",
+            SessionState::Incomplete => "incomplete",
+        }
+    }
+
+    /// Derive the state from the last recorded entry.
+    pub fn of(last: Option<&SessionEntryKind>, entries: usize) -> Self {
+        if entries == 0 {
+            return SessionState::Incomplete;
+        }
+        match last {
+            Some(SessionEntryKind::Outcome {
+                stop_reason: StopReason::Cancelled,
+                ..
+            }) => SessionState::Cancelled,
+            Some(SessionEntryKind::Outcome { .. }) => SessionState::Finished,
+            _ => SessionState::Incomplete,
+        }
+    }
+}
+
+/// One recorded run, as the sessions listing reports it. `entries` is the number of records
+/// read back from its log; the timestamps are the first and last entry timestamps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionRecord {
+    pub run_id: String,
+    pub state: SessionState,
+    pub entries: u64,
+    pub started_ms: u64,
+    pub updated_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(kind: SessionEntryKind) -> SessionEntry {
+        SessionEntry {
+            timestamp_ms: 7,
+            kind,
+        }
+    }
+
+    #[test]
+    fn an_entry_is_a_flat_tagged_record() {
+        let json = serde_json::to_value(entry(SessionEntryKind::Input(Message::user("hi"))))
+            .expect("serialise");
+        assert_eq!(json["timestamp_ms"], 7);
+        assert_eq!(json["kind"], "input");
+        // An internally tagged newtype variant carries its content's fields flat.
+        assert_eq!(json["role"], "User");
+        assert_eq!(json["content"]["Text"]["text"], "hi");
+        let back: SessionEntry = serde_json::from_value(json).expect("deserialise");
+        assert_eq!(back, entry(SessionEntryKind::Input(Message::user("hi"))));
+    }
+
+    #[test]
+    fn every_kind_round_trips_through_json() {
+        use crate::domain::approval::ApprovalOutcome;
+        use crate::domain::policy::PolicyDecision;
+        use crate::domain::tool::{ToolArguments, ToolId, ToolResult};
+
+        let kinds = vec![
+            SessionEntryKind::Input(Message::user("hi")),
+            SessionEntryKind::Assistant(Message::assistant_text("hello")),
+            SessionEntryKind::ProviderSelected(ModelSelection::new("demo", "demo-model")),
+            SessionEntryKind::PolicyRecorded(PolicySnapshot::default()),
+            SessionEntryKind::ToolCall(ToolCall {
+                id: ToolId::new("c1"),
+                name: "echo".into(),
+                arguments: ToolArguments::from_json(serde_json::json!({ "msg": "hi" })),
+            }),
+            SessionEntryKind::PolicyDecision {
+                call_id: ToolId::new("c1"),
+                decision: PolicyDecision::Allow,
+            },
+            SessionEntryKind::ApprovalResolved {
+                call_id: ToolId::new("c1"),
+                outcome: ApprovalOutcome::ApprovedForRun,
+            },
+            SessionEntryKind::ToolResult(ToolResult {
+                call_id: ToolId::new("c1"),
+                output: serde_json::json!({ "ok": true }),
+                meta: None,
+            }),
+            SessionEntryKind::Outcome {
+                stop_reason: StopReason::Completed,
+                usage: Usage::default(),
+            },
+        ];
+        for kind in kinds {
+            let original = entry(kind);
+            let line = serde_json::to_string(&original).expect("serialise");
+            let back: SessionEntry = serde_json::from_str(&line).expect("deserialise");
+            assert_eq!(back, original, "round-trip: {line}");
+        }
+    }
+
+    #[test]
+    fn state_is_derived_from_the_last_entry() {
+        let outcome = |reason| SessionEntryKind::Outcome {
+            stop_reason: reason,
+            usage: Usage::default(),
+        };
+        assert_eq!(SessionState::of(None, 0), SessionState::Incomplete);
+        assert_eq!(
+            SessionState::of(Some(&outcome(StopReason::Completed)), 3),
+            SessionState::Finished
+        );
+        assert_eq!(
+            SessionState::of(Some(&outcome(StopReason::Cancelled)), 2),
+            SessionState::Cancelled
+        );
+        assert_eq!(
+            SessionState::of(Some(&SessionEntryKind::Input(Message::user("hi"))), 1),
+            SessionState::Incomplete
+        );
+    }
 }

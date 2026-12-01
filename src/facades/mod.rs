@@ -15,4 +15,5 @@ pub mod process;
 #[cfg(feature = "provider-genai")]
 pub mod provider_genai;
 pub mod random;
+pub mod session_file;
 pub mod socket;

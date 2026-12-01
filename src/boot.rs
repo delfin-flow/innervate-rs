@@ -25,8 +25,8 @@ use crate::contracts::network::Network;
 use crate::contracts::process::Process;
 use crate::contracts::provider::Provider;
 use crate::contracts::run_service::RunService;
-use crate::contracts::session::Session;
-use crate::domain::config::AppConfig;
+use crate::contracts::session::SessionStore;
+use crate::domain::config::{AppConfig, SessionStoreKind};
 use crate::domain::error::Error;
 use crate::facades::clock::SystemClock;
 use crate::facades::config::FileConfig;
@@ -35,6 +35,7 @@ use crate::facades::demo::{demo_catalog, DemoProvider, DemoTransform, SnapshotPo
 use crate::facades::fs::RealFs;
 use crate::facades::network::RealNetwork;
 use crate::facades::process::RealProcess;
+use crate::facades::session_file::FileSessionStore;
 use crate::registry::app;
 
 /// Register the foundation capabilities with the shipped defaults (the demo provider).
@@ -57,7 +58,17 @@ pub fn bootstrap_with_config_path(config_path: Option<PathBuf>) -> Result<(), Er
 /// The real wiring point: every collaborator is constructed once, here (JigsawFlow §0).
 fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
     let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
-    let session = Arc::new(MemorySession::default()) as Arc<dyn Session>;
+    // R26: memory is the default store; `session_store = "file"` swaps in the append-only
+    // NDJSON log under the XDG state dir. The file store verifies its directory is private
+    // (`0700`, owned by us) here, before the daemon binds a socket (R21).
+    let session_store: Arc<dyn SessionStore> = match config.session_store {
+        SessionStoreKind::Memory => Arc::new(MemorySession::default()),
+        SessionStoreKind::File => {
+            let store = FileSessionStore::from_state_dir()?;
+            store.prepare()?;
+            Arc::new(store)
+        }
+    };
     let bridge = Arc::new(ApprovalBridge::new());
 
     // R15: the fs facade is the only place the file system is touched; the tools execute through
@@ -86,7 +97,7 @@ fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
         Arc::new(DemoTransform),
         bridge.clone() as Arc<dyn ApprovalSource>,
         clock.clone(),
-        session.clone(),
+        session_store.clone(),
         fs.clone(),
     ));
 
@@ -109,10 +120,11 @@ fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
         tools,
         crate::facades::random::hex(8),
         confinement.clone(),
+        session_store.clone(),
     );
 
     app::register(clock.clone());
-    app::register(session.clone());
+    app::register(session_store);
     app::register(fs);
     app::register(process);
     app::register(network);
@@ -175,7 +187,7 @@ mod tests {
     fn bootstrap_registers_the_foundation_contracts() {
         bootstrap().expect("bootstrap succeeds");
         assert!(app::get::<Arc<dyn Clock>>().is_ok());
-        assert!(app::get::<Arc<dyn Session>>().is_ok());
+        assert!(app::get::<Arc<dyn SessionStore>>().is_ok());
         assert!(app::get::<Arc<dyn RunService>>().is_ok());
         assert!(app::get::<Arc<dyn ApprovalSource>>().is_ok());
         assert!(app::get::<Arc<dyn ApprovalRegistry>>().is_ok());

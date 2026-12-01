@@ -8,7 +8,10 @@ use crate::commands::error::CliError;
 use crate::commands::start::DaemonSetup;
 use crate::commands::{Cli, Command, RunArgs};
 use crate::components::client::{ApprovalMode, Client};
+use crate::contracts::session::SessionStore;
 use crate::domain::exit::Exit;
+use crate::domain::session::{SessionEntry, SessionEntryKind};
+use crate::facades::session_file::FileSessionStore;
 
 /// Route the parsed command. `daemon` carries the config/policy already loaded and the kernel
 /// boundary already applied by `main` (R15/D12); every non-daemon command ignores it.
@@ -34,6 +37,7 @@ pub async fn run(cli: Cli, daemon: Option<DaemonSetup>) -> ExitCode {
             .await,
         ),
         Some(Command::Sessions) => finish(run_control(cli.json, "sessions.list", None).await),
+        Some(Command::Replay { run_id }) => finish(replay(cli.json, &run_id)),
         None => match cli.prompt {
             Some(prompt) => finish_run(
                 run_prompt(
@@ -131,6 +135,120 @@ async fn run_control(json_mode: bool, method: &str, params: Option<Value>) -> Re
     Ok(())
 }
 
+/// `replay` reads the recorded log directly — it is a client command with no daemon: the
+/// entries are the whole input, so a provider, a tool catalogue and a clock are all absent
+/// (R26). The output is the live envelope shape, one per recorded entry in append order.
+fn replay(json_mode: bool, run_id: &str) -> Result<(), CliError> {
+    let store = FileSessionStore::from_state_dir().map_err(CliError::from)?;
+    let entries = store.replay(run_id).map_err(replay_error)?;
+    if json_mode {
+        for (seq, entry) in entries.iter().enumerate() {
+            let envelope = json!({
+                "schema_version": crate::domain::protocol::SCHEMA_VERSION,
+                "type": "event",
+                "run_id": run_id,
+                "seq": seq as u64,
+                "event": entry.kind,
+            });
+            println!("{}", serde_json::to_string(&envelope).unwrap_or_default());
+        }
+        return Ok(());
+    }
+    println!(
+        "replay {run_id}: {} recorded entr{}",
+        entries.len(),
+        if entries.len() == 1 { "y" } else { "ies" }
+    );
+    for (seq, entry) in entries.iter().enumerate() {
+        println!("#{seq} {:<17} {}", entry.kind.tag(), summarise(entry));
+    }
+    Ok(())
+}
+
+/// A malformed run id is a usage error; a missing or corrupt log is a storage error (R1).
+fn replay_error(error: crate::domain::error::Error) -> CliError {
+    let kind = error
+        .detail()
+        .and_then(|detail| detail.get("kind"))
+        .and_then(|kind| kind.as_str());
+    match kind {
+        Some("session_invalid_run_id") => {
+            CliError::usage(crate::commands::error::human_message(&error))
+        }
+        _ => CliError::from(error),
+    }
+}
+
+/// One compact line of what an entry recorded — never the raw shape of a tool's output, only
+/// what a human reads a log for.
+fn summarise(entry: &SessionEntry) -> String {
+    match &entry.kind {
+        SessionEntryKind::Input(message) | SessionEntryKind::Assistant(message) => {
+            match &message.content {
+                crate::domain::message::MessageContent::Text { text } => {
+                    format!("{:?}: {}", message.role, snippet(text))
+                }
+                crate::domain::message::MessageContent::ToolCalls { calls } => {
+                    format!("{:?}: {} tool call(s)", message.role, calls.len())
+                }
+                crate::domain::message::MessageContent::ToolResult(result) => {
+                    format!("{:?}: {}", message.role, result.call_id)
+                }
+            }
+        }
+        SessionEntryKind::ProviderSelected(selection) => {
+            format!("{}/{}", selection.provider, selection.model)
+        }
+        SessionEntryKind::PolicyRecorded(snapshot) => {
+            let tools = snapshot
+                .allowed_tools
+                .as_ref()
+                .map(|tools| tools.len().to_string())
+                .unwrap_or_else(|| "all".to_string());
+            format!(
+                "tools: {tools}, read_only: {}, approval: {}, network: {}",
+                snapshot.read_only, snapshot.require_approval, snapshot.network_allowed
+            )
+        }
+        SessionEntryKind::ToolCall(call) => format!("{}({})", call.name, call.id),
+        SessionEntryKind::PolicyDecision { call_id, decision } => match decision {
+            crate::domain::policy::PolicyDecision::Allow => format!("{call_id}: allow"),
+            crate::domain::policy::PolicyDecision::Deny { reason } => {
+                format!("{call_id}: deny — {reason}")
+            }
+            crate::domain::policy::PolicyDecision::RequireApproval { reason } => {
+                format!("{call_id}: require approval — {reason}")
+            }
+        },
+        SessionEntryKind::ApprovalResolved { call_id, outcome } => {
+            format!("{call_id}: {}", outcome.as_wire_str())
+        }
+        SessionEntryKind::ToolResult(result) => {
+            format!(
+                "{}: {} bytes",
+                result.call_id,
+                serde_json::to_string(&result.output)
+                    .map(|s| s.len())
+                    .unwrap_or(0)
+            )
+        }
+        SessionEntryKind::Outcome { stop_reason, usage } => format!(
+            "{stop_reason:?} (in {:?}, out {:?})",
+            usage.input_tokens, usage.output_tokens
+        ),
+    }
+}
+
+/// The first ~60 characters of a message, on one line.
+fn snippet(text: &str) -> String {
+    let flattened: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flattened.chars().count() <= 60 {
+        return flattened;
+    }
+    let head: String = flattened.chars().take(57).collect();
+    format!("{head}…")
+}
+
 fn render_result(method: &str, result: &Value) {
     match method {
         "runtime.stop" => eprintln!("innervate: runtime stopping"),
@@ -184,8 +302,12 @@ fn render_result(method: &str, result: &Value) {
                 .map(|a| a.as_slice())
                 .unwrap_or(&[])
             {
+                let entries = session["entries"]
+                    .as_u64()
+                    .map(|n| format!(" ({n} entries)"))
+                    .unwrap_or_default();
                 println!(
-                    "{}: {}",
+                    "{}: {}{entries}",
                     session["run_id"].as_str().unwrap_or("?"),
                     session["state"].as_str().unwrap_or("?")
                 );

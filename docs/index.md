@@ -42,6 +42,7 @@ that amends any of them.
 | D11 | `http.get` decides egress at connect time on a pinned address |
 | D12 | kernel confinement: daemon-side Landlock before the async runtime, reporting what it enforced |
 | D13 | approvals are answered by the client; standing answers stay client-side, every resolution is audited |
+| D14 | one append-only session file per run; `replay` reads that file and reproduces order, not timing |
 | D8 | canonicalise before authorise; caps ride the snapshot |
 | D9 | argv-only `process.run`, the group-killing supervisor, the declared resource field |
 
@@ -52,6 +53,7 @@ that amends any of them.
 | Command set, flags, JSON output | `## CLI surface` |
 | Single instance, socket, framing, handshake, requests, approvals | `## Runtime and protocol` |
 | Config file, precedence, policy profile (resource + process + egress + confinement rules) | `## Configuration` |
+| Session layout, durability policy, restart-visible listing, `replay` | `## Session storage and replay (R26)` |
 | Provider, demo catalogue, `fs.*`, the process-backed pair and `http.get` | `## Provider and tools` |
 | Platform limits, kernel confinement (modes, what is granted, reporting) | `## Platform` |
 | Source tree | `## Shape` |

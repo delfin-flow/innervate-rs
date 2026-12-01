@@ -25,9 +25,12 @@ pub enum ProviderSelection {
     Genai,
 }
 
-/// Where a session's append-only event log is stored (R26). `File` is deferred.
+/// Where a session's append-only event log is stored (R26). The TOML spelling is
+/// `session_store = "memory" | "file"`. This is the *selection*; the contract it selects is
+/// `contracts::session::SessionStore`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum SessionStore {
+#[serde(rename_all = "snake_case")]
+pub enum SessionStoreKind {
     #[default]
     Memory,
     File,
@@ -61,7 +64,7 @@ pub struct AppConfig {
     pub provider_model_id: Option<String>,
     pub provider: ProviderSelection,
     pub policy_profile_path: Option<String>,
-    pub session_store: SessionStore,
+    pub session_store: SessionStoreKind,
     pub limits: Limits,
     /// The kernel confinement backend (R15). `Off` by default: confinement is an explicit
     /// host decision, and the policy's `require_confinement` overrides it upward.
@@ -74,7 +77,7 @@ impl Default for AppConfig {
             provider_model_id: None,
             provider: ProviderSelection::Demo,
             policy_profile_path: None,
-            session_store: SessionStore::Memory,
+            session_store: SessionStoreKind::Memory,
             limits: Limits::default(),
             confinement: ConfinementMode::Off,
         }
@@ -97,7 +100,7 @@ pub struct ConfigOverrides {
     pub provider_model_id: Option<String>,
     pub provider: Option<ProviderSelection>,
     pub policy_profile_path: Option<String>,
-    pub session_store: Option<SessionStore>,
+    pub session_store: Option<SessionStoreKind>,
     pub max_turns: Option<u64>,
     pub max_tool_calls: Option<u64>,
     pub approval_wait_ms: Option<u64>,
@@ -216,7 +219,7 @@ mod tests {
             ProviderSelection::Demo,
             "default when no layer sets it"
         );
-        assert_eq!(cfg.session_store, SessionStore::Memory);
+        assert_eq!(cfg.session_store, SessionStoreKind::Memory);
     }
 
     #[test]

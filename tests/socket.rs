@@ -111,6 +111,7 @@ async fn socket_path_replays_the_in_process_suite() {
         catalog(vec![FakeTool::new("echo")]),
         "test-instance".to_string(),
         Arc::new(FakeConfinement::new(Default::default())),
+        Arc::new(MemorySession::default()),
     ));
 
     let listener = UnixListener::bind(&socket_path).expect("bind");

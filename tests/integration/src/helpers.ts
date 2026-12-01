@@ -93,20 +93,25 @@ export function runCliInPty(
 // ---------------------------------------------------------------------------
 
 export interface TestEnv {
-  /** The per-test temp root (also the XDG_RUNTIME_DIR). */
+  /** The per-test temp root (also the XDG_RUNTIME_DIR and XDG_STATE_HOME). */
   dir: string;
   /** Environment for spawning the daemon and clients in this test. */
   env: Record<string, string>;
   /** The control socket path. */
   socketPath: string;
+  /** The per-test state root (the file session store lives below it). */
+  stateDir: string;
 }
 
 export async function withTestEnv<T>(run: (env: TestEnv) => Promise<T> | T): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), "innervate-it-"));
+  const stateDir = join(dir, "state");
   const testEnv: TestEnv = {
     dir,
-    env: { XDG_RUNTIME_DIR: dir },
+    // XDG_STATE_HOME keeps a `session_store = "file"` daemon out of the host's state dir.
+    env: { XDG_RUNTIME_DIR: dir, XDG_STATE_HOME: stateDir },
     socketPath: join(dir, "innervate", "v1", "control.sock"),
+    stateDir,
   };
   try {
     return await run(testEnv);
@@ -191,6 +196,20 @@ export async function startDaemon(
     await delay(25);
   }
   throw new Error(`daemon not ready after handshake attempts: ${String(lastError)}\nstderr:\n${stderr}`);
+}
+
+/** Stop a daemon through the CLI and wait for its process to exit (the clean-restart seam). */
+export async function stopDaemon(daemon: Daemon): Promise<void> {
+  const stop = runCli(["stop"], { env: daemon.env });
+  if (stop.status !== 0) {
+    throw new Error(`stop failed (${stop.status}): ${stop.stderr}`);
+  }
+  await new Promise<void>((resolve) => {
+    if (daemon.child.exitCode !== null || daemon.child.signalCode !== null) {
+      return resolve();
+    }
+    daemon.child.once("exit", () => resolve());
+  });
 }
 
 export function killAllDaemons(): void {

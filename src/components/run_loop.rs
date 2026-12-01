@@ -22,7 +22,7 @@ use crate::contracts::fs::Fs;
 use crate::contracts::policy::Policy;
 use crate::contracts::provider::{Provider, ProviderEvent};
 use crate::contracts::run_service::{RunEventStream, RunService};
-use crate::contracts::session::Session;
+use crate::contracts::session::{Session, SessionStore};
 use crate::contracts::tool::Tool;
 use crate::contracts::transform::Transform;
 use crate::domain::approval::{ApprovalId, ApprovalOutcome, ApprovalRequest};
@@ -38,15 +38,18 @@ use crate::domain::session::{SessionEntry, SessionEntryKind};
 use crate::domain::tool::{ToolArguments, ToolCall, ToolResult};
 use crate::domain::usage::Usage;
 
-/// The run loop: provider + policy + transform + approval + clock + session, wired once
+/// The run loop: provider + policy + transform + approval + clock + session store, wired once
 /// and invoked through [`RunService`]. No component's concrete type is imported here.
+///
+/// The loop holds the *store*, not a log: each run opens its own append-only log (R26), so two
+/// concurrent runs never share one file and a restart finds every run under its own id.
 pub struct RunLoop {
     provider: Arc<dyn Provider>,
     policy: Arc<dyn Policy>,
     transform: Arc<dyn Transform>,
     approval: Arc<dyn ApprovalSource>,
     clock: Arc<dyn Clock>,
-    session: Arc<dyn Session>,
+    session_store: Arc<dyn SessionStore>,
     fs: Arc<dyn Fs>,
 }
 
@@ -57,7 +60,7 @@ impl RunLoop {
         transform: Arc<dyn Transform>,
         approval: Arc<dyn ApprovalSource>,
         clock: Arc<dyn Clock>,
-        session: Arc<dyn Session>,
+        session_store: Arc<dyn SessionStore>,
         fs: Arc<dyn Fs>,
     ) -> Self {
         Self {
@@ -66,7 +69,7 @@ impl RunLoop {
             transform,
             approval,
             clock,
-            session,
+            session_store,
             fs,
         }
     }
@@ -82,7 +85,8 @@ impl RunService for RunLoop {
             transform: Arc::clone(&self.transform),
             approval: Arc::clone(&self.approval),
             clock: Arc::clone(&self.clock),
-            session: Arc::clone(&self.session),
+            // R26: the log of *this* run, opened when the run starts.
+            session: self.session_store.open(&request.run_id),
             fs: Arc::clone(&self.fs),
             emitter: Emitter::new(tx),
         };
@@ -164,6 +168,13 @@ impl Driver {
                 identity.provider,
                 identity.model,
             )),
+        });
+
+        // R26: the snapshot the loop authorises against, recorded once per run. A decision
+        // without its rules cannot be re-read after the host changes the profile.
+        self.session.append(SessionEntry {
+            timestamp_ms: now_ms(self.clock.as_ref()),
+            kind: SessionEntryKind::PolicyRecorded(request.policy.clone()),
         });
 
         loop {

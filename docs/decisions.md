@@ -5,6 +5,40 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D14 — A session log is one append-only file per run, and replay is a read of that file
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** storage is split in two contracts. `Session` stays the single append-only log the
+  run loop writes to (`append`/`entries`, no async, no database); a new `SessionStore` opens the
+  log **for one run** and reads recorded runs back (`open`/`recorded`/`replay`). The loop holds the
+  store and calls `open(&request.run_id)` when the run starts — so the run's identity travels in
+  `RunRequest`, not inferred from the transcript, and two concurrent runs never share a file. Memory
+  stays the default (one shared log, nothing on disk, `sessions` empty after a restart); the null
+  object implements both traits; `NullSession`, `MemorySession` and the new
+  `facades/session_file.rs` are the three implementations. The file store writes NDJSON under
+  `$XDG_STATE_HOME/innervate/sessions/<run_id>.ndjson` (`0700` dir, `0600` files, `create_new` then
+  append), validates a run id before it becomes a filename, and has no `fsync` per entry.
+  `sessions.list` is the union of the live registry and the store's recorded runs; `replay <run_id>`
+  is a **client-side read** of the log that prints one event envelope per entry.
+- **Why:** R26 asks for an audit log that survives a restart and for a deterministic replay — not
+  for a session *service*. A trait-opened per-run file keeps the loop's write path synchronous and
+  cheap, keeps every OS call in the facade (R7), and makes "who is this log about?" a property of
+  the request rather than of whichever process wrote it. The record is one flat, internally tagged
+  entry so a `jq` can read it; the policy snapshot is recorded once per run because a decision
+  without its rules cannot be re-read after the host edits the profile. The durability trade is
+  deliberate: an `fsync` per entry would put a disk round trip in the run loop, so the reader
+  tolerates exactly the crash case (a final line without its newline) and `replay` refuses a hole
+  in the middle — a shorter run reported as complete would be a lie, while an unrelated I/O failure
+  must not convert a finished run into a failed one. Replay therefore re-emits the recorded
+  **order**, not the wire stream: no text deltas, no timings, no interleaving. It does not reproduce
+  races, and the docs say so (R26).
+- **What it forecloses:** mutating, rewriting or rotating a log in place (append-only, one file per
+  run); a daemon-side `replay` (it needs no provider, tools, clock or socket — and therefore works
+  with the daemon stopped); per-entry durability guarantees (the page cache is the horizon); and
+  memory-mode `sessions` after a restart (a memory store records no run identity — nothing to list).
+
+---
+
 ## D13 — The client answers approvals; standing answers stay client-side and every resolution is audited
 
 - **Date:** 2026-12-01 · **Status:** accepted

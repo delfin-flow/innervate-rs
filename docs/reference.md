@@ -17,9 +17,10 @@ work; every action is reachable from the CLI.
 | `innervate cancel <run_id>` | Cancel one run (distinct from `stop`: same event outcome, smaller blast radius). |
 | `innervate status` | Show the runtime status (instance id, protocol version, runs). |
 | `innervate tools` | List the tool catalogue for the daemon's policy profile. |
-| `innervate sessions` | List the runs the daemon knows (in-memory only; empty after a restart). |
+| `innervate sessions` | List the runs the daemon knows, plus the runs its session store recorded (with `session_store = "file"` they survive a restart). |
+| `innervate replay <run_id>` | Re-emit a recorded run's session entries as events, in the order they were appended — no provider, no tools, no clock (R26). |
 
-Read commands (`status`, `tools`, `sessions`) and `run` take `--json`. `run --json` emits NDJSON —
+Read commands (`status`, `tools`, `sessions`, `replay`) and `run` take `--json`. `run --json` emits NDJSON —
 one event or result per line, `schema_version` in every envelope — and never interleaves with human
 rendering. Human mode puts the rendered result on stdout and progress on stderr; stdout stays
 pipeable.
@@ -84,6 +85,7 @@ the component that needs it.
 provider = "demo"                    # "demo" (default) or "genai" (needs the feature, see below)
 provider_model_id = "claude-sonnet"  # a real model id requires INNERVATE_PROVIDER_KEY in the env
 policy_profile_path = "/path/to/policy.toml"
+session_store = "memory"             # "memory" (default) or "file" — see Session storage (R26)
 confinement = "off"                  # "off" (default) or "landlock"; INNERVATE_CONFINEMENT overrides
 
 [limits]
@@ -134,6 +136,45 @@ require_confinement = false
 The rules are applied in the loop **before** the tool runs: the resource path is canonicalised
 against the run's base directory, a `..` that escapes it is refused, then the snapshot decides
 (`policy_denied` is a different outcome from a tool failure, R5/R20).
+
+## Session storage and replay (R26)
+
+A run's audit log is an append-only list of **entries**, never a flattened prompt: input and
+assistant messages, the provider/model selection, the policy snapshot the run authorised against,
+tool calls, each policy decision and its approval resolution, the **transformed** tool result (the
+raw output never enters the log, R15), and the outcome with usage. The contract is one trait —
+`Session::append` / `Session::entries` — and a store that opens a log per run
+(`SessionStore::open` / `recorded` / `replay`). Memory is the default; it keeps one log for the
+embedder's lifetime and nothing on disk.
+
+`session_store = "file"` swaps in the facade's NDJSON store:
+
+- **Layout.** `$XDG_STATE_HOME/innervate/sessions/<run_id>.ndjson`, falling back to
+  `~/.local/state/innervate/sessions/`. The directory is `0700`, each log `0600`, both created
+  with the mode (`create_new` + `mode(0o600)` for the file, so it is never briefly world-readable).
+  A run id is validated against `[A-Za-z0-9._-]` before it becomes a filename — no user string is
+  ever concatenated into a path.
+- **One line per entry.** The enum is internally tagged, so a record reads
+  `{"timestamp_ms":…,"kind":"tool_result","call_id":"c1","output":{…}}`.
+- **Durability policy: no `fsync` per entry.** Each append is one `write_all` of a complete
+  newline-terminated line, so records never interleave; the page cache is the boundary and a clean
+  process exit (or `stop`) flushes it. A crash can therefore lose the tail. The reader tolerates
+  exactly that case — a final line without its newline is dropped — while `replay` refuses a log
+  with a hole in the middle (`session_corrupt`) instead of silently reporting a shorter run.
+- **Refusal, not exposure (R21).** Boot refuses to start when the directory cannot be made `0700`,
+  is a symlink, is not a directory, or is owned by another uid. The log holds only what the
+  contract defines; no credential, environment value or raw tool output is ever written.
+- **`sessions` after a restart.** `sessions.list` is the union of the live registry (which is the
+  only thing that knows a run is still going) and the store's recorded runs. A recorded run carries
+  `state` derived from its last entry — `finished`, `cancelled`, or `incomplete` when no `Outcome`
+  was recorded — plus the additive `entries`, `started_ms`, `updated_ms` and `storage` fields.
+- **`replay <run_id>`.** Reads the log and prints one event envelope per entry, `seq` from 0,
+  `run_id` and `schema_version` stamped like the live stream. `--json` emits those envelopes as
+  NDJSON; human mode prints one line per entry. **This reproduces the recorded event order and
+  nothing else**: the log is the audit record, not a recording of the wire stream (no
+  `text_delta` fragments, no timings, no interleaving), so replay is deterministic and honest
+  about **not** reproducing real timing or races (R26). An unknown run is exit **1**
+  (`session_not_recorded`); a malformed run id is exit **2**; neither panics.
 
 ## Provider and tools
 
@@ -286,12 +327,14 @@ src/
   lib.rs               pub mod … (the crate is the real API)
   domain/              message, tool call, catalogue, policy, budget, usage, error, exit, event,
                        config, approval, protocol (the versioned wire envelopes)
-  contracts/           Provider, Tool, Policy, Transform, Transport, Session, Clock, Fs, Process,
-                       Network, Confinement, Config, ApprovalSource/ApprovalRegistry, RunService
+  contracts/           Provider, Tool, Policy, Transform, Transport, Session/SessionStore, Clock,
+                       Fs, Process, Network, Confinement, Config, ApprovalSource/ApprovalRegistry,
+                       RunService
   facades/             clock, socket (transport + runtime dir + lock), config/policy loader,
                        fs (cap-std, the only file-system touch), process (the supervisor),
                        network (the only outbound connection), confinement (the only Landlock
-                       touch), demo provider + tools, random
+                       touch), session_file (the append-only NDJSON log), demo provider + tools,
+                       random
   components/          run loop (state machine), fragment accumulator, session storage,
                        approval bridge, runtime (daemon), client, tools (`fs.*`, `process.run`,
                        `git.read`, `http.get`)

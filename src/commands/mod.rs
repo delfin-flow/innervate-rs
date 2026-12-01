@@ -56,8 +56,14 @@ pub enum Command {
         #[arg(long, value_name = "PATH")]
         policy_profile: Option<PathBuf>,
     },
-    /// List the runs the daemon knows (in-memory only; empty after a restart).
+    /// List the runs the daemon knows plus the ones its session store recorded.
     Sessions,
+    /// Replay a recorded run's event stream from its session log: no provider, no tools, no
+    /// clock — deterministic event order, not a reproduction of the original timing (R26).
+    Replay {
+        #[arg(value_name = "RUN_ID")]
+        run_id: String,
+    },
 }
 
 #[derive(clap::Args)]

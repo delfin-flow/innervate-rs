@@ -81,6 +81,7 @@ async fn run_call(
         fs,
     );
     let request = RunRequest {
+        run_id: "test-run".to_string(),
         messages: vec![],
         tools,
         policy,
@@ -417,6 +418,7 @@ async fn run_network_call(
         fs,
     );
     let request = RunRequest {
+        run_id: "test-run".to_string(),
         messages: vec![],
         tools,
         policy,
