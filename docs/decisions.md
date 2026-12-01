@@ -5,6 +5,52 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D12 — The kernel boundary is applied by the daemon, before the async runtime, and it reports what it enforced
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** confinement is a `Confinement` contract with one Landlock implementation
+  (`facades/confinement.rs`). The daemon applies the ruleset **on its own startup thread, before
+  `main` builds the tokio runtime** (`main` → `commands::start::prepare`), and never in a
+  component, a tool or a per-child `pre_exec`. The ruleset is derived from the host-owned snapshot
+  and is deliberately narrow: read on `allowed_roots`, write only when the run is not `read_only`,
+  read-write on the daemon's runtime directory and the run-scoped temp root, `read`+`execute` on the
+  policy's executables, `read`+`execute` on the dynamic loader's library directories, read-write on
+  `/dev/null`. Once applied, the state is reported (`runtime.status`, `tools.list`) as
+  `confined` / `partial` / `unavailable` / `off` with the negotiated ABI, so the host can never be
+  told a boundary exists when the kernel declined one. A policy with `require_confinement = true`
+  turns `unavailable` and "no `allowed_roots`" into a refusal to start (R20); `confinement =
+  "landlock"` alone is a preference and reports the honest `unavailable` if the kernel has no
+  Landlock.
+- **Why:** R15 says the transform pipeline is data governance, not the perimeter, and that the real
+  perimeter is the OS. Two facts decide the application point. First, Landlock's
+  `landlock_restrict_self()` confines the **calling thread** and anything it creates afterwards;
+  `all_threads()` is Landlock ABI v8, newer than the kernels this crate targets (the reference
+  machine negotiates ABI v6 on 6.12). Applying it after the runtime exists would confine one worker
+  thread and leave the rest of the daemon unrestricted — a guarantee that would hold or not
+  depending on which thread the scheduler picked, which is worse than no guarantee because it is
+  reported as one. Second, `Command::pre_exec` is `unsafe`, and the crate denies `unsafe_code`; a
+  per-child application would therefore have to relax the lint to gain nothing, because a forked
+  child inherits the parent's Landlock domain anyway. Loading config and policy **before**
+  `restrict_self` and handing them to the daemon is part of the same decision: a confined daemon
+  cannot re-read a config file outside its roots, so the second read must not exist. The rest of the
+  ruleset is the minimum a dynamically-linked child needs, learned the hard way: `execve` requires
+  `ReadFile` on the binary as well as `Execute`, and the kernel checks `Execute` on the ELF
+  interpreter, so the loader's library directories are granted both.
+- **What it forecloses:** per-run (as opposed to per-daemon) confinement — the boundary is fixed at
+  daemon start, so a host that wants different roots per run must start the daemon with that policy;
+  relaxing the ruleset after start (Landlock only tightens, which is the point); network confinement
+  (`http.get`'s connect-time decision remains the egress authority — a later card may add Landlock's
+  TCP rights); and any tool authority that needs a path outside the startup rules, including
+  re-reading config. It also forecloses treating `confinement = "landlock"` as a promise: on a
+  kernel without the LSM the daemon serves unconfined and says so, so a host that needs the promise
+  must set `require_confinement`.
+- **Requires:** the `landlock` crate (0.4), the safe front end to the syscalls. Kernel facts
+  verified on the reference machine: Landlock is in the LSM list, `landlock_create_ruleset(NULL, 0,
+  LANDLOCK_CREATE_RULESET_VERSION)` reports ABI v6, and the refusal of an open outside the allowed
+  roots is `EACCES` from the kernel (the S4d tests assert exactly that, from plain `std::fs`).
+
+---
+
 ## D11 — `http.get` decides egress at connect time on a pinned address, never on the URL string
 
 - **Date:** 2026-12-01 · **Status:** accepted

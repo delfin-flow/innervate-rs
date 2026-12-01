@@ -18,6 +18,7 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::contracts::approval::ApprovalRegistry;
+use crate::contracts::confinement::Confinement;
 use crate::contracts::run_service::RunService;
 use crate::contracts::transport::Transport;
 use crate::domain::budget::Budget;
@@ -40,6 +41,7 @@ pub struct Runtime {
     approvals: Arc<dyn ApprovalRegistry>,
     tools: ToolCatalog,
     instance_id: String,
+    confinement: Arc<dyn Confinement>,
 }
 
 impl Runtime {
@@ -48,12 +50,14 @@ impl Runtime {
         approvals: Arc<dyn ApprovalRegistry>,
         tools: ToolCatalog,
         instance_id: String,
+        confinement: Arc<dyn Confinement>,
     ) -> Self {
         Self {
             run_service,
             approvals,
             tools,
             instance_id,
+            confinement,
         }
     }
 
@@ -72,6 +76,7 @@ impl Runtime {
             policy,
             limits,
             instance_id: self.instance_id.clone(),
+            confinement: self.confinement.clone(),
             runs: Mutex::new(HashMap::new()),
             shutdown: CancellationToken::new(),
             started: Instant::now(),
@@ -131,6 +136,7 @@ struct RuntimeState {
     policy: PolicySnapshot,
     limits: Limits,
     instance_id: String,
+    confinement: Arc<dyn Confinement>,
     runs: Mutex<HashMap<String, Arc<RunRecord>>>,
     shutdown: CancellationToken,
     started: Instant,
@@ -557,6 +563,9 @@ impl RuntimeState {
                     "instance_id": self.instance_id,
                     "protocol_version": PROTOCOL_VERSION,
                     "uptime_ms": self.started.elapsed().as_millis() as u64,
+                    // R15: the host must be able to see whether the kernel is confining this
+                    // daemon — reporting the intent would be a lie whenever the kernel declined.
+                    "confinement": self.confinement.status(),
                     "runs": runs,
                 }),
             ),
@@ -571,7 +580,13 @@ impl RuntimeState {
     ) -> Result<(), Error> {
         self.send(
             transport,
-            Envelope::result(id, json!({ "tools": self.tools.to_model_value() })),
+            Envelope::result(
+                id,
+                json!({
+                    "tools": self.tools.to_model_value(),
+                    "confinement": self.confinement.status(),
+                }),
+            ),
         )
         .await
     }

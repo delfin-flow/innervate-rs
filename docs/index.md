@@ -40,6 +40,7 @@ that amends any of them.
 | D9 | `process.run` argv-only, group-killing supervisor, tool declares its resource |
 | D10 | secondary model queries (experts) are reasoning-only tools, never nested runs |
 | D11 | `http.get` decides egress at connect time on a pinned address |
+| D12 | kernel confinement: daemon-side Landlock before the async runtime, reporting what it enforced |
 | D8 | canonicalise before authorise; caps ride the snapshot |
 | D9 | argv-only `process.run`, the group-killing supervisor, the declared resource field |
 
@@ -49,9 +50,9 @@ that amends any of them.
 |---|---|
 | Command set, flags, JSON output | `## CLI surface` |
 | Single instance, socket, framing, handshake, requests, approvals | `## Runtime and protocol` |
-| Config file, precedence, policy profile (resource + process + egress rules) | `## Configuration` |
+| Config file, precedence, policy profile (resource + process + egress + confinement rules) | `## Configuration` |
 | Provider, demo catalogue, `fs.*`, the process-backed pair and `http.get` | `## Provider and tools` |
-| Platform limits | `## Platform` |
+| Platform limits, kernel confinement (modes, what is granted, reporting) | `## Platform` |
 | Source tree | `## Shape` |
 | Crates and why each is there | `## Dependencies` |
 | Process exit codes (R1) | `## Exit codes (R1)` |

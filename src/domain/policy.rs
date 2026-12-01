@@ -183,6 +183,12 @@ pub struct PolicySnapshot {
     /// [`DEFAULT_NETWORK_TIMEOUT_MS`] when unset.
     #[serde(default)]
     pub network_timeout_ms: Option<u64>,
+    /// Whether the run must be kernel-confined (R15/R20). Defaults closed: a host that needs the
+    /// boundary opts in, and when the kernel cannot provide it the daemon refuses to start rather
+    /// than serving unbounded. Requires `allowed_roots` — confinement without a boundary is
+    /// refused, never silently widened.
+    #[serde(default)]
+    pub require_confinement: bool,
 }
 
 impl PolicySnapshot {

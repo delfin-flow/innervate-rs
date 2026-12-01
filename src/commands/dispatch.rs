@@ -5,17 +5,20 @@ use std::process::ExitCode;
 use serde_json::{json, Value};
 
 use crate::commands::error::CliError;
+use crate::commands::start::DaemonSetup;
 use crate::commands::{Cli, Command, RunArgs};
 use crate::components::client::Client;
 use crate::domain::exit::Exit;
 
-pub async fn run(cli: Cli) -> ExitCode {
+/// Route the parsed command. `daemon` carries the config/policy already loaded and the kernel
+/// boundary already applied by `main` (R15/D12); every non-daemon command ignores it.
+pub async fn run(cli: Cli, daemon: Option<DaemonSetup>) -> ExitCode {
     if cli.start_flag {
-        return finish(crate::commands::start::start(None).await);
+        return finish(serve_daemon(daemon).await);
     }
 
     match cli.command {
-        Some(Command::Start(args)) => finish(crate::commands::start::start(args.config).await),
+        Some(Command::Start(_)) => finish(serve_daemon(daemon).await),
         Some(Command::Run(args)) => finish_run(run_prompt(cli.json, args).await),
         Some(Command::Stop) => finish(run_control(cli.json, "runtime.stop", None).await),
         Some(Command::Cancel { run_id }) => {
@@ -45,6 +48,17 @@ pub async fn run(cli: Cli) -> ExitCode {
             None => ExitCode::from(Exit::Usage),
         },
     }
+}
+
+/// The daemon must have been prepared before the async runtime existed; reaching this without a
+/// setup means the caller bypassed `main`, which would silently skip confinement.
+async fn serve_daemon(daemon: Option<DaemonSetup>) -> Result<(), CliError> {
+    let setup = daemon.ok_or_else(|| {
+        CliError::internal(
+            "the daemon must be prepared before the async runtime starts (kernel confinement)",
+        )
+    })?;
+    crate::commands::start::serve(setup).await
 }
 
 fn finish(result: Result<(), CliError>) -> ExitCode {
@@ -124,6 +138,15 @@ fn render_result(method: &str, result: &Value) {
                 "protocol: v{}",
                 result["protocol_version"].as_u64().unwrap_or(0)
             );
+            // R15: the boundary the kernel is actually enforcing, not the configured intent.
+            let confinement = &result["confinement"];
+            match (confinement["state"].as_str(), confinement["abi"].as_u64()) {
+                (Some(state), Some(abi)) => {
+                    println!("confinement: {state} (landlock abi v{abi})")
+                }
+                (Some(state), None) => println!("confinement: {state}"),
+                _ => {}
+            }
             for run in result["runs"]
                 .as_array()
                 .map(|a| a.as_slice())

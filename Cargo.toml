@@ -37,6 +37,10 @@ cap-std = "4"
 # R16/R23: process-group signalling for the supervisor. `libc::killpg` is an `unsafe` call and
 # the crate denies `unsafe_code`; `nix` is the safe wrapper around exactly that syscall.
 nix = { version = "0.32.0", features = ["signal"] }
+# R15: kernel-level confinement at the resource boundary (S4d). The safe front end to the
+# Landlock LSM: no `unsafe` in our code, and an honest compatibility report when the running
+# kernel supports fewer access rights than requested.
+landlock = "0.4"
 # R18: the `http.get` transport. Chosen for the three properties connect-time egress needs:
 # redirects can be disabled, a resolved `SocketAddr` can be pinned for one host, and the body
 # streams so it can be cut at the cap. No `system-proxy`, no cookies, no HTTP/2.

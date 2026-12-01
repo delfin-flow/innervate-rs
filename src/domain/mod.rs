@@ -7,6 +7,7 @@
 pub mod approval;
 pub mod budget;
 pub mod config;
+pub mod confinement;
 pub mod effect;
 pub mod error;
 pub mod event;

@@ -12,13 +12,18 @@ reap), so a grandchild never outlives the call. S4c added `http.get` over the `N
 egress decided **at connect time** — resolve, refuse the union of answers that includes any
 loopback/private/link-local/metadata/CGNAT/ULA address, then pin the approved address; no
 redirects, no proxies, a canonical header allow-list, a streamed body cap, and snapshot-carried
-host/cleartext/byte/timeout rules. The gate is green on both suites — `just check` (141 Rust tests,
-including the R30 security fixture families for `fs.*` and egress) and `just integration`
-(TypeScript, 7 files / 34 tests). The **demo** provider and the demo tools (`echo`, `secret`,
-`slow`, `spawn`) are still registered as stand-ins.
+host/cleartext/byte/timeout rules. S4d added the kernel boundary: a Landlock `Confinement` contract
+applied by the daemon before the async runtime exists, derived from the policy snapshot, reported
+honestly (`confined` / `partial` / `unavailable` / `off` with the negotiated ABI), degrading to an
+unconfined-but-declared daemon when the host only prefers confinement and failing closed when the
+policy requires it (D12). The gate is green on both suites — `just check` (154 Rust tests, including
+the R30 security fixture families and the S4d kernel-refusal/confined-daemon cases) and
+`just integration` (TypeScript, 7 files / 34 tests). The **demo** provider and the demo tools
+(`echo`, `secret`, `slow`, `spawn`) are still registered as stand-ins.
 
 S4 was too large for one focused run and is decomposed into S4a–S4h, one card per coherent
-capability (each carries its own hand-off note). **S4d is next**; S4e–S4g are independent of it.
+capability (each carries its own hand-off note). S4d is delivered; **S4e is next**, and S4f–S4g are
+independent of it.
 
 Two cards are queued behind the S4 sweep: **S4h** (bounded parallel tool fan-out, R23) is the
 prerequisite for experts running concurrently, and **S5** (reasoning-only experts, D10/R31) needs
@@ -36,7 +41,7 @@ sub-sub-agent tree.
 | ✅ | S4a — `fs.*` tools + `Fs` facade + policy roots/limits | file tools behind dirfd access, canonicalise-then-authorise, byte/entry caps | R11–R15, R20; R30 fs fixtures |
 | ✅ | S4b — `process.run` + `git.read` + process supervisor | argv-only (no shell), executable allow-list, group kill on cancel, capped streams | R16, R23; grandchild reaping test |
 | ✅ | S4c — `http.get` + network facade | connect-time egress (pinned address, no proxies, no redirects), body cap | R18; R30 network fixtures |
-| ⬜ | S4d — Landlock confinement | kernel ruleset at the resource boundary, honest ABI probe, fail closed | R15; docs + decision entry |
+| ✅ | S4d — Landlock confinement | kernel ruleset at the resource boundary, honest ABI probe, fail closed | R15; docs + decision entry |
 | ⬜ | S4e — `genai` provider adapter | `--features provider-genai`, contract-owned accumulator, usage/opaque details | D6, R10, R21, R22, R25 |
 | ⬜ | S4f — Approval CLI | interactive allow/allow-for-run/deny, non-TTY fails closed, auditable auto-approve | R1, R20; TS approval cases |
 | ⬜ | S4g — File sessions + replay | NDJSON append-only log, restart-visible `sessions`, `replay <run_id>` | R26; scrub + mode tests |
@@ -56,9 +61,9 @@ are a separate, private artifact referenced by stem only.
 | `04-s4a-fs-tools.md` | S4a — the `fs.*` family, the dirfd-relative facade, the policy roots/limits |
 | `05-s4b-process-git-tools.md` | S4b — the `Process` supervisor, `process.run`/`git.read`, group termination |
 | `06-s4c-http-tool.md` | S4c — the `Network` facade, connect-time egress, `http.get` |
+| `07-s4d-landlock.md` | S4d — the `Confinement` contract, the Landlock ruleset, the application point (D12) |
 
-The S4d–S4g model notes are queued in run order (stems):
-`…-04-flash-innervate-s4d-landlock`,
+The S4e–S4g model notes are queued in run order (stems):
 `…-05-flash-innervate-s4e-genai-adapter`,
 `…-06-flash-innervate-s4f-approval-cli`,
 `…-07-flash-innervate-s4g-file-sessions`.

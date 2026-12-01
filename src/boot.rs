@@ -16,6 +16,7 @@ use crate::components::tools::http::http_tools;
 use crate::components::tools::process_tools;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
+use crate::contracts::confinement::Confinement;
 use crate::contracts::fs::Fs;
 use crate::contracts::network::Network;
 use crate::contracts::process::Process;
@@ -23,6 +24,7 @@ use crate::contracts::run_service::RunService;
 use crate::contracts::session::Session;
 use crate::domain::error::Error;
 use crate::facades::clock::SystemClock;
+use crate::facades::confinement::LandlockConfinement;
 use crate::facades::demo::{demo_catalog, DemoProvider, DemoTransform, SnapshotPolicy};
 use crate::facades::fs::RealFs;
 use crate::facades::network::RealNetwork;
@@ -49,6 +51,11 @@ pub fn bootstrap() -> Result<(), Error> {
     // default is https only, public addresses only, no proxies — the run's snapshot then decides
     // whether `http.get` may be used at all and which hosts it may reach.
     let network: Arc<dyn Network> = Arc::new(RealNetwork::new());
+
+    // R15: the kernel boundary capability. It is constructed unconfined and applied by the daemon
+    // start before the async runtime exists (the facade documents why the application point is the
+    // daemon's own thread); the runtime only ever *reports* what the kernel enforces.
+    let confinement: Arc<dyn Confinement> = Arc::new(LandlockConfinement::new());
 
     let run_service: Arc<dyn RunService> = Arc::new(RunLoop::new(
         Arc::new(DemoProvider),
@@ -78,6 +85,7 @@ pub fn bootstrap() -> Result<(), Error> {
         bridge.clone() as Arc<dyn ApprovalRegistry>,
         tools,
         crate::facades::random::hex(8),
+        confinement.clone(),
     );
 
     app::register(clock.clone());
@@ -85,6 +93,7 @@ pub fn bootstrap() -> Result<(), Error> {
     app::register(fs);
     app::register(process);
     app::register(network);
+    app::register(confinement);
     app::register(bridge.clone() as Arc<dyn ApprovalSource>);
     app::register(bridge as Arc<dyn ApprovalRegistry>);
     app::register(run_service);
@@ -117,6 +126,10 @@ mod tests {
         assert!(
             app::get::<Arc<dyn Network>>().is_ok(),
             "the network facade is registered"
+        );
+        assert!(
+            app::get::<Arc<dyn Confinement>>().is_ok(),
+            "the confinement capability is registered"
         );
     }
 }

@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::confinement::ConfinementMode;
+
 /// The config file path relative to the XDG config dir (`$XDG_CONFIG_HOME`, falling back
 /// to `~/.config`). Resolution of the base dir is the loader's job (note 03); domain
 /// stays pure.
@@ -58,6 +60,9 @@ pub struct AppConfig {
     pub policy_profile_path: Option<String>,
     pub session_store: SessionStore,
     pub limits: Limits,
+    /// The kernel confinement backend (R15). `Off` by default: confinement is an explicit
+    /// host decision, and the policy's `require_confinement` overrides it upward.
+    pub confinement: ConfinementMode,
 }
 
 impl Default for AppConfig {
@@ -68,6 +73,7 @@ impl Default for AppConfig {
             policy_profile_path: None,
             session_store: SessionStore::Memory,
             limits: Limits::default(),
+            confinement: ConfinementMode::Off,
         }
     }
 }
@@ -94,6 +100,8 @@ pub struct ConfigOverrides {
     pub approval_wait_ms: Option<u64>,
     pub run_deadline_ms: Option<u64>,
     pub tool_deadline_ms: Option<u64>,
+    /// The confinement backend (R15); `INNERVATE_CONFINEMENT` is its env layer.
+    pub confinement: Option<ConfinementMode>,
 }
 
 impl AppConfig {
@@ -113,6 +121,7 @@ impl AppConfig {
         let mut approval_wait_ms = None;
         let mut run_deadline_ms = None;
         let mut tool_deadline_ms = None;
+        let mut confinement = None;
 
         for (_, overrides) in ordered {
             if provider_model_id.is_none() {
@@ -142,6 +151,9 @@ impl AppConfig {
             if tool_deadline_ms.is_none() {
                 tool_deadline_ms = overrides.tool_deadline_ms;
             }
+            if confinement.is_none() {
+                confinement = overrides.confinement;
+            }
         }
 
         let defaults = Limits::default();
@@ -157,6 +169,7 @@ impl AppConfig {
                 run_deadline_ms,
                 tool_deadline_ms,
             },
+            confinement: confinement.unwrap_or_default(),
         }
     }
 }

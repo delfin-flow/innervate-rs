@@ -61,6 +61,7 @@ the component that needs it.
 # innervate/config.toml — all fields optional
 provider_model_id = "claude-sonnet"   # a real model id requires INNERVATE_PROVIDER_KEY in the env
 policy_profile_path = "/path/to/policy.toml"
+confinement = "off"                  # "off" (default) or "landlock"; INNERVATE_CONFINEMENT overrides
 
 [limits]
 max_turns = 20
@@ -100,6 +101,11 @@ allowed_hosts = ["docs.example.com"] # exact, case-insensitive, no wildcards; ab
 allow_plaintext_http = false         # default false: https only
 max_response_bytes = 65536           # body cap; a larger body is cut and flagged `truncated`
 network_timeout_ms = 15000           # the transfer's own deadline; default 15 s
+
+# Kernel boundary (R15). `require_confinement = true` demands Landlock and refuses to start when
+# the kernel cannot provide it; it also requires `allowed_roots` — confinement without a boundary
+# is refused, never widened to "everything".
+require_confinement = false
 ```
 
 The rules are applied in the loop **before** the tool runs: the resource path is canonicalised
@@ -184,6 +190,40 @@ A run whose snapshot has `network_allowed = false` (the default) is refused with
 `Transport` contract is the seam for a later named-pipe/HTTP transport. Nothing in this milestone
 claims Windows support.
 
+### Kernel confinement (R15, D12)
+
+The in-process pipeline is data governance, not a sandbox: `fs.rs` opens the object (dirfd-relative)
+instead of the string, but symlinks, mounts and TOCTOU are exactly what a string check cannot make
+safe. The boundary is the kernel, and it is optional in this milestone:
+
+| Setting | Effect |
+|---|---|
+| `confinement = "off"` (default) | no kernel boundary; the daemon reports `state: "off"` |
+| `confinement = "landlock"` | Landlock ruleset applied at daemon start; reports `confined` |
+| `require_confinement = true` (policy) | Landlock is mandatory: a kernel without it (or a policy without `allowed_roots`) refuses to start |
+
+- **Where it is applied.** On the daemon's own thread, **before** the async runtime is built
+  (`main` → `commands::start::prepare`). Landlock confines the calling thread and everything it
+  spawns afterwards; the runtime's worker threads are created later, so they — and every tool child
+  — inherit the domain. Per-child application would need `Command::pre_exec`, which is `unsafe` and
+  would not add coverage: a forked child inherits its parent's domain anyway.
+- **What the ruleset grants.** Read on the policy's `allowed_roots`; write on them only when the run
+  is not `read_only`; read-write on the daemon's own runtime directory (socket + lock) and the
+  run-scoped temp root; `execute`+`read` on the policy's `allowed_executables` (resolved against
+  `PATH`); read (and execute, for the interpreter) on the dynamic loader's library directories;
+  read-write on `/dev/null` (`Stdio::null()` opens it `O_RDWR`). Everything else is denied by the
+  kernel, whatever the loop later decides.
+- **Honest reporting.** `runtime.status` and `tools.list` carry a `confinement` object:
+  `{ "mode": "landlock", "state": "confined" | "partial" | "unavailable" | "off", "abi": 6|null,
+  "detail": "…"|null }`. `partial` means the kernel's ABI downgraded some rights (`Refer`,
+  `Truncate` on pre-v2/v3 kernels); `unavailable` means Landlock is missing and the daemon is
+  **not** confined — the message says so on stderr too, and `require_confinement` turns that case
+  into a refusal instead. Observed on the reference machine: kernel 6.12 → Landlock ABI v6.
+- **What it does not cover.** Network egress (Landlock ABI v4+ could restrict TCP, not requested
+  here — `http.get`'s connect-time decision stands) and anything the process does through an
+  already-open file descriptor. A confined daemon cannot read files outside its startup roots even
+  to reconfigure itself: the config and policy are loaded once, before `restrict_self`.
+
 ## Shape
 
 ```
@@ -193,10 +233,11 @@ src/
   domain/              message, tool call, catalogue, policy, budget, usage, error, exit, event,
                        config, approval, protocol (the versioned wire envelopes)
   contracts/           Provider, Tool, Policy, Transform, Transport, Session, Clock, Fs, Process,
-                       Network, Config, ApprovalSource/ApprovalRegistry, RunService
+                       Network, Confinement, Config, ApprovalSource/ApprovalRegistry, RunService
   facades/             clock, socket (transport + runtime dir + lock), config/policy loader,
                        fs (cap-std, the only file-system touch), process (the supervisor),
-                       network (the only outbound connection), demo provider + tools, random
+                       network (the only outbound connection), confinement (the only Landlock
+                       touch), demo provider + tools, random
   components/          run loop (state machine), fragment accumulator, session storage,
                        approval bridge, runtime (daemon), client, tools (`fs.*`, `process.run`,
                        `git.read`, `http.get`)
@@ -204,7 +245,8 @@ src/
   registry.rs          the singleton registry (define_registry!)
   boot.rs              the only place that constructs and registers
 tests/                 hygiene guard + in-process conformance suite + CLI surface lock +
-                       socket conformance re-run; tests/integration/ = TypeScript black-box suite
+                       socket conformance re-run + the S4d kernel-refusal/confined-daemon cases;
+                       tests/integration/ = TypeScript black-box suite
 docs/                  proposal.md + index.md + decisions.md + reference.md
 roadmap/               ROADMAP.md + handoffs/
 ```
@@ -224,6 +266,7 @@ roadmap/               ROADMAP.md + handoffs/
 | `nix` | the *safe* wrapper around `killpg` for the process supervisor — `libc` needs `unsafe`, which the crate denies (R16/R23) |
 | `cap-std` | dirfd-relative (capability-relative) file-system access for the `fs.*` tools — the checks apply to the object actually opened (R15) |
 | `reqwest` (no default features: `rustls`, `stream`) | the `http.get` transport. Chosen because R18 needs exactly three things a smaller client does not offer together: redirects can be disabled, a resolved `SocketAddr` can be pinned for one host (the connect-time egress decision), and the body streams so it can be cut at the cap. No proxy, cookie or HTTP/2 feature is enabled |
+| `landlock` | the safe front end to the Landlock LSM (R15/D12): `restrict_self`, path-beneath rules and an honest compatibility report, with no `unsafe` in our code. The syscall fallback would need `unsafe`, which the crate denies |
 | `assert_cmd` + `predicates` (dev) | the Rust binary surface lock (R29) |
 
 ## Exit codes (R1)

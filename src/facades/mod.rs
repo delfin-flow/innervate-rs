@@ -7,6 +7,7 @@
 
 pub mod clock;
 pub mod config;
+pub mod confinement;
 pub mod demo;
 pub mod fs;
 pub mod network;

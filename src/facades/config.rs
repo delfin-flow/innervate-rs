@@ -13,12 +13,18 @@ use crate::contracts::config::Config;
 use crate::domain::config::{
     AppConfig, ConfigLayer, ConfigOverrides, ProviderSelection, SessionStore,
 };
+use crate::domain::confinement::ConfinementMode;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::policy::PolicySnapshot;
 
 /// The environment variable a real provider's credential is read from (R21). The note-03
 /// demo provider needs none; configuring `provider_model_id` without it is a config error.
 pub const PROVIDER_KEY_ENV: &str = "INNERVATE_PROVIDER_KEY";
+
+/// The environment layer for the confinement backend (R15): `off` (default) or `landlock`. It
+/// outranks the config file, matching the project-wide `flag > env > file > default` order; there
+/// is no CLI flag for it yet.
+pub const CONFINEMENT_ENV: &str = "INNERVATE_CONFINEMENT";
 
 /// Config-file loader. `explicit_path` is the `--config` flag (an error when it points at a
 /// missing file); `None` resolves the XDG default and falls back to defaults when absent.
@@ -66,8 +72,14 @@ impl Config for FileConfig {
                     approval_wait_ms: raw.limits.approval_wait_ms,
                     run_deadline_ms: raw.limits.run_deadline_ms,
                     tool_deadline_ms: raw.limits.tool_deadline_ms,
+                    confinement: raw.confinement,
                 };
-                Ok(AppConfig::resolve(&[(ConfigLayer::File, overrides)]))
+                // The env layer is resolved beside the file layer (R15): a deployment can turn
+                // confinement on without editing the host's config.
+                Ok(AppConfig::resolve(&[
+                    (ConfigLayer::Env, env_overrides()?),
+                    (ConfigLayer::File, overrides),
+                ]))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if self.explicit_path.is_some() {
@@ -76,7 +88,7 @@ impl Config for FileConfig {
                         path.display()
                     )))
                 } else {
-                    Ok(AppConfig::default())
+                    Ok(AppConfig::resolve(&[(ConfigLayer::Env, env_overrides()?)]))
                 }
             }
             Err(e) => Err(config_error(format!(
@@ -99,6 +111,32 @@ pub fn load_policy(profile: Option<&str>) -> Result<PolicySnapshot, Error> {
         .map_err(|e| config_error(format!("malformed policy profile {path}: {e}")))
 }
 
+/// The environment layer: only the settings that are safe to override per deployment. An
+/// unparseable value is a config error, never a silent default (R20).
+fn env_overrides() -> Result<ConfigOverrides, Error> {
+    let confinement = match std::env::var(CONFINEMENT_ENV) {
+        Ok(value) => Some(match value.trim().to_ascii_lowercase().as_str() {
+            "off" => ConfinementMode::Off,
+            "landlock" => ConfinementMode::Landlock,
+            other => {
+                return Err(config_error(format!(
+                    "{CONFINEMENT_ENV} must be `off` or `landlock`, not `{other}`"
+                )))
+            }
+        }),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => {
+            return Err(config_error(format!(
+                "{CONFINEMENT_ENV} is not valid unicode"
+            )))
+        }
+    };
+    Ok(ConfigOverrides {
+        confinement,
+        ..ConfigOverrides::default()
+    })
+}
+
 fn config_error(message: String) -> Error {
     Error::with_detail(
         ErrorCode::Internal,
@@ -114,6 +152,8 @@ struct RawConfig {
     provider: Option<ProviderSelection>,
     policy_profile_path: Option<String>,
     session_store: Option<SessionStore>,
+    /// `off` (default) or `landlock` (R15).
+    confinement: Option<ConfinementMode>,
     #[serde(default)]
     limits: RawLimits,
 }

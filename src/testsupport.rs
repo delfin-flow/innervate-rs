@@ -14,11 +14,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::approval::ApprovalSource;
 use crate::contracts::clock::Clock;
+use crate::contracts::confinement::Confinement;
 use crate::contracts::policy::Policy;
 use crate::contracts::provider::{Provider, ProviderEvent, ProviderIdentity, ProviderStream};
 use crate::contracts::tool::Tool;
 use crate::contracts::transform::Transform;
 use crate::domain::approval::{ApprovalOutcome, ApprovalRequest};
+use crate::domain::confinement::{ConfinementRules, ConfinementStatus};
 use crate::domain::effect::Effect;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::StopReason;
@@ -496,6 +498,48 @@ impl Clock for FakeClock {
             .now
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// A confinement backend that never touches the kernel: it records the rules it was handed and
+/// reports a fixed status, so the runtime's reporting can be tested without confining the test
+/// process.
+pub struct FakeConfinement {
+    status: Mutex<ConfinementStatus>,
+    applied: Mutex<Option<ConfinementRules>>,
+}
+
+impl FakeConfinement {
+    pub fn new(status: ConfinementStatus) -> Self {
+        Self {
+            status: Mutex::new(status),
+            applied: Mutex::new(None),
+        }
+    }
+
+    /// The rules the last `apply` call received, if any.
+    pub fn applied(&self) -> Option<ConfinementRules> {
+        self.applied
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl Confinement for FakeConfinement {
+    fn apply(&self, rules: &ConfinementRules) -> Result<ConfinementStatus, Error> {
+        *self
+            .applied
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rules.clone());
+        Ok(self.status())
+    }
+
+    fn status(&self) -> ConfinementStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 }
 

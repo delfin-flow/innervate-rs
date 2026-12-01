@@ -4,6 +4,7 @@
 pub mod approval;
 pub mod clock;
 pub mod config;
+pub mod confinement;
 pub mod fs;
 pub mod network;
 pub mod policy;
