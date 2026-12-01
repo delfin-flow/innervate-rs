@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::components::run_loop::RunLoop;
 use crate::components::session::MemorySession;
+use crate::contracts::provider::ProviderEvent;
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::Session;
 use crate::domain::approval::ApprovalOutcome;
@@ -401,4 +402,101 @@ async fn cancellation_reaches_an_in_flight_tool() {
         "an in-flight tool must not finish after cancellation"
     );
     assert_eq!(recorder.lock().unwrap().len(), 1, "the tool did start");
+}
+
+#[tokio::test]
+async fn a_cancelled_provider_turn_is_a_run_cancellation() {
+    // The adapter reports cancellation as a neutral terminal reason; the loop must surface
+    // `RunCancelled`, never a finished run with a strange stop reason.
+    let provider = FakeProvider::new().turn(vec![FakeProvider::ev_ended(StopReason::Cancelled)]);
+    let events = loop_with(
+        provider,
+        FakePolicy::allow(),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Approved),
+        memory(),
+    )
+    .run(request(ToolCatalog::new()), CancellationToken::new())
+    .collect::<Vec<_>>()
+    .await;
+
+    assert!(events
+        .iter()
+        .any(|e| matches!(e.kind, RunEventKind::RunCancelled)));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.kind, RunEventKind::RunFinished { .. })),
+        "a cancelled turn is not a finished answer"
+    );
+}
+
+#[tokio::test]
+async fn a_mid_stream_provider_failure_fails_the_run() {
+    // The adapter's in-band failure marker must become `RunFailed`, even with text already
+    // streamed — a failure never looks like a short answer (R20).
+    let provider = FakeProvider::new().turn(vec![
+        ProviderEvent::TextDelta {
+            text: "partial".to_string(),
+        },
+        ProviderEvent::RunEnded {
+            stop_reason: StopReason::Other(
+                crate::domain::event::PROVIDER_ERROR_STOP_REASON.to_string(),
+            ),
+            provider_details: json!({ "code": "tool_failed" }),
+        },
+    ]);
+    let events = loop_with(
+        provider,
+        FakePolicy::allow(),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Approved),
+        memory(),
+    )
+    .run(request(ToolCatalog::new()), CancellationToken::new())
+    .collect::<Vec<_>>()
+    .await;
+
+    assert!(events.iter().any(|e| matches!(
+        &e.kind,
+        RunEventKind::RunFailed { error } if error.code() == ErrorCode::ToolFailed
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.kind, RunEventKind::RunFinished { .. })),
+        "a provider failure is never a finished run"
+    );
+}
+
+#[tokio::test]
+async fn the_provider_selection_is_recorded_in_the_session_log() {
+    // R6's provider axis is audited explicitly, never inferred from the transcript.
+    let session = memory();
+    let provider = FakeProvider::new().turn(vec![FakeProvider::ev_ended(StopReason::Completed)]);
+    let loop_ = loop_with(
+        provider,
+        FakePolicy::allow(),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Approved),
+        session.clone(),
+    );
+    let _ = loop_
+        .run(request(ToolCatalog::new()), CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+
+    let recorded: Vec<_> = session
+        .entries()
+        .into_iter()
+        .filter_map(|entry| match entry.kind {
+            crate::domain::session::SessionEntryKind::ProviderSelected(selection) => {
+                Some(selection)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded.len(), 1, "one selection per turn, recorded once");
+    assert_eq!(recorded[0].provider, "fake");
+    assert_eq!(recorded[0].model, "fake-model");
 }

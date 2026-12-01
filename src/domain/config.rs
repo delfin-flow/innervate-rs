@@ -15,10 +15,13 @@ use super::confinement::ConfinementMode;
 pub const CONFIG_RELATIVE_PATH: &str = "innervate/config.toml";
 
 /// Which provider adapter backs a run. Only the `genai` adapter is planned (feature-gated,
-/// note 04); this is the stable selection knob.
+/// S4e); this is the stable selection knob. The credential-free demo provider is the
+/// default, so the shipped binary runs with no key, no network and no provider dependency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProviderSelection {
     #[default]
+    Demo,
     Genai,
 }
 
@@ -69,7 +72,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             provider_model_id: None,
-            provider: ProviderSelection::Genai,
+            provider: ProviderSelection::Demo,
             policy_profile_path: None,
             session_store: SessionStore::Memory,
             limits: Limits::default(),
@@ -210,7 +213,7 @@ mod tests {
         );
         assert_eq!(
             cfg.provider,
-            ProviderSelection::Genai,
+            ProviderSelection::Demo,
             "default when no layer sets it"
         );
         assert_eq!(cfg.session_store, SessionStore::Memory);

@@ -48,9 +48,12 @@ innervate cancel <run_id>  # cancel one run
 innervate stop             # shut the runtime down
 ```
 
-This milestone ships a deterministic **demo provider** (`TEXT <s>` / `TOOL <name> <json>`) and keeps
-the demo tool catalogue (`echo`, `secret`, `slow`, `spawn`) registered as a stand-in for the real
-`genai` adapter. The first real capability family is the narrow **`fs.*`** set (`fs.list`, `fs.stat`,
+The shipped default is a deterministic **demo provider** (`TEXT <s>` / `TOOL <name> <json>`),
+selected by `provider = "demo"`. The real **`genai` adapter** is available behind
+`--features provider-genai` and selected in config (`provider = "genai"` +
+`provider_model_id = "…"` + `INNERVATE_PROVIDER_KEY`); it also accepts a per-request model
+selection for the reasoning-only expert seam (D10/R31). The demo tool catalogue (`echo`,
+`secret`, `slow`, `spawn`) stays registered as the provider-free ground truth. The first real capability family is the narrow **`fs.*`** set (`fs.list`, `fs.stat`,
 `fs.read`, `fs.write`, `fs.write_tmp`), executed through the `Fs` contract behind a dirfd-relative
 facade; the run's policy profile decides its roots, byte/entry caps and symlink behaviour. The
 process-backed pair `process.run` (argv only, never a shell) and `git.read` (closed verb set) runs

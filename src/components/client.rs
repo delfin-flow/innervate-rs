@@ -27,8 +27,10 @@ use crate::facades::socket::{control_socket_path, runtime_dir, UnixSocketTranspo
 pub enum ClientError {
     /// No runtime is listening on the control socket.
     NotRunning,
-    /// The server answered with an error envelope.
-    Protocol(ProtocolError),
+    /// The server answered with an error envelope. Boxed because the feature-gated `genai`
+    /// adapter turns on `serde_json`'s `preserve_order`, which grows `Value` enough that an
+    /// inline variant trips `result_large_err` with `--all-features`.
+    Protocol(Box<ProtocolError>),
     /// The connection was lost mid-request.
     Broken(crate::domain::error::Error),
     /// The server sent an envelope the client could not parse.
@@ -124,14 +126,16 @@ impl Client {
         match self.recv().await?.payload {
             EnvelopePayload::Hello(hello) => {
                 if hello.protocol_version != PROTOCOL_VERSION {
-                    return Err(ClientError::Protocol(ProtocolError::unsupported_version(
-                        PROTOCOL_VERSION,
-                        hello.protocol_version,
+                    return Err(ClientError::Protocol(Box::new(
+                        ProtocolError::unsupported_version(
+                            PROTOCOL_VERSION,
+                            hello.protocol_version,
+                        ),
                     )));
                 }
                 Ok(())
             }
-            EnvelopePayload::Error { error, .. } => Err(ClientError::Protocol(error)),
+            EnvelopePayload::Error { error, .. } => Err(ClientError::Protocol(Box::new(error))),
             other => Err(ClientError::Malformed(format!(
                 "unexpected handshake: {other:?}"
             ))),
@@ -150,7 +154,7 @@ impl Client {
             match self.recv().await?.payload {
                 EnvelopePayload::Result { id: rid, result } if rid == id => return Ok(result),
                 EnvelopePayload::Error { id: rid, error } if rid == id => {
-                    return Err(ClientError::Protocol(error));
+                    return Err(ClientError::Protocol(Box::new(error)));
                 }
                 _ => {}
             }
@@ -220,7 +224,9 @@ impl Client {
                         return Ok(exit);
                     }
                 }
-                EnvelopePayload::Error { error, .. } => return Err(ClientError::Protocol(error)),
+                EnvelopePayload::Error { error, .. } => {
+                    return Err(ClientError::Protocol(Box::new(error)))
+                }
                 _ => {}
             }
         }

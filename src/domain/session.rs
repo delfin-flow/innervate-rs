@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::event::StopReason;
 use super::message::Message;
 use super::policy::PolicyDecision;
+use super::request::ModelSelection;
 use super::tool::{ToolCall, ToolId, ToolResult};
 use super::usage::Usage;
 
@@ -20,6 +21,9 @@ pub struct SessionEntry {
 pub enum SessionEntryKind {
     Input(Message),
     Assistant(Message),
+    /// The provider/model selection a turn was issued under (R6's provider axis, D10/R31).
+    /// Recorded explicitly, never inferred from the transcript.
+    ProviderSelected(ModelSelection),
     ToolCall(ToolCall),
     PolicyDecision {
         call_id: ToolId,

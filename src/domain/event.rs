@@ -10,6 +10,11 @@ use super::error::Error;
 use super::tool::{ToolArguments, ToolId, ToolResult};
 use super::usage::Usage;
 
+/// The `StopReason::Other` marker a provider adapter uses when a mid-stream failure must be
+/// terminal in-band (the contract allows `Err` only before the first event). The run loop
+/// turns it into `RunFailed`, never a finished run: a failure must not look like an answer.
+pub const PROVIDER_ERROR_STOP_REASON: &str = "provider_error";
+
 /// A normalised provider stop reason (per message).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -18,6 +23,9 @@ pub enum StopReason {
     ToolCall,
     MaxTokens,
     ContentFilter,
+    /// The turn was cut short by the caller's cancellation token. A terminal, neutral
+    /// outcome — never a generic failure and never retried (R20).
+    Cancelled,
     Other(String),
 }
 

@@ -144,6 +144,11 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
   a cheaper model than its parent; the `genai` adapter must honour it and must accept a request with
   no tools. Expert profiles (charter, system prompt, model, output cap, budget ceiling) are
   host-owned config, not model-supplied.
+- **Seam status (2026-12-01, S4e):** implemented, not yet composed. `ModelRequest::selection`
+  (`Option<ModelSelection>`) overrides the boot model per request; an empty `ToolCatalog` publishes
+  no tool definitions and streams text only; the selection is recorded in the session log. A
+  request naming an unregistered provider fails closed (`capability_missing`). S5 composes this
+  seam as a `Tool`; no further adapter change is required.
 
 ---
 
@@ -230,8 +235,10 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
   is provider-agnostic because `genai` normalises every provider's fragment shape into one struct.
 - **What it forecloses:** a second architecture for the socket path (the daemon is a thin adapter
   over `RunService`); and reliance on `genai`'s `capture_tool_calls` (a trap — still fragment-based,
-  still tied to its captured-content shape). The adapter is written in a later milestone; this
-  milestone only pins the contract and the accumulator.
+  still tied to its captured-content shape). This milestone pins the contract and the accumulator;
+  **S4e (2026-12-01) implemented the adapter** in `src/facades/provider_genai.rs` behind
+  `--features provider-genai`, extending that accumulator rather than replacing it. The demo
+  provider remains the default.
 
 ---
 

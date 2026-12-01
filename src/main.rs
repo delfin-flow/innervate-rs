@@ -11,8 +11,33 @@ fn main() -> ExitCode {
     let cli = innervate_rs::commands::Cli::parse();
 
     // Bootstrap registers the capabilities (the daemon needs them; a client command is
-    // harmless to bootstrap and keeps one entry path).
-    if let Err(error) = innervate_rs::boot::bootstrap() {
+    // harmless to bootstrap and keeps one entry path). A daemon start resolves the host's
+    // config first so the provider selection (`provider = "genai"` + `provider_model_id`)
+    // can pick the real adapter; every other command uses the configuration-free default.
+    let started = if is_daemon_start(&cli) {
+        let config_path = match &cli.command {
+            Some(Command::Start(args)) => args.config.clone(),
+            _ => None,
+        };
+        innervate_rs::boot::bootstrap_with_config_path(config_path)
+    } else {
+        innervate_rs::boot::bootstrap()
+    };
+    if let Err(error) = started {
+        // The config loader's errors are the CLI's config class (exit 3), even though the
+        // domain envelope only carries a generic internal code.
+        let is_config = error
+            .detail()
+            .and_then(|detail| detail.get("kind"))
+            .and_then(|kind| kind.as_str())
+            == Some("config");
+        if is_config {
+            return innervate_rs::commands::error::CliError::config(
+                innervate_rs::commands::error::human_message(&error),
+            )
+            .report()
+            .into();
+        }
         eprintln!("innervate: {error}");
         return error.exit().into();
     }

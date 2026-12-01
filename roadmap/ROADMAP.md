@@ -16,14 +16,20 @@ host/cleartext/byte/timeout rules. S4d added the kernel boundary: a Landlock `Co
 applied by the daemon before the async runtime exists, derived from the policy snapshot, reported
 honestly (`confined` / `partial` / `unavailable` / `off` with the negotiated ABI), degrading to an
 unconfined-but-declared daemon when the host only prefers confinement and failing closed when the
-policy requires it (D12). The gate is green on both suites — `just check` (154 Rust tests, including
-the R30 security fixture families and the S4d kernel-refusal/confined-daemon cases) and
-`just integration` (TypeScript, 7 files / 34 tests). The **demo** provider and the demo tools
-(`echo`, `secret`, `slow`, `spawn`) are still registered as stand-ins.
+policy requires it (D12). S4e added the real provider: the `genai` adapter behind
+`--features provider-genai`, mapping its stream onto the five neutral provider events with the
+contract-owned accumulator (fragments dispatch only at the provider's turn/stop signal, R22),
+`Option` usage counters plus opaque provider details, cancellation as `cancelled`, and per-request
+model selection (D10/R31) including the no-tools request the expert capability will compose. The
+demo provider stays the default; a plain build still needs no key, no network and no provider
+dependency tree. The gate is green on both suites — `just check` (fmt, clippy `-D warnings`,
+hygiene, 162 Rust tests, including the R30 security fixture families, the S4d kernel-refusal cases
+and the adapter's accumulator/mapping/cancellation tests) and `just integration` (TypeScript,
+7 files / 34 tests).
 
 S4 was too large for one focused run and is decomposed into S4a–S4h, one card per coherent
-capability (each carries its own hand-off note). S4d is delivered; **S4e is next**, and S4f–S4g are
-independent of it.
+capability (each carries its own hand-off note). S4d and S4e are delivered; **S4f is next**, and
+S4g is independent of it.
 
 Two cards are queued behind the S4 sweep: **S4h** (bounded parallel tool fan-out, R23) is the
 prerequisite for experts running concurrently, and **S5** (reasoning-only experts, D10/R31) needs
@@ -42,7 +48,7 @@ sub-sub-agent tree.
 | ✅ | S4b — `process.run` + `git.read` + process supervisor | argv-only (no shell), executable allow-list, group kill on cancel, capped streams | R16, R23; grandchild reaping test |
 | ✅ | S4c — `http.get` + network facade | connect-time egress (pinned address, no proxies, no redirects), body cap | R18; R30 network fixtures |
 | ✅ | S4d — Landlock confinement | kernel ruleset at the resource boundary, honest ABI probe, fail closed | R15; docs + decision entry |
-| ⬜ | S4e — `genai` provider adapter | `--features provider-genai`, contract-owned accumulator, usage/opaque details | D6, R10, R21, R22, R25 |
+| ✅ | S4e — `genai` provider adapter | `--features provider-genai`, contract-owned accumulator, usage/opaque details, per-request model selection, no-tools request | D6, R10, R21, R22, R25, R31 |
 | ⬜ | S4f — Approval CLI | interactive allow/allow-for-run/deny, non-TTY fails closed, auditable auto-approve | R1, R20; TS approval cases |
 | ⬜ | S4g — File sessions + replay | NDJSON append-only log, restart-visible `sessions`, `replay <run_id>` | R26; scrub + mode tests |
 | ⬜ | S4h — Bounded parallel tool fan-out | independent read-only calls concurrently, declared-order commit, semaphore cap, approvals resolved before fan-out | R23; determinism + budget tests |
@@ -62,8 +68,8 @@ are a separate, private artifact referenced by stem only.
 | `05-s4b-process-git-tools.md` | S4b — the `Process` supervisor, `process.run`/`git.read`, group termination |
 | `06-s4c-http-tool.md` | S4c — the `Network` facade, connect-time egress, `http.get` |
 | `07-s4d-landlock.md` | S4d — the `Confinement` contract, the Landlock ruleset, the application point (D12) |
+| `08-s4e-genai-adapter.md` | S4e — the `genai` adapter, the completion boundary, per-request model selection (D6/R31) |
 
-The S4e–S4g model notes are queued in run order (stems):
-`…-05-flash-innervate-s4e-genai-adapter`,
+The S4f–S4g model notes are queued in run order (stems):
 `…-06-flash-innervate-s4f-approval-cli`,
 `…-07-flash-innervate-s4g-file-sessions`.

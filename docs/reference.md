@@ -59,7 +59,8 @@ the component that needs it.
 
 ```toml
 # innervate/config.toml — all fields optional
-provider_model_id = "claude-sonnet"   # a real model id requires INNERVATE_PROVIDER_KEY in the env
+provider = "demo"                    # "demo" (default) or "genai" (needs the feature, see below)
+provider_model_id = "claude-sonnet"  # a real model id requires INNERVATE_PROVIDER_KEY in the env
 policy_profile_path = "/path/to/policy.toml"
 confinement = "off"                  # "off" (default) or "landlock"; INNERVATE_CONFINEMENT overrides
 
@@ -114,15 +115,46 @@ against the run's base directory, a `..` that escapes it is refused, then the sn
 
 ## Provider and tools
 
-This milestone still ships the deterministic **demo provider** — the stand-in for the real `genai`
-adapter — and keeps the **demo tool catalogue** (`echo`, `secret`, `slow`, `spawn`) registered
-beside the first real family. The demo provider maps the prompt to a script:
+The shipped default is still the deterministic **demo provider** — no key, no network, no provider
+dependency in a plain `cargo build`. The real **`genai` adapter** sits behind the
+`provider-genai` feature and is selected in config; the **demo tool catalogue** (`echo`, `secret`,
+`slow`, `spawn`) stays registered beside the real tool families either way. The demo provider maps
+the prompt to a script:
 
 | Prompt | Behaviour |
 |---|---|
 | `TEXT <s>` | one `text_delta` of `<s>`, then `run_finished` |
 | `TOOL <name> <json>` | one tool call to `<name>`, then (after the result) `text_delta("done")` and `run_finished` |
 | anything else | `text_delta("demo")`, then `run_finished` |
+
+### Real provider (`--features provider-genai`)
+
+Build with the feature and select it in config:
+
+```toml
+provider = "genai"
+provider_model_id = "claude-sonnet"
+```
+
+`INNERVATE_PROVIDER_KEY` is the only credential source (R21): it is read once at boot, moved into
+the adapter's auth resolver and never enters the config file, an event, a tool description or a
+log line. If the feature is not compiled, or `provider = "demo"`, or no model id is set, boot wires
+the demo provider — the default stays unchanged.
+
+The adapter maps `genai`'s stream onto the five neutral provider events and owns tool-call
+accumulation (D6): fragments are concatenated per `call_id` and a call becomes dispatchable only at
+the provider's turn/stop signal — a partial that happens to parse never dispatches (R22). Malformed
+arguments at that boundary are a typed `tool_invalid_input`; a duplicate id with a conflicting name
+fails closed. Usage counters stay `Option` (a counter the provider did not report is `null`, never
+`0`) with the provider's own usage object kept opaquely in `details`. Cancellation ends the turn as
+`cancelled`, not as a generic failure.
+
+`ModelRequest::selection` carries a typed `{ provider, model }` override for one request (`None` =
+the boot default). A request with an empty `ToolCatalog` publishes **no** `tools` field and streams
+text only: that is the seam the reasoning-only expert capability (D10/R31) composes, so an expert
+runs a cheaper model than its parent without a second adapter. The selection is recorded in the
+session log, never inferred. A request naming an unregistered provider fails closed
+(`capability_missing`) rather than silently running on the default model.
 
 ### `fs.*` (the first real tool family)
 
@@ -266,6 +298,7 @@ roadmap/               ROADMAP.md + handoffs/
 | `nix` | the *safe* wrapper around `killpg` for the process supervisor — `libc` needs `unsafe`, which the crate denies (R16/R23) |
 | `cap-std` | dirfd-relative (capability-relative) file-system access for the `fs.*` tools — the checks apply to the object actually opened (R15) |
 | `reqwest` (no default features: `rustls`, `stream`) | the `http.get` transport. Chosen because R18 needs exactly three things a smaller client does not offer together: redirects can be disabled, a resolved `SocketAddr` can be pinned for one host (the connect-time egress decision), and the body streams so it can be cut at the cap. No proxy, cookie or HTTP/2 feature is enabled |
+| `genai` (optional, `provider-genai`) | the real provider protocol (D6/R10), pinned at 0.7.6 — the version whose streaming fragment shape the spike proved. `default-features = false` keeps the system proxy out (R18's network posture) and retains rustls. Compiled only with `--features provider-genai`; the demo provider remains the default |
 | `landlock` | the safe front end to the Landlock LSM (R15/D12): `restrict_self`, path-beneath rules and an honest compatibility report, with no `unsafe` in our code. The syscall fallback would need `unsafe`, which the crate denies |
 | `assert_cmd` + `predicates` (dev) | the Rust binary surface lock (R29) |
 

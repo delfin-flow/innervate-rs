@@ -28,7 +28,9 @@ use crate::contracts::transform::Transform;
 use crate::domain::approval::{ApprovalId, ApprovalOutcome, ApprovalRequest};
 use crate::domain::effect::Effect;
 use crate::domain::error::{Error, ErrorCode};
-use crate::domain::event::{RunEvent, RunEventKind, RunOutcome, StopReason};
+use crate::domain::event::{
+    RunEvent, RunEventKind, RunOutcome, StopReason, PROVIDER_ERROR_STOP_REASON,
+};
 use crate::domain::message::Message;
 use crate::domain::policy::{PolicyDecision, ResourceLimits};
 use crate::domain::request::{ModelRequest, RunRequest};
@@ -153,6 +155,17 @@ impl Driver {
             self.session.append(entry);
         }
 
+        // R6's provider axis is recorded, never inferred (D10/R31): the turn's provider and
+        // model are part of the audit log beside the messages they produced.
+        let identity = self.provider.provider_identity();
+        self.session.append(SessionEntry {
+            timestamp_ms: now_ms(self.clock.as_ref()),
+            kind: SessionEntryKind::ProviderSelected(crate::domain::request::ModelSelection::new(
+                identity.provider,
+                identity.model,
+            )),
+        });
+
         loop {
             if let Some(max_turns) = request.budget.max_turns {
                 if turns >= max_turns {
@@ -173,6 +186,9 @@ impl Driver {
                 tools: request.tools.clone(),
                 budget: request.budget.clone(),
                 provider_details: request.provider_details.clone(),
+                // A run streams from its boot-selected provider; an expert call overrides
+                // the model per request (D10/R31).
+                selection: None,
             };
             let mut stream = match self.provider.stream(&model_request, cancel.clone()).await {
                 Ok(stream) => stream,
@@ -187,6 +203,7 @@ impl Driver {
             let mut calls: Vec<ToolCall> = Vec::new();
             let mut seen_ids = std::collections::HashSet::new();
             let mut stop_reason = StopReason::Completed;
+            let mut provider_details = serde_json::Value::Null;
 
             while let Some(event) = stream.next().await {
                 if cancel.is_cancelled() {
@@ -246,12 +263,34 @@ impl Driver {
                     }
                     ProviderEvent::RunEnded {
                         stop_reason: reason,
-                        provider_details: _,
+                        provider_details: details,
                     } => {
                         stop_reason = reason;
+                        provider_details = details;
                         break;
                     }
                 }
+            }
+
+            // A mid-stream provider failure is terminal in-band; it must fail the run, not
+            // finish it with an empty answer (R20).
+            if matches!(&stop_reason, StopReason::Other(reason) if reason == PROVIDER_ERROR_STOP_REASON)
+            {
+                let code = provider_details
+                    .get("code")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(ErrorCode::from_code_str)
+                    .unwrap_or(ErrorCode::Internal);
+                self.emitter.emit(RunEventKind::RunFailed {
+                    error: Error::with_detail(code, provider_details),
+                });
+                return;
+            }
+
+            // A cancelled turn is a cancellation, not a finished answer with a strange reason.
+            if stop_reason == StopReason::Cancelled {
+                self.emitter.emit(RunEventKind::RunCancelled);
+                return;
             }
 
             // CompleteMessage: no tool calls → the model produced a final answer.

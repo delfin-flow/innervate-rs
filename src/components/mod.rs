@@ -5,6 +5,7 @@
 pub mod accumulator;
 pub mod approval_bridge;
 pub mod client;
+pub mod provider_map;
 pub mod run_loop;
 pub mod runtime;
 pub mod session;

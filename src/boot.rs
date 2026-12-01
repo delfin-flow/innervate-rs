@@ -5,9 +5,11 @@
 //! adapter and the concrete tool set), the approval bridge (both halves), and the socket
 //! runtime. Note 04 replaces the demo provider/tools with the real facades.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::components::approval_bridge::ApprovalBridge;
+use crate::components::provider_map::ProviderMap;
 use crate::components::run_loop::RunLoop;
 use crate::components::runtime::Runtime;
 use crate::components::session::MemorySession;
@@ -16,14 +18,18 @@ use crate::components::tools::http::http_tools;
 use crate::components::tools::process_tools;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
+use crate::contracts::config::Config;
 use crate::contracts::confinement::Confinement;
 use crate::contracts::fs::Fs;
 use crate::contracts::network::Network;
 use crate::contracts::process::Process;
+use crate::contracts::provider::Provider;
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::Session;
+use crate::domain::config::AppConfig;
 use crate::domain::error::Error;
 use crate::facades::clock::SystemClock;
+use crate::facades::config::FileConfig;
 use crate::facades::confinement::LandlockConfinement;
 use crate::facades::demo::{demo_catalog, DemoProvider, DemoTransform, SnapshotPolicy};
 use crate::facades::fs::RealFs;
@@ -31,8 +37,25 @@ use crate::facades::network::RealNetwork;
 use crate::facades::process::RealProcess;
 use crate::registry::app;
 
-/// Register the foundation capabilities available in this milestone.
+/// Register the foundation capabilities with the shipped defaults (the demo provider).
+///
+/// `main` uses [`bootstrap_with_config_path`] so a daemon honours the host's provider
+/// selection; this entry point stays configuration-free so a library embedder and the test
+/// suites never depend on a file in the user's home.
 pub fn bootstrap() -> Result<(), Error> {
+    bootstrap_with_config(&AppConfig::default())
+}
+
+/// Bootstrap with the host's config resolved from the same path `start` uses (`--config`,
+/// else the XDG default). The file is read here for the provider selection and again by
+/// `start::prepare` for the rest; both reads happen before confinement is applied.
+pub fn bootstrap_with_config_path(config_path: Option<PathBuf>) -> Result<(), Error> {
+    let config = FileConfig::new(config_path).load()?;
+    bootstrap_with_config(&config)
+}
+
+/// The real wiring point: every collaborator is constructed once, here (JigsawFlow §0).
+fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
     let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
     let session = Arc::new(MemorySession::default()) as Arc<dyn Session>;
     let bridge = Arc::new(ApprovalBridge::new());
@@ -58,7 +81,7 @@ pub fn bootstrap() -> Result<(), Error> {
     let confinement: Arc<dyn Confinement> = Arc::new(LandlockConfinement::new());
 
     let run_service: Arc<dyn RunService> = Arc::new(RunLoop::new(
-        Arc::new(DemoProvider),
+        build_provider(config)?,
         Arc::new(SnapshotPolicy),
         Arc::new(DemoTransform),
         bridge.clone() as Arc<dyn ApprovalSource>,
@@ -100,6 +123,48 @@ pub fn bootstrap() -> Result<(), Error> {
     app::register(runtime);
 
     Ok(())
+}
+
+/// The provider the daemon streams from: the feature-gated `genai` adapter when it is
+/// compiled *and* the config selects it, otherwise the deterministic demo provider (the
+/// unchanged default). One adapter serves every model of its provider; a per-request
+/// selection picks the model for that turn (D10/R31).
+fn build_provider(config: &AppConfig) -> Result<Arc<dyn Provider>, Error> {
+    #[cfg(feature = "provider-genai")]
+    if let Some(provider) = genai_provider(config)? {
+        return Ok(provider);
+    }
+    #[cfg(not(feature = "provider-genai"))]
+    let _ = config;
+    Ok(Arc::new(ProviderMap::new(
+        Arc::new(DemoProvider) as Arc<dyn Provider>
+    )))
+}
+
+/// Build the `genai` adapter when the config selects a real model and the credential is
+/// present. R21: the key is read from the environment **here**, moved into the adapter and
+/// never into `AppConfig`, a tool description, an event or a log line.
+#[cfg(feature = "provider-genai")]
+fn genai_provider(config: &AppConfig) -> Result<Option<Arc<dyn Provider>>, Error> {
+    if config.provider != crate::domain::config::ProviderSelection::Genai {
+        return Ok(None);
+    }
+    let Some(model) = config.provider_model_id.clone() else {
+        return Ok(None);
+    };
+    let Ok(key) = std::env::var(crate::facades::config::PROVIDER_KEY_ENV) else {
+        // `start::prepare` already refuses a configured real model without its credential;
+        // the demo provider is the honest fallback for a library bootstrap that never starts.
+        return Ok(None);
+    };
+    // A selected real provider that cannot be constructed must not silently degrade to the
+    // demo provider: that would run the wrong model (R20).
+    let adapter = Arc::new(crate::facades::provider_genai::GenaiProvider::new(
+        key, model,
+    )?) as Arc<dyn Provider>;
+    Ok(Some(Arc::new(
+        ProviderMap::new(adapter.clone()).with(adapter),
+    )))
 }
 
 #[cfg(test)]

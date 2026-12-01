@@ -1,5 +1,6 @@
 //! Request types: the provider turn request and the run request.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::budget::Budget;
@@ -8,17 +9,42 @@ use super::message::Message;
 use super::policy::PolicySnapshot;
 use super::tool::ToolCatalog;
 
+/// A typed provider/model selection (D10/R31: R6's provider axis).
+///
+/// A run's default selection lives in config; an expert call overrides it per request so a
+/// reasoning-only query can run a cheaper model than its parent. It is never inferred from
+/// the messages — it is carried explicitly and recorded in the session log (R26).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSelection {
+    pub provider: String,
+    pub model: String,
+}
+
+impl ModelSelection {
+    pub fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            model: model.into(),
+        }
+    }
+}
+
 /// A single provider turn request (what the loop passes to `Provider::stream`).
 ///
 /// `provider_details` is the opaque provider-native escape hatch (R10/R24); provider
 /// clients are never flattened to a weakest common denominator, but the neutral core
 /// stays provider-free.
+///
+/// `selection` overrides the boot-time provider/model for this one request (`None` = the
+/// boot default). The expert capability (S5/D10) is one such request: an empty
+/// [`ToolCatalog`] against the same contract, on a cheaper model.
 #[derive(Clone)]
 pub struct ModelRequest {
     pub messages: Vec<Message>,
     pub tools: ToolCatalog,
     pub budget: Budget,
     pub provider_details: Value,
+    pub selection: Option<ModelSelection>,
 }
 
 /// A run request: everything the run loop needs for one run.
