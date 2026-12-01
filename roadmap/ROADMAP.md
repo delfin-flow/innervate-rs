@@ -43,7 +43,6 @@ tests).
 S4 was too large for one focused run and is decomposed into S4a–S4h, one card per coherent
 capability (each carries its own hand-off note). S4a–S4g are delivered; **S4h is next**, and it is
 independent of the delivered set.
-
 Two cards are queued behind the S4 sweep: **S4h** (bounded parallel tool fan-out, R23) is the
 prerequisite for experts running concurrently, and **S5** (reasoning-only experts, D10/R31) needs
 the real provider from S4e. Delegation in S5 is a **linear pass of the work item** — an expert may
@@ -88,3 +87,15 @@ are a separate, private artifact referenced by stem only.
 The S4f–S4g model notes ran in order (stems):
 `…-06-flash-innervate-s4f-approval-cli` (delivered),
 `…-07-flash-innervate-s4g-file-sessions` (delivered).
+
+Queued notes (stems, run order):
+`2026-12-01-08-flash-innervate-s4h-parallel-fanout` (S4h — next),
+`2026-12-01-09-flash-innervate-s5-experts` (S5 — after S4h).
+
+## Known issues
+
+- `tests/process_tools.rs::cancelling_a_run_reaps_the_grandchild` is timing-sensitive: it polls up to
+  5 s for the fixture to publish a pid and panics without reporting the run's events if the machine is
+  loaded. Observed once during `just check` on 2026-12-01; green on every isolated and full-suite
+  re-run (190 Rust tests) and on `just integration` (49 tests). Treat a failure there as "the window
+  expired", not as a reaping regression, until it is made state-based.
