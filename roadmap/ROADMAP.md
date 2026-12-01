@@ -19,7 +19,9 @@ and S4g are independent of the tools.
 
 Two cards are queued behind the S4 sweep: **S4h** (bounded parallel tool fan-out, R23) is the
 prerequisite for experts running concurrently, and **S5** (reasoning-only experts, D10/R31) needs
-the real provider from S4e.
+the real provider from S4e. Delegation in S5 is a **linear pass of the work item** — an expert may
+return a work order for the parent, which then acts or delegates again; it is never a
+sub-sub-agent tree.
 
 ## Story cards
 
@@ -35,6 +37,8 @@ the real provider from S4e.
 | ⬜ | S4e — `genai` provider adapter | `--features provider-genai`, contract-owned accumulator, usage/opaque details | D6, R10, R21, R22, R25 |
 | ⬜ | S4f — Approval CLI | interactive allow/allow-for-run/deny, non-TTY fails closed, auditable auto-approve | R1, R20; TS approval cases |
 | ⬜ | S4g — File sessions + replay | NDJSON append-only log, restart-visible `sessions`, `replay <run_id>` | R26; scrub + mode tests |
+| ⬜ | S4h — Bounded parallel tool fan-out | independent read-only calls concurrently, declared-order commit, semaphore cap, approvals resolved before fan-out | R23; determinism + budget tests |
+| ⬜ | S5 — Reasoning-only experts (D10) | expert tools over one empty-catalogue `ModelRequest`, typed model selection, budget-gated, usage roll-up, work orders that continue the parent's loop linearly | R31; no-tools / no-recursion / statelessness tests |
 
 ## Hand-offs
 

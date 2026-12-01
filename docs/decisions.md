@@ -22,6 +22,11 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
   - **the answer is all the parent sees** — the expert's transcript, intermediate reasoning and
     internal turns never enter the parent's context; `reasoning_tokens` are recorded, hidden
     reasoning content is not portable text (R25);
+  - **it hands work back, never down** — an expert's result may be a *work order*: what the parent
+    should do next, or which expert it should consult next. The parent decides and acts; the expert
+    gets no follow-up turn of its own and cannot address another expert directly. Delegation is
+    therefore a **linear sequence of parent-bounded hand-offs**, not a tree — longer work progresses
+    by the parent carrying state forward into the next call, not by the delegation going deeper;
   - **effect declaration is honest** — an expert tool declares the `read_only` class with
     `external_network: true`, `credential_bearing: true` and `idempotent: false` (a model call is
     not retry-safe), and is budget-gated;
@@ -34,11 +39,22 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
   child-run keying, and the audit record for a delegated turn is one `ToolResult` plus the
   parent's rolled-up usage (R25/R26) instead of a session tree. It also keeps one loop (R22),
   which is the invariant that makes replay and cancellation tractable.
+- **Why sequential rather than recursive:** a work item is *passed*, not *descended into*. The
+  chain lives in the parent's transcript and the run's existing budgets `(max_turns`,
+  `max_tool_calls`, `max_wall_time)`, so there is no new termination construct to get wrong, replay
+  stays a single linear log, and the parent remains the only authority at every step. An expert's
+  work order is **data, not an action**: it is untrusted text like any tool output (R15), and the
+  call it motivates is authorised and executed from scratch, so advice can never become a granted
+  permission. The cost is explicit too — each expert call is stateless and must be re-briefed, so
+  the parent pays for carrying the state; that is the price of not maintaining hidden nested
+  context, and it keeps cost growth linear in the number of hand-offs.
 - **What it forecloses:** a "worker" expert that executes tools on the model's behalf — that is a
   different capability (it needs clamped policy inheritance, approval escalation, depth and
   fan-out caps, and a tree-linked audit log) and needs its own decision; an orchestrator that emits
   an explicit dependency graph — dependencies remain implicit in turn boundaries, the model is the
-  planner; and treating experts as a retrieval shortcut.
+  planner; expert-to-expert messaging, and any recursion or tree of delegation — a chain is linear
+  by construction; persisted expert conversations reused across calls (each call is stateless, so a
+  continuation store is out of scope); and treating experts as a retrieval shortcut.
 - **Requires:** a typed model selection on `ModelRequest` (R6's provider axis) so an expert can run
   a cheaper model than its parent; the `genai` adapter must honour it and must accept a request with
   no tools. Expert profiles (charter, system prompt, model, output cap, budget ceiling) are
