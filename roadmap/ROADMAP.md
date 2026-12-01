@@ -17,6 +17,10 @@ S4 was too large for one focused run and is decomposed into S4a–S4g, one card 
 capability (each carries its own hand-off note). **S4c is next**; S4d builds on S4a+S4b. S4e, S4f
 and S4g are independent of the tools.
 
+Two cards are queued behind the S4 sweep: **S4h** (bounded parallel tool fan-out, R23) is the
+prerequisite for experts running concurrently, and **S5** (reasoning-only experts, D10/R31) needs
+the real provider from S4e.
+
 ## Story cards
 
 | Status | Story | Deliverables | Acceptance |

@@ -17,6 +17,7 @@ that amends any of them.
 | Construction shape (R7–R10) | `### Construction shape` |
 | Tools, policy, confinement (R11–R21) | `### Tool surface, policy, confinement` |
 | Loop, events, accounting (R22–R26) | `### Loop, events, accounting, persistence` |
+| Secondary model queries (R31) | `### Secondary model queries` |
 | Verification (R27–R30) | `### Verification` |
 | Source tree | `## Composition shape (first commit)` |
 | Name + registry state | `## Naming` |
@@ -35,6 +36,9 @@ that amends any of them.
 | D5 | name |
 | D6 | provider contract + spike verdict (`ADOPT genai`) |
 | D7 | milestone scope boundary (what the first commit defers) |
+| D8 | resources are canonicalised before authorisation; caps ride the snapshot |
+| D9 | `process.run` argv-only, group-killing supervisor, tool declares its resource |
+| D10 | secondary model queries (experts) are reasoning-only tools, never nested runs |
 | D8 | canonicalise before authorise; caps ride the snapshot |
 | D9 | argv-only `process.run`, the group-killing supervisor, the declared resource field |
 

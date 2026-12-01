@@ -115,6 +115,12 @@ architecture.** That is a hypothesis to hold loosely, not a settled fact.
 | R29 | **Rust-side suite stays contractual**: `assert_cmd`/`trycmd`/`insta` for the binary surface; `cargo-nextest` in CI. Cases: help/version/exit codes, bad config and provider errors, daemon start / already-running / reconnect / stale socket, protocol version mismatch, streaming and stdout/stderr separation, cancellation and timeout, capability-missing and policy-denied, redaction guarantees, clean shutdown and **child-process reaping (grandchild must die)**. |
 | R30 | **Security tests are a fixture family, not an afterthought.** Symlink escape, TOCTOU, private-IP redirect, DNS rebinding, IPv6 local range, output-path leak, oversized frame, partial tool-call delta, duplicate call ID, non-idempotent retry, transform refusal. A small opt-in provider smoke test may exist but never gates a PR. |
 
+### Secondary model queries
+
+| # | Requirement |
+|---|---|
+| R31 | **A secondary model query is a reasoning-only tool, single-level by construction (D10).** An "expert" is a narrow `Tool` (`R12`) whose execution is exactly **one `ModelRequest` with an empty `ToolCatalog`** against the same `Provider` contract. It has no filesystem, process, git or network authority of its own beyond the provider call, and it cannot invoke another expert — depth is 1 because the capability does not exist in its request, not because a counter forbids it. The parent authorises the call like any other (`R14`, `R20`) and supplies all material in the arguments; the result is a canonical, capped text answer. The expert's transcript, intermediate turns and hidden reasoning never enter the parent's context (`reasoning_tokens` recorded per `R25`; reasoning content is not portable text). An expert tool declares the `read_only` class with `external_network`, `credential_bearing` and `idempotent: false` (`R11` — a model call is neither free nor retry-safe), is budget-gated (`R25`), and publishes its charter as its description, including **when not to use it** — retrieval is a file/process tool, never an expert (`R12`). Parallel experts are just independent calls in the parent's batch (`R23`). |
+
 ## Composition shape (first commit)
 
 ```

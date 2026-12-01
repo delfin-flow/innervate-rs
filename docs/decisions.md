@@ -5,6 +5,47 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D10 — Secondary model queries ("experts") are reasoning-only tools, never nested runs
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** an *expert* is a narrow `Tool`, not a second run loop. Its `execute` issues **one
+  `ModelRequest` with an empty `ToolCatalog`** against the same `Provider` contract, and returns a
+  canonical, capped text answer. Concretely, and by construction rather than by a counter:
+  - **no tools** — an expert has no filesystem, process, git, network or expert capability; the
+    parent supplies every piece of material in the call's arguments;
+  - **no recursion** — an expert cannot consult another expert, so delegation depth is exactly 1;
+  - **no nested `RunService`, no nested policy snapshot, no nested approval** — the parent loop
+    authorises the expert call like any other call, and `R22`'s state machine stays the only loop;
+  - **parallelism is the parent's batch fan-out** — two expert calls in one model message run
+    concurrently with any other independent call in that message, and all results fan in to the
+    next `Request` (R23);
+  - **the answer is all the parent sees** — the expert's transcript, intermediate reasoning and
+    internal turns never enter the parent's context; `reasoning_tokens` are recorded, hidden
+    reasoning content is not portable text (R25);
+  - **effect declaration is honest** — an expert tool declares the `read_only` class with
+    `external_network: true`, `credential_bearing: true` and `idempotent: false` (a model call is
+    not retry-safe), and is budget-gated;
+  - **it may never substitute for retrieval** — reading material is `fs.read`/`git.read`; paying a
+    model to fetch bytes is a loss under the token-economy directive, so expert charters say so in
+    their "when not to use" clause (R12).
+- **Why:** reasoning-only is what makes delegation safe *and* cheap. Because the expert can touch
+  nothing, there is no authority to infer, clamp or escalate: R13's "the model can never raise its
+  own permissions" holds transitively without intersection rules, the approval bridge needs no
+  child-run keying, and the audit record for a delegated turn is one `ToolResult` plus the
+  parent's rolled-up usage (R25/R26) instead of a session tree. It also keeps one loop (R22),
+  which is the invariant that makes replay and cancellation tractable.
+- **What it forecloses:** a "worker" expert that executes tools on the model's behalf — that is a
+  different capability (it needs clamped policy inheritance, approval escalation, depth and
+  fan-out caps, and a tree-linked audit log) and needs its own decision; an orchestrator that emits
+  an explicit dependency graph — dependencies remain implicit in turn boundaries, the model is the
+  planner; and treating experts as a retrieval shortcut.
+- **Requires:** a typed model selection on `ModelRequest` (R6's provider axis) so an expert can run
+  a cheaper model than its parent; the `genai` adapter must honour it and must accept a request with
+  no tools. Expert profiles (charter, system prompt, model, output cap, budget ceiling) are
+  host-owned config, not model-supplied.
+
+---
+
 ## D9 — `process.run` is argv-only with a group-killing supervisor; a tool declares its resource
 
 - **Date:** 2026-12-01 · **Status:** accepted
