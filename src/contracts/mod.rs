@@ -6,6 +6,7 @@ pub mod clock;
 pub mod config;
 pub mod fs;
 pub mod policy;
+pub mod process;
 pub mod provider;
 pub mod run_service;
 pub mod session;

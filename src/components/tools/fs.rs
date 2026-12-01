@@ -388,10 +388,10 @@ mod tests {
             .block_on(future)
     }
 
-    fn run(tool: &dyn Tool, args: Value, limits: ResourceLimits) -> Result<Value, Error> {
+    fn run(tool: &dyn Tool, args: Value, limits: &ResourceLimits) -> Result<Value, Error> {
         let arguments = ToolArguments::from_json(args);
         blocking(async move {
-            tool.execute(&arguments, &limits, CancellationToken::new())
+            tool.execute(&arguments, limits, CancellationToken::new())
                 .await
         })
     }
@@ -436,22 +436,22 @@ mod tests {
         let written = run(
             &write_tool,
             json!({ "path": file, "contents": "hello" }),
-            limits,
+            &limits,
         )
         .unwrap();
         assert_eq!(written["bytes_written"], 5);
 
-        let read = run(&read_tool, json!({ "path": file }), limits).unwrap();
+        let read = run(&read_tool, json!({ "path": file }), &limits).unwrap();
         assert_eq!(read["contents"], "hello");
 
-        let stat = run(&stat_tool, json!({ "path": file }), limits).unwrap();
+        let stat = run(&stat_tool, json!({ "path": file }), &limits).unwrap();
         assert_eq!(stat["exists"], true);
         assert_eq!(stat["size_bytes"], 5);
 
         let listed = run(
             &list_tool,
             json!({ "path": root.to_string_lossy() }),
-            limits,
+            &limits,
         )
         .unwrap();
         assert_eq!(listed["entries"], json!(["a.txt", "tmp"]));
@@ -470,7 +470,7 @@ mod tests {
             json!({ "other": "/tmp/x" }),
             json!(null),
         ] {
-            let err = run(&tool, bad.clone(), limits).unwrap_err();
+            let err = run(&tool, bad.clone(), &limits).unwrap_err();
             assert_eq!(
                 err.code(),
                 ErrorCode::ToolInvalidInput,
@@ -488,7 +488,7 @@ mod tests {
             ..ResourceLimits::default()
         };
         let file = root.join("cap.txt").to_string_lossy().into_owned();
-        let err = run(&tool, json!({ "path": file, "contents": "three" }), limits).unwrap_err();
+        let err = run(&tool, json!({ "path": file, "contents": "three" }), &limits).unwrap_err();
         assert_eq!(err.detail().unwrap()["kind"], "write_cap_exceeded");
         assert!(
             !root.join("cap.txt").exists(),
@@ -507,8 +507,8 @@ mod tests {
         };
         let limits = ResourceLimits::default();
 
-        let first = run(&tool, json!({ "contents": "one" }), limits).unwrap();
-        let second = run(&tool, json!({ "contents": "two" }), limits).unwrap();
+        let first = run(&tool, json!({ "contents": "one" }), &limits).unwrap();
+        let second = run(&tool, json!({ "contents": "two" }), &limits).unwrap();
         assert_eq!(
             first["path"],
             json!(temp_root.join("tmp-1.txt").to_string_lossy())
@@ -526,7 +526,12 @@ mod tests {
         let (fs, root) = real_fs("missing");
         let tool = FsStatTool { fs };
         let missing = root.join("nope.txt").to_string_lossy().into_owned();
-        let stat = run(&tool, json!({ "path": missing }), ResourceLimits::default()).unwrap();
+        let stat = run(
+            &tool,
+            json!({ "path": missing }),
+            &ResourceLimits::default(),
+        )
+        .unwrap();
         assert_eq!(stat["exists"], false);
     }
 }

@@ -307,8 +307,20 @@ impl Driver {
                 }
 
                 // Canonicalise the resource, then authorise it (R14/R15). No path is ever
-                // authorised as the model spelled it.
-                let resource = match canonical_resource(self.fs.as_ref(), call, &request).await {
+                // authorised as the model spelled it. The tool declares which argument names its
+                // resource (`path` for the file and git families, `cwd` for `process.run`).
+                let resource_field = request
+                    .tools
+                    .get(&call.name)
+                    .and_then(|tool| tool.resource_field());
+                let resource = match canonical_resource(
+                    self.fs.as_ref(),
+                    call,
+                    &request,
+                    resource_field,
+                )
+                .await
+                {
                     Ok(resource) => resource,
                     Err(error) => {
                         // A resource that cannot be resolved is a typed refusal: never a
@@ -379,7 +391,7 @@ impl Driver {
                 });
 
                 let limits = request.policy.resource_limits();
-                let call = &with_canonical_resource(call, resource.as_deref());
+                let call = &with_canonical_resource(call, resource_field, resource.as_deref());
                 let raw = match execute_with_deadline(
                     tool.as_ref(),
                     call,
@@ -468,21 +480,18 @@ impl Driver {
     }
 }
 
-/// The argument name a tool family declares as its resource (R12: one resource domain per tool).
-const RESOURCE_FIELD: &str = "path";
-
 /// R14 step 2: resolve the call's resource **before** any authorisation, so the policy decides on
-/// the object the facade will open and not on the string the model produced (R15). A call with no
-/// resource field is not a resource operation and yields `None`.
+/// the object the facade will open and not on the string the model produced (R15). `field` is the
+/// argument the tool declared as its resource domain (R12); a call without that argument is not a
+/// resource operation and yields `None`.
 async fn canonical_resource(
     fs: &dyn Fs,
     call: &ToolCall,
     request: &RunRequest,
+    field: Option<&str>,
 ) -> Result<Option<String>, Error> {
-    let Some(path) = call
-        .arguments
-        .as_value()
-        .get(RESOURCE_FIELD)
+    let Some(path) = field
+        .and_then(|field| call.arguments.as_value().get(field))
         .and_then(|value| value.as_str())
     else {
         return Ok(None);
@@ -495,13 +504,17 @@ async fn canonical_resource(
 
 /// Hand the tool the canonical resource, not the model's spelling of it: a re-resolution would
 /// reopen the TOCTOU window the canonicalisation exists to close (R15).
-fn with_canonical_resource(call: &ToolCall, resource: Option<&str>) -> ToolCall {
-    let Some(resource) = resource else {
+fn with_canonical_resource(
+    call: &ToolCall,
+    field: Option<&str>,
+    resource: Option<&str>,
+) -> ToolCall {
+    let (Some(field), Some(resource)) = (field, resource) else {
         return call.clone();
     };
     let mut value = call.arguments.as_value().clone();
     if let Some(object) = value.as_object_mut() {
-        object.insert(RESOURCE_FIELD.to_string(), json!(resource));
+        object.insert(field.to_string(), json!(resource));
     }
     ToolCall {
         id: call.id.clone(),

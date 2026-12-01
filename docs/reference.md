@@ -87,6 +87,12 @@ max_read_bytes = 262144              # a larger read fails with `read_cap_exceed
 max_write_bytes = 262144             # a larger write fails with `write_cap_exceeded`
 max_list_entries = 200               # default 1000 when unset
 follow_symlinks = false              # default false: a symlink component is refused
+
+# Process rules for `process.run` / `git.read` (R16/R23). The allow-list is the authority for
+# which executables may ever run; absent = none (fail closed).
+allowed_executables = ["cargo", "git"]   # bare names or absolute paths
+max_output_bytes = 65536             # per stream (stdout and stderr separately); default 64 KiB
+process_timeout_ms = 30000           # the supervisor's own deadline; default 30 s
 ```
 
 The rules are applied in the loop **before** the tool runs: the resource path is canonicalised
@@ -119,8 +125,30 @@ One verb over one resource domain each, executed through the `Fs` contract behin
 | `fs.write_tmp` | write | `contents` | `path` (inside the run temp dir), `bytes_written` |
 
 Schemas are strict: a missing or unknown field is `tool_invalid_input`. The run loop canonicalises
-the `path` argument and authorises the result before the tool executes, and hands the tool the
-canonical path. `process.run`, `git.read`, `http.get` and Landlock confinement are still to come.
+the resource argument the tool declares (`path` here) and authorises the result before the tool
+executes, and hands the tool the canonical value.
+
+### `process.run` and `git.read` (the process-backed pair)
+
+Both execute through the `Process` contract behind the `facades/process.rs` supervisor: argv only
+(no shell), a **new process group** per call, a cleared environment replaced by a scrubbed map
+(R21), piped stdout/stderr capped per stream, and a deadline. On cancel or deadline the whole group
+is SIGTERMed, SIGKILLed after a short grace and reaped, so a grandchild never outlives the call
+(R16/R23). A cancel is `cancelled`; a deadline is `tool_failed` with `kind: "process_timeout"` —
+never a partial success (R20). A non-zero exit is a completed run: the result carries `exit_code`
+and `success`.
+
+| Tool | Effect | Arguments | Result |
+|---|---|---|---|
+| `process.run` | destructive | `argv` (non-empty string array), `cwd` | `argv`, `cwd`, `exit_code`, `stdout`, `stderr`, `*_truncated`, `success` |
+| `git.read` | read-only | `path` (repository root), `verb` (`status`/`log`/`show`), `limit`/`rev`/`file` | `verb`, `path`, `argv`, the same stream fields |
+
+`process.run` refuses an empty argv, a shell as `argv[0]` (`sh`, `bash`, `zsh`, `dash`, …) even
+when allow-listed, an executable outside the run's `allowed_executables`, and a `cwd` the loop has
+not canonicalised and authorised (it is the tool's declared resource field). `git.read` builds its
+argv itself: `git --no-pager -C <canonical root> <verb>`, with `GIT_PAGER=cat`, no terminal prompt
+and no optional locks; the verb set is closed and `show`'s `<rev>:<file>` is validated, never
+parsed from a model-chosen string. `http.get` and Landlock confinement are still to come.
 
 ## Platform
 
@@ -136,13 +164,14 @@ src/
   lib.rs               pub mod … (the crate is the real API)
   domain/              message, tool call, catalogue, policy, budget, usage, error, exit, event,
                        config, approval, protocol (the versioned wire envelopes)
-  contracts/           Provider, Tool, Policy, Transform, Transport, Session, Clock, Fs, Config,
-                       ApprovalSource/ApprovalRegistry, RunService
+  contracts/           Provider, Tool, Policy, Transform, Transport, Session, Clock, Fs, Process,
+                       Config, ApprovalSource/ApprovalRegistry, RunService
   facades/             clock, socket (transport + runtime dir + lock), config/policy loader,
-                       fs (cap-std, the only file-system touch), demo provider + tools, random
-                       (the OS seam; `unsafe` lives only here)
+                       fs (cap-std, the only file-system touch), process (the supervisor),
+                       demo provider + tools, random
   components/          run loop (state machine), fragment accumulator, session storage,
-                       approval bridge, runtime (daemon), client, tools (`fs.*`)
+                       approval bridge, runtime (daemon), client, tools (`fs.*`, `process.run`,
+                       `git.read`)
   commands/            CLI surface, one module per subcommand, thin handlers
   registry.rs          the singleton registry (define_registry!)
   boot.rs              the only place that constructs and registers
@@ -163,7 +192,8 @@ roadmap/               ROADMAP.md + handoffs/
 | `futures-core` / `futures-util` | the `Stream` contract and its construction/consumption |
 | `clap` | the CLI surface (R1): derive-based parsing of the full command set |
 | `toml` | the config file and policy profile (R13/R21) |
-| `libc` | `flock` (advisory lock) and process-group signalling — std exposes neither |
+| `libc` | `flock` (advisory lock) and the demo tool's process-group signalling — std exposes neither |
+| `nix` | the *safe* wrapper around `killpg` for the process supervisor — `libc` needs `unsafe`, which the crate denies (R16/R23) |
 | `cap-std` | dirfd-relative (capability-relative) file-system access for the `fs.*` tools — the checks apply to the object actually opened (R15) |
 | `assert_cmd` + `predicates` (dev) | the Rust binary surface lock (R29) |
 

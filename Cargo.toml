@@ -34,6 +34,9 @@ toml = "0.8"
 libc = "0.2"
 # R15: dirfd-relative (capability-relative) filesystem access for the `fs.*` tools.
 cap-std = "4"
+# R16/R23: process-group signalling for the supervisor. `libc::killpg` is an `unsafe` call and
+# the crate denies `unsafe_code`; `nix` is the safe wrapper around exactly that syscall.
+nix = { version = "0.32.0", features = ["signal"] }
 
 [dev-dependencies]
 # Declared now so note 03's tests/cli.rs binary suite compiles from the start (R29).

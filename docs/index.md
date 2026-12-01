@@ -36,6 +36,7 @@ that amends any of them.
 | D6 | provider contract + spike verdict (`ADOPT genai`) |
 | D7 | milestone scope boundary (what the first commit defers) |
 | D8 | canonicalise before authorise; caps ride the snapshot |
+| D9 | argv-only `process.run`, the group-killing supervisor, the declared resource field |
 
 ## reference.md
 
@@ -43,8 +44,8 @@ that amends any of them.
 |---|---|
 | Command set, flags, JSON output | `## CLI surface` |
 | Single instance, socket, framing, handshake, requests, approvals | `## Runtime and protocol` |
-| Config file, precedence, policy profile (incl. resource rules) | `## Configuration` |
-| Provider, demo catalogue and the `fs.*` family | `## Provider and tools` |
+| Config file, precedence, policy profile (resource + process rules) | `## Configuration` |
+| Provider, demo catalogue, `fs.*` and the process-backed pair | `## Provider and tools` |
 | Platform limits | `## Platform` |
 | Source tree | `## Shape` |
 | Crates and why each is there | `## Dependencies` |

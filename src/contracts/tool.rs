@@ -21,6 +21,12 @@ pub trait Tool: Send + Sync {
     fn effect(&self) -> Effect;
     /// The JSON Schema for this tool's arguments.
     fn input_schema(&self) -> Value;
+    /// The argument that names this tool's resource domain (R12), resolved to a canonical value
+    /// and authorised **before** execution (R14 step 2). The default is `path`, the file-system
+    /// convention; `process.run` names `cwd` and a resource-free tool returns `None`.
+    fn resource_field(&self) -> Option<&'static str> {
+        Some("path")
+    }
     /// Execute with validated arguments, returning the raw output.
     ///
     /// The implementation validates `arguments` against [`Tool::input_schema`] and returns

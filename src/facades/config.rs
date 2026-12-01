@@ -194,6 +194,47 @@ follow_symlinks = true
     }
 
     #[test]
+    fn policy_profile_carries_the_process_rules() {
+        let dir =
+            std::env::temp_dir().join(format!("innervate-policy-proc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("policy.toml");
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(
+            br#"allowed_executables = ["git", "/usr/local/bin/cargo"]
+max_output_bytes = 4096
+process_timeout_ms = 1500
+"#,
+        )
+        .unwrap();
+
+        let snapshot = load_policy(Some(path.to_str().unwrap())).expect("policy profile");
+        let limits = snapshot.resource_limits();
+        assert!(limits.allows_executable("git"));
+        assert!(limits.allows_executable("/usr/local/bin/cargo"));
+        assert!(!limits.allows_executable("bash"));
+        assert_eq!(limits.output_cap(), 4096);
+        assert_eq!(
+            limits.process_timeout(),
+            std::time::Duration::from_millis(1500)
+        );
+
+        let defaults = PolicySnapshot::default().resource_limits();
+        assert!(
+            !defaults.allows_executable("git"),
+            "an absent allow-list denies every executable (fail closed)"
+        );
+        assert_eq!(
+            defaults.output_cap(),
+            crate::domain::policy::DEFAULT_OUTPUT_CAP
+        );
+        assert_eq!(
+            defaults.process_timeout(),
+            std::time::Duration::from_millis(crate::domain::policy::DEFAULT_PROCESS_TIMEOUT_MS)
+        );
+    }
+
+    #[test]
     fn policy_profile_defaults_when_absent() {
         let snapshot = load_policy(None).expect("default policy");
         assert!(!snapshot.read_only);

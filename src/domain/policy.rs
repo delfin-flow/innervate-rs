@@ -5,6 +5,7 @@
 //! resource operation may consume. It is fixed at run start and only the host changes it (R13).
 
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,13 +25,53 @@ pub enum PolicyDecision {
 /// listing is never published to the model, so this is always present in [`ResourceLimits`].
 pub const DEFAULT_LIST_CAP: u64 = 1_000;
 
+/// How many bytes each of a supervised process's stdout/stderr may return when the host sets no
+/// cap. Process output is never unbounded (R16), so this is always present in [`ResourceLimits`].
+pub const DEFAULT_OUTPUT_CAP: u64 = 64 * 1024;
+
+/// How long one supervised process may run when the host sets no deadline (R23).
+pub const DEFAULT_PROCESS_TIMEOUT_MS: u64 = 30_000;
+
 /// The per-run byte/entry caps a resource operation may consume (R13), handed to a tool at
 /// execution so the limit comes from the host-owned snapshot rather than the tool's own guess.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+///
+/// It also carries the process-execution rules, because a tool is the only component that sees
+/// the snapshot at execution time: the executable allow-list (R16), the per-stream output cap and
+/// the per-process deadline (R23).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ResourceLimits {
     pub max_read_bytes: Option<u64>,
     pub max_write_bytes: Option<u64>,
     pub max_list_entries: Option<u64>,
+    /// Cap on each of stdout/stderr of one supervised process (R16).
+    pub max_output_bytes: Option<u64>,
+    /// The deadline handed to the process supervisor (R23).
+    pub process_timeout_ms: Option<u64>,
+    /// Executables this run may spawn — bare names or absolute paths. `None` denies every
+    /// executable: process execution is the escape hatch, so it defaults closed (R16/R20).
+    pub allowed_executables: Option<Vec<String>>,
+}
+
+impl ResourceLimits {
+    /// Whether this run may spawn `executable` (R16). An unset allow-list denies everything.
+    pub fn allows_executable(&self, executable: &str) -> bool {
+        self.allowed_executables
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|allowed| allowed == executable))
+    }
+
+    /// The per-stream output cap, defaulted because process output is never unbounded.
+    pub fn output_cap(&self) -> u64 {
+        self.max_output_bytes.unwrap_or(DEFAULT_OUTPUT_CAP)
+    }
+
+    /// The per-process deadline, defaulted so no run can spawn an unbounded process.
+    pub fn process_timeout(&self) -> Duration {
+        Duration::from_millis(
+            self.process_timeout_ms
+                .unwrap_or(DEFAULT_PROCESS_TIMEOUT_MS),
+        )
+    }
 }
 
 /// Host-owned, immutable-for-the-run policy data (R13).
@@ -68,6 +109,19 @@ pub struct PolicySnapshot {
     /// Whether canonicalisation follows symlinks; the default refuses them (R15).
     #[serde(default)]
     pub follow_symlinks: bool,
+    /// Executables the `process.run`/`git.read` tools may spawn (R16). `None` = none: process
+    /// execution is a controlled escape hatch and defaults closed.
+    #[serde(default)]
+    pub allowed_executables: Option<Vec<String>>,
+    /// Cap on each of stdout/stderr of one supervised process (R16). Defaults to
+    /// [`DEFAULT_OUTPUT_CAP`] when unset.
+    #[serde(default)]
+    pub max_output_bytes: Option<u64>,
+    /// Deadline for one supervised process in ms (R23). Defaults to
+    /// [`DEFAULT_PROCESS_TIMEOUT_MS`] when unset. The loop's `tool_deadline_ms` still bounds the
+    /// whole tool call, so this is the supervisor's own guarantee, not a replacement for it.
+    #[serde(default)]
+    pub process_timeout_ms: Option<u64>,
 }
 
 impl PolicySnapshot {
@@ -78,12 +132,18 @@ impl PolicySnapshot {
             .is_none_or(|list| list.iter().any(|t| t == tool_name))
     }
 
-    /// The byte/entry caps this run grants a resource operation.
+    /// The byte/entry caps and process rules this run grants an operation.
     pub fn resource_limits(&self) -> ResourceLimits {
         ResourceLimits {
             max_read_bytes: self.max_read_bytes,
             max_write_bytes: self.max_write_bytes,
             max_list_entries: Some(self.max_list_entries.unwrap_or(DEFAULT_LIST_CAP)),
+            max_output_bytes: Some(self.max_output_bytes.unwrap_or(DEFAULT_OUTPUT_CAP)),
+            process_timeout_ms: Some(
+                self.process_timeout_ms
+                    .unwrap_or(DEFAULT_PROCESS_TIMEOUT_MS),
+            ),
+            allowed_executables: self.allowed_executables.clone(),
         }
     }
 

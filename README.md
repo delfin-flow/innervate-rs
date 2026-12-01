@@ -52,7 +52,10 @@ This milestone ships a deterministic **demo provider** (`TEXT <s>` / `TOOL <name
 the demo tool catalogue (`echo`, `secret`, `slow`, `spawn`) registered as a stand-in for the real
 `genai` adapter. The first real capability family is the narrow **`fs.*`** set (`fs.list`, `fs.stat`,
 `fs.read`, `fs.write`, `fs.write_tmp`), executed through the `Fs` contract behind a dirfd-relative
-facade; the run's policy profile decides its roots, byte/entry caps and symlink behaviour.
+facade; the run's policy profile decides its roots, byte/entry caps and symlink behaviour. The
+process-backed pair `process.run` (argv only, never a shell) and `git.read` (closed verb set) runs
+through the `Process` supervisor: executable allow-list, scrubbed environment, capped streams, a
+deadline, and process-group termination on cancel so a grandchild never outlives the call.
 Configuration lives in `$XDG_CONFIG_HOME/innervate/config.toml`; credentials are read from the
 environment (`INNERVATE_PROVIDER_KEY`), never from the file. Every dependency is justified in
 `docs/reference.md` (R10).
@@ -62,7 +65,7 @@ environment (`INNERVATE_PROVIDER_KEY`), never from the file. Every dependency is
 | Question | Read |
 |---|---|
 | How does it work? | `docs/proposal.md` (authoritative design) |
-| Why was it decided that way? | `docs/decisions.md` (D1–D7) |
+| Why was it decided that way? | `docs/decisions.md` (D1–D9) |
 | What is the exact CLI / protocol / config surface? | `docs/reference.md` |
 | What is done and what is next? | `roadmap/ROADMAP.md` + `roadmap/handoffs/` |
 | How do I contribute? | `AGENTS.md` (working contract), `docs/index.md` (topic map) |

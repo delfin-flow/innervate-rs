@@ -12,15 +12,18 @@ use crate::components::run_loop::RunLoop;
 use crate::components::runtime::Runtime;
 use crate::components::session::MemorySession;
 use crate::components::tools::fs::fs_tools;
+use crate::components::tools::process_tools;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
 use crate::contracts::fs::Fs;
+use crate::contracts::process::Process;
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::Session;
 use crate::domain::error::Error;
 use crate::facades::clock::SystemClock;
 use crate::facades::demo::{demo_catalog, DemoProvider, DemoTransform, SnapshotPolicy};
 use crate::facades::fs::RealFs;
+use crate::facades::process::RealProcess;
 use crate::registry::app;
 
 /// Register the foundation capabilities available in this milestone.
@@ -35,6 +38,10 @@ pub fn bootstrap() -> Result<(), Error> {
     let temp_root = fs_impl.temp_root().to_path_buf();
     let fs: Arc<dyn Fs> = Arc::new(fs_impl);
 
+    // R16: the process supervisor is the only place a child is spawned; the process-backed tools
+    // build argv from validated arguments and execute through this contract.
+    let process: Arc<dyn Process> = Arc::new(RealProcess::new());
+
     let run_service: Arc<dyn RunService> = Arc::new(RunLoop::new(
         Arc::new(DemoProvider),
         Arc::new(SnapshotPolicy),
@@ -46,9 +53,12 @@ pub fn bootstrap() -> Result<(), Error> {
     ));
 
     // The published catalogue: the demo stand-ins stay registered (the black-box suite asserts
-    // them) beside the real narrow `fs.*` family (R12).
+    // them) beside the real narrow `fs.*` family and the process-backed pair (R12).
     let mut tools = demo_catalog();
     for tool in fs_tools(fs.clone(), temp_root) {
+        tools = tools.with(tool);
+    }
+    for tool in process_tools(process.clone()) {
         tools = tools.with(tool);
     }
 
@@ -62,6 +72,7 @@ pub fn bootstrap() -> Result<(), Error> {
     app::register(clock.clone());
     app::register(session.clone());
     app::register(fs);
+    app::register(process);
     app::register(bridge.clone() as Arc<dyn ApprovalSource>);
     app::register(bridge as Arc<dyn ApprovalRegistry>);
     app::register(run_service);
@@ -86,6 +97,10 @@ mod tests {
         assert!(
             app::get::<Arc<dyn Fs>>().is_ok(),
             "the fs facade is registered"
+        );
+        assert!(
+            app::get::<Arc<dyn Process>>().is_ok(),
+            "the process supervisor is registered"
         );
     }
 }

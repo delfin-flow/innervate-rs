@@ -5,6 +5,32 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D9 — `process.run` is argv-only with a group-killing supervisor; a tool declares its resource
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** `process.run` and `git.read` execute through a `Process` contract implemented by
+  `facades/process.rs`. The supervisor spawns `argv` directly (no shell), in a fresh process group,
+  with a cleared environment replaced by a scrubbed map, stdin null unless bytes are supplied, and
+  stdout/stderr capped per stream. A cancel or deadline SIGTERMs the group, SIGKILLs it after a
+  short grace and reaps it; a dropped future SIGKILLs the group from a drop guard. The executable
+  allow-list, the per-stream output cap and the process deadline ride the policy snapshot into
+  `ResourceLimits`, and a tool now declares the argument that names its resource through
+  `Tool::resource_field` (`path` for the file and git families, `cwd` for `process.run`).
+- **Why:** R16 calls the tool a controlled escape hatch, not `bash` renamed, and R23 requires the
+  cancellation token to reach the process supervisor. A dropped child does not kill descendants, so
+  group termination — not `Child::kill` — is the only honest guarantee. The process rules must come
+  from the same immutable snapshot that decides everything else (D8); a facade-level allow-list
+  would be a second authority. Checked *before* the supervisor is touched, a refusal runs nothing,
+  and a deadline is reported as `tool_failed { kind: "process_timeout" }` rather than an empty
+  success (R20).
+- **What it forecloses:** shelling out (`sh -c …`) anywhere in the tool layer; per-tool executable
+  lists that bypass the profile; and a `process.run` that inherits the daemon's environment,
+  credentials, stdin or stdout. A shell is refused as `argv[0]` even when the host allow-listed it.
+  `nix` is the one new dependency, justified in `docs/reference.md`: `libc::killpg` is an `unsafe`
+  call and the crate denies `unsafe_code`.
+
+---
+
 ## D8 — Resources are canonicalised before authorisation; caps ride the snapshot
 
 - **Date:** 2026-12-01 · **Status:** accepted
