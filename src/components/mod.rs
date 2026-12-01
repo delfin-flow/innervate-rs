@@ -1,8 +1,12 @@
-//! Business-logic components (JigsawFlow §5): the run loop, the fragment accumulator
-//! and session storage. Components depend on contracts, never on concrete types.
+//! Business-logic components (JigsawFlow §5): the run loop, the fragment accumulator,
+//! session storage, the approval bridge, the socket runtime and the client. Components
+//! depend on contracts, never on concrete types.
 
 pub mod accumulator;
+pub mod approval_bridge;
+pub mod client;
 pub mod run_loop;
+pub mod runtime;
 pub mod session;
 
 #[cfg(test)]

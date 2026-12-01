@@ -35,3 +35,10 @@ test:
 # Build with the locked dependency set.
 build:
     cargo build --locked
+
+# --- integration -------------------------------------------------------------
+
+# Build once, then run the TypeScript black-box suite against the built binary (R28).
+# First run only: pnpm --dir tests/integration install
+integration: build
+    INNERVATE_BIN="$(pwd)/target/debug/innervate" pnpm --dir tests/integration test

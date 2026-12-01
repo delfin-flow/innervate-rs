@@ -20,10 +20,15 @@ pub enum PolicyDecision {
 /// allowed, subject to the other rules"; a `Some(list)` restricts to that list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicySnapshot {
+    #[serde(default)]
     pub read_only: bool,
+    #[serde(default)]
     pub allowed_tools: Option<Vec<String>>,
+    #[serde(default)]
     pub require_approval: bool,
+    #[serde(default)]
     pub network_allowed: bool,
+    #[serde(default)]
     pub credentials_allowed: bool,
 }
 

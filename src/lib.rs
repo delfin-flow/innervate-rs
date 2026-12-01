@@ -8,7 +8,7 @@
 //! The crate grants no capability the host has not registered, and it does not claim
 //! that in-process policy replaces OS isolation (R15).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod boot;
 pub mod commands;

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// The mutability/danger class of a tool operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EffectClass {
     ReadOnly,
     Write,

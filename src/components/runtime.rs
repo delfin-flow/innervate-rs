@@ -1,0 +1,674 @@
+//! The runtime (daemon) component: the socket-facing half of the single binary.
+//!
+//! It is a thin adapter over the [`RunService`] contract (R2): a `runs.start` request becomes
+//! a [`RunService::run`] call whose events are buffered and streamed to the client over the
+//! [`Transport`]. The run registry is in-memory only (note 02's store), so `sessions.list` is
+//! empty after a restart — documented, not a file store.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use futures_util::StreamExt;
+use serde_json::json;
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
+
+use crate::contracts::approval::ApprovalRegistry;
+use crate::contracts::run_service::RunService;
+use crate::contracts::transport::Transport;
+use crate::domain::budget::Budget;
+use crate::domain::config::Limits;
+use crate::domain::error::Error;
+use crate::domain::event::{RunEvent, RunEventKind};
+use crate::domain::message::Message;
+use crate::domain::policy::PolicySnapshot;
+use crate::domain::protocol::{
+    is_terminal, Envelope, EnvelopePayload, Event, Hello, ProtocolError, DEFAULT_MAX_FRAME,
+    PROTOCOL_VERSION,
+};
+use crate::domain::request::RunRequest;
+use crate::domain::tool::ToolCatalog;
+use crate::facades::socket::UnixSocketTransport;
+
+/// The runtime: resolved from the registry by the `start` command and run in the foreground.
+pub struct Runtime {
+    run_service: Arc<dyn RunService>,
+    approvals: Arc<dyn ApprovalRegistry>,
+    tools: ToolCatalog,
+    instance_id: String,
+}
+
+impl Runtime {
+    pub fn new(
+        run_service: Arc<dyn RunService>,
+        approvals: Arc<dyn ApprovalRegistry>,
+        tools: ToolCatalog,
+        instance_id: String,
+    ) -> Self {
+        Self {
+            run_service,
+            approvals,
+            tools,
+            instance_id,
+        }
+    }
+
+    /// Serve the control socket until `stop`/signal. `socket_path` is unlinked on exit (R4).
+    pub async fn serve(
+        &self,
+        listener: UnixListener,
+        policy: PolicySnapshot,
+        limits: Limits,
+        socket_path: PathBuf,
+    ) -> Result<(), Error> {
+        let state = Arc::new(RuntimeState {
+            run_service: self.run_service.clone(),
+            approvals: self.approvals.clone(),
+            tools: self.tools.clone(),
+            policy,
+            limits,
+            instance_id: self.instance_id.clone(),
+            runs: Mutex::new(HashMap::new()),
+            shutdown: CancellationToken::new(),
+            started: Instant::now(),
+        });
+
+        // A clean exit on SIGINT/SIGTERM unlinks the socket (R4).
+        let sig_state = state.clone();
+        tokio::spawn(async move {
+            let mut term =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                    .expect("install SIGTERM handler");
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = async {
+                    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
+                        Ok(mut int) => { int.recv().await; }
+                        Err(_) => std::future::pending::<()>().await,
+                    }
+                } => {}
+            }
+            sig_state.shutdown.cancel();
+        });
+
+        loop {
+            tokio::select! {
+                _ = state.shutdown.cancelled() => break,
+                accepted = listener.accept() => {
+                    match accepted {
+                        Ok((stream, _)) => {
+                            let s = state.clone();
+                            tokio::spawn(async move { s.handle_connection(stream).await; });
+                        }
+                        Err(e) => {
+                            return Err(Error::with_detail(
+                                crate::domain::error::ErrorCode::Internal,
+                                json!({ "kind": "accept", "error": e.to_string() }),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cancel every in-flight run (R4: `stop` cancels runs), wait for their drivers to
+        // finish so tools can reap their process groups, then unlink.
+        state.cancel_all().await;
+        let _ = std::fs::remove_file(&socket_path);
+        Ok(())
+    }
+}
+
+/// The per-daemon state shared by the accept loop and every connection.
+struct RuntimeState {
+    run_service: Arc<dyn RunService>,
+    approvals: Arc<dyn ApprovalRegistry>,
+    tools: ToolCatalog,
+    policy: PolicySnapshot,
+    limits: Limits,
+    instance_id: String,
+    runs: Mutex<HashMap<String, Arc<RunRecord>>>,
+    shutdown: CancellationToken,
+    started: Instant,
+}
+
+struct RunRecord {
+    id: String,
+    events: Mutex<Vec<RunEvent>>,
+    finished: Mutex<bool>,
+    cancel: CancellationToken,
+    notify: broadcast::Sender<()>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl RunRecord {
+    fn new(id: String) -> Self {
+        Self {
+            id,
+            events: Mutex::new(Vec::new()),
+            finished: Mutex::new(false),
+            cancel: CancellationToken::new(),
+            notify: broadcast::channel(16).0,
+            task: Mutex::new(None),
+        }
+    }
+
+    fn push(&self, event: RunEvent) {
+        let terminal = is_terminal(&event.kind);
+        self.events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(event);
+        if terminal {
+            *self.finished.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        }
+        let _ = self.notify.send(());
+    }
+
+    fn finish(&self) {
+        *self.finished.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        let _ = self.notify.send(());
+    }
+
+    /// Clone all events with `seq >= from_seq` and whether the run is finished.
+    fn snapshot(&self, from_seq: u64) -> (Vec<RunEvent>, bool) {
+        let events = self.events.lock().unwrap_or_else(|p| p.into_inner());
+        let pending = events
+            .iter()
+            .filter(|e| e.seq >= from_seq)
+            .cloned()
+            .collect();
+        let finished = *self.finished.lock().unwrap_or_else(|p| p.into_inner());
+        (pending, finished)
+    }
+
+    fn state(&self) -> &'static str {
+        if !*self.finished.lock().unwrap_or_else(|p| p.into_inner()) {
+            return "running";
+        }
+        match self
+            .events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .last()
+            .map(|e| &e.kind)
+        {
+            Some(RunEventKind::RunFinished { .. }) => "finished",
+            Some(RunEventKind::RunFailed { .. }) => "failed",
+            Some(RunEventKind::RunCancelled) => "cancelled",
+            _ => "running",
+        }
+    }
+}
+
+impl RuntimeState {
+    fn next_run_id(&self) -> String {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        format!(
+            "{}-{}",
+            self.instance_id,
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+
+    async fn cancel_all(&self) {
+        let handles: Vec<tokio::task::JoinHandle<()>> = {
+            let runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
+            for record in runs.values() {
+                record.cancel.cancel();
+            }
+            runs.values()
+                .filter_map(|r| r.task.lock().unwrap_or_else(|p| p.into_inner()).take())
+                .collect()
+        };
+        for handle in handles {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+        }
+    }
+
+    async fn handle_connection(self: Arc<Self>, stream: UnixStream) {
+        let transport = Arc::new(UnixSocketTransport::new(stream, DEFAULT_MAX_FRAME));
+        if self.handshake(&transport).await.is_err() {
+            return;
+        }
+        let started: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        loop {
+            let frame = match transport.receive().await {
+                Ok(frame) => frame,
+                Err(_) => {
+                    self.on_disconnect(&started).await;
+                    return;
+                }
+            };
+            let envelope: Envelope = match serde_json::from_slice(&frame) {
+                Ok(envelope) => envelope,
+                Err(_) => {
+                    let _ = self
+                        .send(
+                            &transport,
+                            Envelope::error(
+                                0,
+                                ProtocolError::new("internal", "malformed envelope"),
+                            ),
+                        )
+                        .await;
+                    self.on_disconnect(&started).await;
+                    return;
+                }
+            };
+            if let EnvelopePayload::Request(request) = envelope.payload {
+                if self.dispatch(&transport, request, &started).await.is_err() {
+                    self.on_disconnect(&started).await;
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn on_disconnect(&self, started: &Arc<Mutex<Vec<String>>>) {
+        let runs = started.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        for run_id in runs {
+            // Fail closed: a client that disconnects while its run awaits approval resolves
+            // that approval to Expired (R20). A non-approval run simply continues.
+            self.approvals.abort_run(&run_id);
+        }
+    }
+
+    async fn send(
+        &self,
+        transport: &Arc<UnixSocketTransport>,
+        envelope: Envelope,
+    ) -> Result<(), Error> {
+        let bytes = serde_json::to_vec(&envelope).map_err(|e| {
+            Error::with_detail(
+                crate::domain::error::ErrorCode::Internal,
+                json!({ "kind": "encode", "error": e.to_string() }),
+            )
+        })?;
+        transport.send(&bytes).await
+    }
+
+    async fn handshake(&self, transport: &Arc<UnixSocketTransport>) -> Result<(), Error> {
+        let frame = transport.receive().await?;
+        let client_hello: Hello = match serde_json::from_slice::<Envelope>(&frame) {
+            Ok(Envelope {
+                payload: EnvelopePayload::Hello(hello),
+                ..
+            }) => hello,
+            Ok(_) => {
+                let _ = self
+                    .send(
+                        transport,
+                        Envelope::error(0, ProtocolError::new("internal", "expected hello")),
+                    )
+                    .await;
+                return Err(Error::internal("expected hello"));
+            }
+            Err(_) => {
+                let _ = self
+                    .send(
+                        transport,
+                        Envelope::error(0, ProtocolError::new("internal", "malformed hello")),
+                    )
+                    .await;
+                return Err(Error::internal("malformed hello"));
+            }
+        };
+        if client_hello.protocol_version != PROTOCOL_VERSION {
+            let _ = self
+                .send(
+                    transport,
+                    Envelope::error(
+                        0,
+                        ProtocolError::unsupported_version(
+                            PROTOCOL_VERSION,
+                            client_hello.protocol_version,
+                        ),
+                    ),
+                )
+                .await;
+            return Err(Error::internal("unsupported protocol version"));
+        }
+        let hello = Hello {
+            protocol_version: PROTOCOL_VERSION,
+            instance_id: Some(self.instance_id.clone()),
+            features: vec!["runs.attach".to_string()],
+            max_frame: DEFAULT_MAX_FRAME as u32,
+        };
+        self.send(transport, Envelope::hello(hello)).await
+    }
+
+    async fn dispatch(
+        self: &Arc<Self>,
+        transport: &Arc<UnixSocketTransport>,
+        request: crate::domain::protocol::Request,
+        started: &Arc<Mutex<Vec<String>>>,
+    ) -> Result<(), Error> {
+        let id = request.id;
+        let params = request.params.unwrap_or_else(|| json!({}));
+        match request.method.as_str() {
+            "runs.start" => self.handle_start(transport, id, params, started).await,
+            "runs.attach" => self.handle_attach(transport, id, params).await,
+            "runs.cancel" => self.handle_cancel(transport, id, params).await,
+            "runtime.stop" => self.handle_stop(transport, id).await,
+            "runtime.status" => self.handle_status(transport, id).await,
+            "tools.list" => self.handle_tools(transport, id).await,
+            "sessions.list" => self.handle_sessions(transport, id).await,
+            "approval.respond" => self.handle_approval(transport, id, params).await,
+            other => {
+                self.send(
+                    transport,
+                    Envelope::error(
+                        id,
+                        ProtocolError::new("internal", format!("unknown method: {other}")),
+                    ),
+                )
+                .await
+            }
+        }
+    }
+
+    async fn handle_start(
+        self: &Arc<Self>,
+        transport: &Arc<UnixSocketTransport>,
+        id: u64,
+        params: serde_json::Value,
+        started: &Arc<Mutex<Vec<String>>>,
+    ) -> Result<(), Error> {
+        let Some(prompt) = params.get("prompt").and_then(|v| v.as_str()) else {
+            return self
+                .send(
+                    transport,
+                    Envelope::error(
+                        id,
+                        ProtocolError::new("internal", "runs.start requires a `prompt` string"),
+                    ),
+                )
+                .await;
+        };
+
+        let run_id = self.next_run_id();
+        let request = RunRequest {
+            messages: vec![Message::user(prompt)],
+            tools: self.tools.clone(),
+            policy: self.policy.clone(),
+            budget: budget_from_limits(&self.limits),
+            limits: self.limits.clone(),
+            provider_details: json!({}),
+        };
+
+        let record = Arc::new(RunRecord::new(run_id.clone()));
+        self.runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(run_id.clone(), record.clone());
+        started
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(run_id.clone());
+
+        // Drive the run: bind approvals to this run, then buffer + notify on every event.
+        let driver_record = record.clone();
+        let run_service = self.run_service.clone();
+        let approvals = self.approvals.clone();
+        let run_id_clone = run_id.clone();
+        let task = tokio::spawn(async move {
+            let mut stream = run_service.run(request, driver_record.cancel.clone());
+            while let Some(event) = stream.next().await {
+                if let RunEventKind::ApprovalRequired { request } = &event.kind {
+                    approvals.bind(&run_id_clone, &request.token);
+                }
+                driver_record.push(event);
+            }
+            driver_record.finish();
+        });
+        *record.task.lock().unwrap_or_else(|p| p.into_inner()) = Some(task);
+
+        self.send(transport, Envelope::result(id, json!({ "run_id": run_id })))
+            .await?;
+
+        // Stream events concurrently with the request loop (the client may send approval
+        // responses or a cancel while the run streams).
+        let state = Arc::clone(self);
+        let transport_clone = transport.clone();
+        let record_clone = record.clone();
+        tokio::spawn(async move {
+            let _ = state.stream_run(&transport_clone, &record_clone, 0).await;
+        });
+        Ok(())
+    }
+
+    async fn handle_attach(
+        self: &Arc<Self>,
+        transport: &Arc<UnixSocketTransport>,
+        id: u64,
+        params: serde_json::Value,
+    ) -> Result<(), Error> {
+        let Some(run_id) = params.get("run_id").and_then(|v| v.as_str()) else {
+            return self
+                .send(
+                    transport,
+                    Envelope::error(
+                        id,
+                        ProtocolError::new("internal", "runs.attach requires `run_id`"),
+                    ),
+                )
+                .await;
+        };
+        let from_seq = params.get("from_seq").and_then(|v| v.as_u64()).unwrap_or(0);
+        let Some(record) = self
+            .runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(run_id)
+            .cloned()
+        else {
+            return self
+                .send(
+                    transport,
+                    Envelope::error(id, ProtocolError::run_not_found(run_id)),
+                )
+                .await;
+        };
+
+        self.send(
+            transport,
+            Envelope::result(
+                id,
+                json!({ "run_id": run_id, "state": record.state(), "from_seq": from_seq }),
+            ),
+        )
+        .await?;
+
+        let state = Arc::clone(self);
+        let transport_clone = transport.clone();
+        tokio::spawn(async move {
+            let _ = state.stream_run(&transport_clone, &record, from_seq).await;
+        });
+        Ok(())
+    }
+
+    async fn handle_cancel(
+        &self,
+        transport: &Arc<UnixSocketTransport>,
+        id: u64,
+        params: serde_json::Value,
+    ) -> Result<(), Error> {
+        let Some(run_id) = params.get("run_id").and_then(|v| v.as_str()) else {
+            return self
+                .send(
+                    transport,
+                    Envelope::error(
+                        id,
+                        ProtocolError::new("internal", "runs.cancel requires `run_id`"),
+                    ),
+                )
+                .await;
+        };
+        let Some(record) = self
+            .runs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(run_id)
+            .cloned()
+        else {
+            return self
+                .send(
+                    transport,
+                    Envelope::error(id, ProtocolError::run_not_found(run_id)),
+                )
+                .await;
+        };
+        record.cancel.cancel();
+        self.send(
+            transport,
+            Envelope::result(id, json!({ "cancelled": true, "run_id": run_id })),
+        )
+        .await
+    }
+
+    async fn handle_stop(
+        &self,
+        transport: &Arc<UnixSocketTransport>,
+        id: u64,
+    ) -> Result<(), Error> {
+        self.send(transport, Envelope::result(id, json!({ "stopping": true })))
+            .await?;
+        self.shutdown.cancel();
+        Ok(())
+    }
+
+    async fn handle_status(
+        &self,
+        transport: &Arc<UnixSocketTransport>,
+        id: u64,
+    ) -> Result<(), Error> {
+        let runs = self.list_runs();
+        self.send(
+            transport,
+            Envelope::result(
+                id,
+                json!({
+                    "instance_id": self.instance_id,
+                    "protocol_version": PROTOCOL_VERSION,
+                    "uptime_ms": self.started.elapsed().as_millis() as u64,
+                    "runs": runs,
+                }),
+            ),
+        )
+        .await
+    }
+
+    async fn handle_tools(
+        &self,
+        transport: &Arc<UnixSocketTransport>,
+        id: u64,
+    ) -> Result<(), Error> {
+        self.send(
+            transport,
+            Envelope::result(id, json!({ "tools": self.tools.to_model_value() })),
+        )
+        .await
+    }
+
+    async fn handle_sessions(
+        &self,
+        transport: &Arc<UnixSocketTransport>,
+        id: u64,
+    ) -> Result<(), Error> {
+        self.send(
+            transport,
+            Envelope::result(id, json!({ "sessions": self.list_runs() })),
+        )
+        .await
+    }
+
+    async fn handle_approval(
+        &self,
+        transport: &Arc<UnixSocketTransport>,
+        id: u64,
+        params: serde_json::Value,
+    ) -> Result<(), Error> {
+        let run_id = params.get("run_id").and_then(|v| v.as_str()).unwrap_or("");
+        let call_id = params.get("call_id").and_then(|v| v.as_str()).unwrap_or("");
+        let token = params.get("token").and_then(|v| v.as_str()).unwrap_or("");
+        let outcome = match params.get("outcome").and_then(|v| v.as_str()) {
+            Some("approved") => crate::domain::approval::ApprovalOutcome::Approved,
+            Some("denied") => crate::domain::approval::ApprovalOutcome::Denied,
+            _ => {
+                return self
+                    .send(
+                        transport,
+                        Envelope::error(
+                            id,
+                            ProtocolError::new(
+                                "internal",
+                                "approval outcome must be `approved` or `denied`",
+                            ),
+                        ),
+                    )
+                    .await;
+            }
+        };
+        let accepted = self.approvals.respond(run_id, call_id, token, outcome);
+        self.send(
+            transport,
+            Envelope::result(id, json!({ "accepted": accepted })),
+        )
+        .await
+    }
+
+    async fn stream_run(
+        &self,
+        transport: &Arc<UnixSocketTransport>,
+        record: &Arc<RunRecord>,
+        from_seq: u64,
+    ) -> Result<(), Error> {
+        let mut rx = record.notify.subscribe();
+        let mut next_seq = from_seq;
+        loop {
+            let (pending, finished) = record.snapshot(next_seq);
+            for event in pending {
+                self.send(
+                    transport,
+                    Envelope::event(Event {
+                        run_id: record.id.clone(),
+                        seq: event.seq,
+                        event: event.kind.clone(),
+                    }),
+                )
+                .await?;
+                next_seq = event.seq + 1;
+            }
+            if finished {
+                return Ok(());
+            }
+            // Wake on a new event (or lag — we re-scan the buffer either way).
+            let _ = rx.recv().await;
+        }
+    }
+
+    fn list_runs(&self) -> Vec<serde_json::Value> {
+        let runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out: Vec<serde_json::Value> = runs
+            .values()
+            .map(|r| json!({ "run_id": r.id, "state": r.state() }))
+            .collect();
+        out.sort_by(|a, b| a["run_id"].as_str().cmp(&b["run_id"].as_str()));
+        out
+    }
+}
+
+fn budget_from_limits(limits: &Limits) -> Budget {
+    Budget {
+        max_turns: limits.max_turns,
+        max_tool_calls: limits.max_tool_calls,
+        max_wall_time_ms: limits.run_deadline_ms,
+        max_tool_runtime_ms: limits.tool_deadline_ms,
+        ..Budget::default()
+    }
+}

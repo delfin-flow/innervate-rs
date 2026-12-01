@@ -12,6 +12,7 @@ use super::usage::Usage;
 
 /// A normalised provider stop reason (per message).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StopReason {
     Completed,
     ToolCall,
@@ -28,6 +29,7 @@ pub struct RunEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RunEventKind {
     TextDelta {
         text: String,

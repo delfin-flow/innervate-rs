@@ -43,6 +43,23 @@ impl ErrorCode {
         }
     }
 
+    /// The code parsed back from its wire form (used by the client to map a protocol
+    /// error's machine code to an exit code).
+    pub fn from_code_str(code: &str) -> Option<Self> {
+        Some(match code {
+            "unsupported_version" => ErrorCode::UnsupportedVersion,
+            "capability_missing" => ErrorCode::CapabilityMissing,
+            "policy_denied" => ErrorCode::PolicyDenied,
+            "approval_required" => ErrorCode::ApprovalRequired,
+            "tool_invalid_input" => ErrorCode::ToolInvalidInput,
+            "tool_failed" => ErrorCode::ToolFailed,
+            "budget_exceeded" => ErrorCode::BudgetExceeded,
+            "cancelled" => ErrorCode::Cancelled,
+            "internal" => ErrorCode::Internal,
+            _ => return None,
+        })
+    }
+
     /// The human message paired with each code (centralised, per the Rust guideline).
     pub fn message(self) -> &'static str {
         match self {

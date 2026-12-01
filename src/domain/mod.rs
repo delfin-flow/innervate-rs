@@ -13,6 +13,7 @@ pub mod event;
 pub mod exit;
 pub mod message;
 pub mod policy;
+pub mod protocol;
 pub mod request;
 pub mod session;
 pub mod tool;

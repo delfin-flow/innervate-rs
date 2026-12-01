@@ -1,6 +1,79 @@
 //! The CLI surface (R1): one module per subcommand, thin handlers.
 //!
-//! Note 03 fills the full surface (`--start` runtime, the client command, the socket).
-//! This milestone ships only the dispatch stub.
+//! Argument parsing lives here and nowhere else; every command is a thin resolver that
+//! either serves the runtime (start) or connects as a client. No socket calls happen from
+//! argument parsing.
 
 pub mod dispatch;
+pub mod error;
+pub mod start;
+
+use clap::{Parser, Subcommand};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(
+    name = "innervate",
+    version,
+    about = "Embedded model boundary: a provider-neutral tool/run loop over the host's typed capability registry.",
+    arg_required_else_help = true
+)]
+pub struct Cli {
+    /// Emit machine-readable output (NDJSON for `run`; a JSON result for read commands).
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Start the runtime in the foreground (same as the `start` subcommand; the proposal's
+    /// `--start` spelling, kept as a hidden alias — the canonical form is `start`).
+    #[arg(short = 's', long = "start", hide = true)]
+    pub start_flag: bool,
+
+    /// Prompt to run (when no subcommand is given, this is a `run`).
+    #[arg(value_name = "PROMPT")]
+    pub prompt: Option<String>,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// Run a prompt (the primary command; also the default when no subcommand is given).
+    Run(RunArgs),
+    /// Run the runtime in the foreground (the daemon; bind the control socket and serve).
+    Start(StartArgs),
+    /// Shut the runtime down, cancelling in-flight runs.
+    Stop,
+    /// Cancel one run (distinct from `stop`: same event, smaller blast radius).
+    Cancel {
+        #[arg(value_name = "RUN_ID")]
+        run_id: String,
+    },
+    /// Show the runtime status.
+    Status,
+    /// List the tool catalogue for a policy profile.
+    Tools {
+        #[arg(long, value_name = "PATH")]
+        policy_profile: Option<PathBuf>,
+    },
+    /// List the runs the daemon knows (in-memory only; empty after a restart).
+    Sessions,
+}
+
+#[derive(clap::Args)]
+pub struct RunArgs {
+    /// Prompt words, joined with spaces.
+    #[arg(value_name = "PROMPT")]
+    pub prompt: Vec<String>,
+
+    /// Prompt as a single flag value.
+    #[arg(long = "prompt", value_name = "TEXT")]
+    pub prompt_text: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct StartArgs {
+    /// Explicit config file path (default: $XDG_CONFIG_HOME/innervate/config.toml).
+    #[arg(long, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+}

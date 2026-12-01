@@ -415,6 +415,7 @@ impl Driver {
             tool_call: call.clone(),
             wait_ms: request.limits.approval_wait_ms,
             reason: reason.to_string(),
+            token: self.approval.next_token(),
         };
         self.emitter.emit(RunEventKind::ApprovalRequired {
             request: req.clone(),

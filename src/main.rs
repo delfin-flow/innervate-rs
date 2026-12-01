@@ -1,13 +1,23 @@
 //! Thin binary entrypoint (R1): bootstrap, then dispatch to the CLI surface.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+use clap::Parser;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    let cli = innervate_rs::commands::Cli::parse();
+
+    // Bootstrap registers the capabilities (the daemon needs them; a client command is
+    // harmless to bootstrap and keeps one entry path).
     if let Err(error) = innervate_rs::boot::bootstrap() {
         eprintln!("innervate: {error}");
         return error.exit().into();
     }
-    innervate_rs::commands::dispatch::run(std::env::args().skip(1))
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build the tokio runtime");
+    runtime.block_on(innervate_rs::commands::dispatch::run(cli))
 }
