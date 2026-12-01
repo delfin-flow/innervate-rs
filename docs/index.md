@@ -1,7 +1,8 @@
 # Docs index
 
 Entry map for the design contract. `proposal.md` is the authoritative design; `decisions.md` is the
-decision record. Refresh this file in the same change that amends either.
+decision record; `reference.md` is the exact current surface. Refresh this file in the same change
+that amends any of them.
 
 ## proposal.md
 
@@ -34,3 +35,16 @@ decision record. Refresh this file in the same change that amends either.
 | D5 | name |
 | D6 | provider contract + spike verdict (`ADOPT genai`) |
 | D7 | milestone scope boundary (what the first commit defers) |
+
+## reference.md
+
+| Topic | Section |
+|---|---|
+| Command set, flags, JSON output | `## CLI surface` |
+| Single instance, socket, framing, handshake, requests, approvals | `## Runtime and protocol` |
+| Config file, precedence, policy profile | `## Configuration` |
+| Demo provider and demo tool catalogue (Note-03) | `## Note-03 provider and tools` |
+| Platform limits | `## Platform` |
+| Source tree | `## Shape` |
+| Crates and why each is there | `## Dependencies` |
+| Process exit codes (R1) | `## Exit codes (R1)` |
