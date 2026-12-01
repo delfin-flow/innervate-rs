@@ -13,6 +13,17 @@ pub enum EffectClass {
     Destructive,
 }
 
+impl EffectClass {
+    /// The stable snake_case name used in the CLI, the policy and the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EffectClass::ReadOnly => "read_only",
+            EffectClass::Write => "write",
+            EffectClass::Destructive => "destructive",
+        }
+    }
+}
+
 /// The full effect declaration a tool makes (R11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Effect {

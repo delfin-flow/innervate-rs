@@ -5,6 +5,38 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D13 — The client answers approvals; standing answers stay client-side and every resolution is audited
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** the approval path has two halves with one owner each. The **daemon** asks (one
+  `ApprovalRequired` per gated call, a token, a bounded wait) and never decides; the **client**
+  decides. `run` renders the request on stderr (tool, canonical resource, effect class, policy
+  reason, a credential-redacted argument summary) and reads one line from a real terminal: `y` →
+  `approved`, `a` → `approved_for_run`, `n` → `denied`. "Allow for the rest of the run" is a
+  **client-side standing answer** keyed by tool + canonical resource: the daemon still asks for every
+  call (it has no per-run grant to hand out) and the client answers matching requests
+  `approved_for_run`, so the log shows the standing answer rather than pretending each call was
+  decided fresh. `--auto-approve` answers `auto_approved` — an explicit host choice, never a
+  default. `--non-interactive`, `--json`, piped stdin or a closed stdin never prompt: the run fails
+  closed with `approval_required` (exit 6); a human denial exits `policy_denied` (5). The loop
+  appends a `SessionEntryKind::ApprovalResolved { call_id, outcome }` entry after each gate, so the
+  append-only log can say **who** allowed a gated call (`approved` / `approved_for_run` /
+  `auto_approved`) or that nobody did (`denied` / `expired`).
+- **Why:** R20 makes the approval a question, and a question is only fail-closed if the asker cannot
+  answer it on the human's behalf. Keeping the standing answer in the client means no new daemon
+  state, no protocol negotiation of "grant" lifetimes, and no way for a reconnecting client to
+  inherit a grant it never gave. The prompt budget (`approval_wait_ms`) is surfaced rather than
+  re-implemented: when it runs out the client sends nothing and the daemon's own expiry wins, so
+  there is exactly one deadline. The audit entry is a deliberate extension of R26's "policy
+  decision" record: recording only the *request* (the existing `PolicyDecision` entry) would make
+  an auto-approval indistinguishable from a human one after the fact.
+- **What it forecloses:** daemon-side approval grants (a later `allow-for-run` cannot skip the ask),
+  prompting when there is no terminal (there is no "assume yes on a pipe" mode), and treating
+  `--auto-approve` as provisioning a policy profile — it is a per-run flag, visible in the log, and
+  it changes nothing about which calls the policy gates.
+
+---
+
 ## D12 — The kernel boundary is applied by the daemon, before the async runtime, and it reports what it enforced
 
 - **Date:** 2026-12-01 · **Status:** accepted

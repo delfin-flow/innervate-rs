@@ -69,6 +69,15 @@ pub struct RunArgs {
     /// Prompt as a single flag value.
     #[arg(long = "prompt", value_name = "TEXT")]
     pub prompt_text: Option<String>,
+
+    /// Never prompt for an approval: a call the policy gates fails the run closed (exit 6).
+    #[arg(long)]
+    pub non_interactive: bool,
+
+    /// Answer every approval with an explicit, audited allow — a host decision, not a
+    /// default. The decision is recorded as `auto_approved` in the session log.
+    #[arg(long, conflicts_with = "non_interactive")]
+    pub auto_approve: bool,
 }
 
 #[derive(clap::Args)]

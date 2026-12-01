@@ -395,25 +395,36 @@ impl Driver {
                         return;
                     }
                     PolicyDecision::RequireApproval { reason } => {
-                        match self
-                            .approve(&request, call, &reason, &mut approval_seq)
-                            .await
-                        {
-                            ApprovalOutcome::Approved => {}
-                            ApprovalOutcome::Denied => {
-                                self.emitter.emit(RunEventKind::RunFailed {
-                                    error: Error::new(ErrorCode::PolicyDenied),
-                                });
-                                return;
-                            }
-                            ApprovalOutcome::Expired => {
+                        let outcome = self
+                            .approve(
+                                &request,
+                                call,
+                                &reason,
+                                resource.as_deref(),
+                                effect,
+                                &mut approval_seq,
+                            )
+                            .await;
+                        // R26: the answer is part of the audit log, not only the question —
+                        // including an `AutoApproved` host opt-in and an `Expired` fail-closed.
+                        self.session.append(SessionEntry {
+                            timestamp_ms: now_ms(self.clock.as_ref()),
+                            kind: SessionEntryKind::ApprovalResolved {
+                                call_id: call.id.clone(),
+                                outcome,
+                            },
+                        });
+                        if !outcome.allows() {
+                            let code = match outcome {
+                                ApprovalOutcome::Denied => ErrorCode::PolicyDenied,
                                 // Fail closed: timeout or client loss → approval_required,
-                                // run cancelled. Never an implicit yes (R20).
-                                self.emitter.emit(RunEventKind::RunFailed {
-                                    error: Error::new(ErrorCode::ApprovalRequired),
-                                });
-                                return;
-                            }
+                                // never an implicit yes (R20).
+                                _ => ErrorCode::ApprovalRequired,
+                            };
+                            self.emitter.emit(RunEventKind::RunFailed {
+                                error: Error::new(code),
+                            });
+                            return;
                         }
                     }
                 }
@@ -492,6 +503,8 @@ impl Driver {
         request: &RunRequest,
         call: &ToolCall,
         reason: &str,
+        resource: Option<&str>,
+        effect: Effect,
         approval_seq: &mut u64,
     ) -> ApprovalOutcome {
         *approval_seq += 1;
@@ -501,6 +514,10 @@ impl Driver {
             wait_ms: request.limits.approval_wait_ms,
             reason: reason.to_string(),
             token: self.approval.next_token(),
+            // The human decides on the canonical resource and the declared effect, not on
+            // the model's spelling of the path (R14/R15, R11).
+            resource: resource.map(str::to_string),
+            effect: Some(effect),
         };
         self.emitter.emit(RunEventKind::ApprovalRequired {
             request: req.clone(),

@@ -362,6 +362,103 @@ async fn approval_timeout_fails_closed() {
 }
 
 #[tokio::test]
+async fn an_auto_approved_call_is_executed_and_audited() {
+    let recorder: Recorder = Arc::new(std::sync::Mutex::new(vec![]));
+    let session = memory();
+    let provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_ready("c1", "tool", json!({ "path": "/srv/work/a.txt" })),
+        FakeProvider::ev_ended(StopReason::ToolCall),
+    ]);
+    let loop_ = loop_with(
+        provider,
+        FakePolicy::require_approval("needs a human"),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::AutoApproved),
+        session.clone(),
+    );
+    let events = loop_
+        .run(
+            request(catalog(vec![
+                FakeTool::new("tool").recording(recorder.clone())
+            ])),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+    // The human decides on the canonical resource and the declared effect (R11/R14).
+    let required = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            RunEventKind::ApprovalRequired { request } => Some(request),
+            _ => None,
+        })
+        .expect("an approval was requested");
+    assert_eq!(required.resource.as_deref(), Some("/srv/work/a.txt"));
+    assert_eq!(
+        required.effect,
+        Some(crate::domain::effect::Effect::read_only())
+    );
+
+    assert!(
+        recorder.lock().unwrap().as_slice() == ["tool".to_string()],
+        "an approving answer lets the call execute"
+    );
+    assert!(events
+        .iter()
+        .any(|e| matches!(e.kind, RunEventKind::RunFinished { .. })));
+
+    let entries = session.entries();
+    assert!(
+        entries.iter().any(|entry| matches!(
+            &entry.kind,
+            crate::domain::session::SessionEntryKind::ApprovalResolved {
+                outcome: ApprovalOutcome::AutoApproved,
+                ..
+            }
+        )),
+        "the audit log must say the host auto-approved: {entries:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_denied_approval_is_audited_and_never_executes() {
+    let recorder: Recorder = Arc::new(std::sync::Mutex::new(vec![]));
+    let session = memory();
+    let provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_ready("c1", "tool", json!({})),
+        FakeProvider::ev_ended(StopReason::ToolCall),
+    ]);
+    let loop_ = loop_with(
+        provider,
+        FakePolicy::require_approval("needs a human"),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Denied),
+        session.clone(),
+    );
+    let events = loop_
+        .run(
+            request(catalog(vec![FakeTool::new("tool").recording(recorder)])),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+    assert!(events.iter().any(|e| matches!(
+        e.kind,
+        RunEventKind::RunFailed { ref error } if error.code() == ErrorCode::PolicyDenied
+    )));
+    let entries = session.entries();
+    assert!(entries.iter().any(|entry| matches!(
+        &entry.kind,
+        crate::domain::session::SessionEntryKind::ApprovalResolved {
+            outcome: ApprovalOutcome::Denied,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
 async fn cancellation_reaches_an_in_flight_tool() {
     let recorder: Recorder = Arc::new(std::sync::Mutex::new(vec![]));
     let provider = FakeProvider::new().turn(vec![

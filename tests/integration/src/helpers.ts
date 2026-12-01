@@ -49,6 +49,45 @@ export function runCli(
   };
 }
 
+/** Whether an executable is on PATH (gates tests that need a real terminal). */
+export function hasCommand(name: string): boolean {
+  const probe = spawnSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" });
+  return probe.status === 0 && probe.stdout.trim().length > 0;
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Run the CLI with a real terminal behind it by wrapping it in util-linux `script` (a pty),
+ * forwarding `input` to the pty. A terminal has one stream, so `stdout` carries everything the
+ * child wrote, prompts included; `stderr` is empty.
+ */
+export function runCliInPty(
+  args: string[],
+  input: string,
+  opts: { env?: Record<string, string>; timeoutMs?: number } = {},
+): CliResult {
+  const command = [innervateBin(), ...args].map(shellQuote).join(" ");
+  const result = spawnSync("script", ["-qec", command, "/dev/null"], {
+    encoding: "utf8",
+    timeout: opts.timeoutMs ?? 15_000,
+    maxBuffer: 16 * 1024 * 1024,
+    env: { ...process.env, ...opts.env },
+    input,
+  });
+  if (result.error) {
+    throw new Error(`could not run innervate under a pty: ${result.error.message}`);
+  }
+  return {
+    status: result.status ?? -1,
+    signal: result.signal,
+    stdout: result.stdout ?? "",
+    stderr: result.stderr ?? "",
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Per-test environment (isolated runtime dir, short paths)
 // ---------------------------------------------------------------------------

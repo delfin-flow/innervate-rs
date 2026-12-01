@@ -42,6 +42,7 @@ just build          # release-ish build
 innervate start            # run the daemon in the foreground (--start is a hidden alias)
 innervate run "TEXT hi"    # run a prompt against the running runtime, human rendering
 innervate run --json "TEXT hi"
+innervate run --auto-approve "TOOL echo {}"   # explicit, audited host decision
 innervate status           # instance id, protocol version, runs
 innervate tools            # tool catalogue for the daemon's policy profile
 innervate cancel <run_id>  # cancel one run
@@ -61,7 +62,10 @@ through the `Process` supervisor: executable allow-list, scrubbed environment, c
 deadline, and process-group termination on cancel so a grandchild never outlives the call.
 `http.get` runs through the `Network` facade, which decides egress at connect time (resolve, refuse
 any non-public answer, pin the approved address), never follows redirects, ignores proxy variables
-and caps the body.
+and caps the body. A call the policy gates is decided by the attached client: `run` asks on the
+terminal (`y` / `a` for the rest of the run / `n`), fails closed with exit 6 when it cannot ask
+(`--json`, a pipe, `--non-interactive`), and `--auto-approve` is an explicit host opt-in whose
+answer (`auto_approved`) is recorded in the session log (D13).
 Configuration lives in `$XDG_CONFIG_HOME/innervate/config.toml`; credentials are read from the
 environment (`INNERVATE_PROVIDER_KEY`), never from the file. Every dependency is justified in
 `docs/reference.md` (R10).
@@ -71,7 +75,7 @@ environment (`INNERVATE_PROVIDER_KEY`), never from the file. Every dependency is
 | Question | Read |
 |---|---|
 | How does it work? | `docs/proposal.md` (authoritative design) |
-| Why was it decided that way? | `docs/decisions.md` (D1–D11) |
+| Why was it decided that way? | `docs/decisions.md` (D1–D13) |
 | What is the exact CLI / protocol / config surface? | `docs/reference.md` |
 | What is done and what is next? | `roadmap/ROADMAP.md` + `roadmap/handoffs/` |
 | How do I contribute? | `AGENTS.md` (working contract), `docs/index.md` (topic map) |

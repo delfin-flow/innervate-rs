@@ -148,6 +148,8 @@ mod tests {
             wait_ms: 1000,
             reason: "test".to_string(),
             token: token.to_string(),
+            resource: None,
+            effect: None,
         }
     }
 

@@ -24,6 +24,17 @@ one event or result per line, `schema_version` in every envelope — and never i
 rendering. Human mode puts the rendered result on stdout and progress on stderr; stdout stays
 pipeable.
 
+`run` also takes the approval flags (mutually exclusive, both explicit host choices):
+
+| Flag | Effect |
+|---|---|
+| `--non-interactive` | Never ask. A call the policy gates fails the run closed with `approval_required` (exit 6). |
+| `--auto-approve` | Answer every approval `auto_approved` — an auditable host decision recorded in the session log, not a silent default. |
+
+With neither flag, `run` asks on the terminal — and only when stdin really is one. Piped input,
+`--json` and a non-interactive session all take the fail-closed path instead of reading prompt
+text out of a pipe (R1/R20).
+
 ## Runtime and protocol
 
 - **Single instance (R4/D1).** `start` binds the control socket first: a live listener → an
@@ -44,9 +55,20 @@ pipeable.
   replays from `from_seq` so a client resumes mid-run or receives the terminal snapshot. An
   unknown run id returns `run_not_found` (a protocol code, not one of R5's nine machine codes).
 - **Approvals (R20).** `ApprovalRequired` goes out, an `approval.respond` comes in, keyed by run id
-  + call id + token. A late/duplicate response is ignored deterministically; a timeout or a client
-  disconnect while a run awaits approval is fail closed (the run fails with `approval_required`,
-  never an implicit yes). A non-interactive client never prompts for input.
+  + call id + token. The request carries the tool, the **canonical** resource, the effect class and
+  the policy's reason, so a human decides on the object the policy authorised rather than on the
+  model's spelling. Outcomes are `approved`, `approved_for_run`, `auto_approved` and `denied`; a
+  late/duplicate response is ignored deterministically (`accepted: false`), and a client that is
+  not allowed to answer sends nothing. A timeout or a client disconnect while a run awaits approval
+  is fail closed (the run fails with `approval_required`, never an implicit yes).
+
+  The client's terminal answer is `y` (allow), `a` (allow for the rest of this run — the client
+  keeps the standing answer for the same tool + resource and answers later requests
+  `approved_for_run`; the daemon still asks) or `n` (deny). An unrecognised line re-prompts once and
+  then denies; the prompt prints the remaining `approval_wait_ms` budget and sends nothing if it
+  runs out. A run that ends in a denial exits **5** (`policy_denied`); a run the client could not
+  ask about exits **6** (`approval_required`). The resolution is recorded per call in the session
+  log (`SessionEntryKind::ApprovalResolved`), including `AutoApproved` and `Expired`.
 
 The transport is behind the `Transport` contract, so socket specifics never reach command handlers.
 
@@ -311,7 +333,7 @@ roadmap/               ROADMAP.md + handoffs/
 | 2 | usage |
 | 3 | config |
 | 4 | runtime not running |
-| 5 | policy denied |
-| 6 | approval required |
+| 5 | policy denied (also: a human denied an approval) |
+| 6 | approval required (the client could not ask, or nobody answered in time) |
 | 7 | tool failure |
 | 8 | cancelled |

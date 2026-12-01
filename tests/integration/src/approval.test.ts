@@ -1,8 +1,11 @@
 import { afterAll, describe, expect, it } from "vitest";
 import {
   eventKind,
+  hasCommand,
   killAllDaemons,
   ProtocolSocket,
+  runCli,
+  runCliInPty,
   SCHEMA_VERSION,
   startDaemon,
   withTestEnv,
@@ -11,6 +14,11 @@ import {
   type Daemon,
   type Envelope,
 } from "./helpers.js";
+
+// Interactive approvals need a terminal; util-linux `script` provides a real pty. Rather than
+// faking one, the interactive cases are skipped when `script` is not installed.
+const ptyAvailable = hasCommand("script");
+const noPty = ptyAvailable ? false : "needs util-linux `script` for a real pty";
 
 afterAll(() => killAllDaemons());
 
@@ -197,6 +205,185 @@ describe("approvals (R20)", () => {
           "approval_required",
         );
         second.close();
+      } finally {
+        daemon.kill();
+      }
+    });
+  });
+});
+
+describe("approval CLI (R1/R20)", () => {
+  it("a non-interactive run fails closed with exit 6 and never prompts", async () => {
+    await withTestEnv(async ({ env, dir }) => {
+      const daemon = await approvalDaemon(env, dir, "");
+      try {
+        // spawnSync gives the child a pipe, not a terminal: the client must not prompt.
+        const run = runCli(["run", 'TOOL echo {"msg":"hi"}'], { env });
+        expect(run.status).toBe(6);
+        expect(run.stderr).toContain("requires approval");
+        expect(run.stderr).not.toContain("[y]es");
+        expect(run.stdout).not.toContain("done");
+      } finally {
+        daemon.kill();
+      }
+    });
+  });
+
+  it("--non-interactive is the same explicit fail-closed choice", async () => {
+    await withTestEnv(async ({ env, dir }) => {
+      const daemon = await approvalDaemon(env, dir, "");
+      try {
+        const run = runCli(["run", "--non-interactive", 'TOOL echo {"msg":"hi"}'], {
+          env,
+        });
+        expect(run.status).toBe(6);
+        expect(run.stderr).toContain("non-interactive");
+      } finally {
+        daemon.kill();
+      }
+    });
+  });
+
+  it("--json never prompts and fails closed with exit 6", async () => {
+    await withTestEnv(async ({ env, dir }) => {
+      const daemon = await approvalDaemon(env, dir, "");
+      try {
+        const run = runCli(["run", "--json", 'TOOL echo {"msg":"hi"}'], { env });
+        expect(run.status).toBe(6);
+        expect(run.stderr).not.toContain("[y]es");
+        // NDJSON stays machine-readable: every line is one JSON envelope.
+        for (const line of run.stdout.split("\n").filter(Boolean)) {
+          expect(() => JSON.parse(line)).not.toThrow();
+        }
+      } finally {
+        daemon.kill();
+      }
+    });
+  });
+
+  it("--auto-approve answers explicitly, audits it and completes the run", async () => {
+    await withTestEnv(async ({ env, dir }) => {
+      const daemon = await approvalDaemon(env, dir, "");
+      try {
+        const run = runCli(["run", "--auto-approve", 'TOOL echo {"msg":"hi"}'], { env });
+        expect(run.status).toBe(0);
+        expect(run.stdout).toContain("done");
+        expect(run.stderr).toContain("auto-approved");
+        expect(run.stderr).toContain("approval auto_approved");
+      } finally {
+        daemon.kill();
+      }
+    });
+  });
+
+  it("--auto-approve cannot be combined with --non-interactive", async () => {
+    await withTestEnv(async ({ env, dir }) => {
+      const daemon = await approvalDaemon(env, dir, "");
+      try {
+        const run = runCli(
+          ["run", "--auto-approve", "--non-interactive", 'TOOL echo {"msg":"hi"}'],
+          { env },
+        );
+        expect(run.status).toBe(2);
+        expect(run.stderr).toContain("cannot be used with");
+      } finally {
+        daemon.kill();
+      }
+    });
+  });
+
+  it.skipIf(noPty)("an interactive `y` lets the run finish", async () => {
+    await withTestEnv(async ({ env, dir }) => {
+      const daemon = await approvalDaemon(env, dir, "");
+      try {
+        const run = runCliInPty(["run", 'TOOL echo {"msg":"hi"}'], "y\n", { env });
+        expect(run.status).toBe(0);
+        expect(run.stdout).toContain("approval required");
+        expect(run.stdout).toContain("approval approved");
+        expect(run.stdout).toContain("done");
+      } finally {
+        daemon.kill();
+      }
+    });
+  });
+
+  it.skipIf(noPty)("an interactive `n` ends the run as policy_denied (exit 5)", async () => {
+    await withTestEnv(async ({ env, dir }) => {
+      const daemon = await approvalDaemon(env, dir, "");
+      try {
+        const run = runCliInPty(["run", 'TOOL echo {"msg":"hi"}'], "n\n", { env });
+        expect(run.status).toBe(5);
+        expect(run.stdout).toContain("approval denied");
+        expect(run.stdout).toContain("policy_denied");
+        expect(run.stdout).not.toContain("done");
+      } finally {
+        daemon.kill();
+      }
+    });
+  });
+
+  it.skipIf(noPty)("an unrecognised answer is re-prompted once and then denies", async () => {
+    await withTestEnv(async ({ env, dir }) => {
+      const daemon = await approvalDaemon(env, dir, "");
+      try {
+        const run = runCliInPty(["run", 'TOOL echo {"msg":"hi"}'], "maybe\nstill-no\n", {
+          env,
+        });
+        expect(run.status).toBe(5);
+        expect(run.stdout).toContain("answer `y`, `a` or `n`");
+        expect(run.stdout).toContain("no valid answer");
+      } finally {
+        daemon.kill();
+      }
+    });
+  });
+
+  it("a duplicate approval response is accepted once and then ignored", async () => {
+    await withTestEnv(async ({ env, dir }) => {
+      const daemon = await approvalDaemon(env, dir, "");
+      try {
+        const sock = await ProtocolSocket.connect(daemon.socketPath);
+        await sock.handshake();
+        await sock.send({
+          schema_version: SCHEMA_VERSION,
+          type: "request",
+          id: 0,
+          method: "runs.start",
+          params: { prompt: 'TOOL echo {"msg":"hi"}' },
+        });
+        const approval = await readApproval(sock);
+        const respond = (id: number) => ({
+          schema_version: SCHEMA_VERSION,
+          type: "request",
+          id,
+          method: "approval.respond",
+          params: {
+            run_id: approval.runId,
+            call_id: approval.callId,
+            token: approval.token,
+            outcome: "approved",
+          },
+        });
+        await sock.send(respond(1));
+        await sock.send(respond(2));
+
+        const accepted = new Map<number, boolean>();
+        const events: Envelope[] = [];
+        while (!accepted.has(1) || !accepted.has(2)) {
+          const envelope = await sock.read();
+          if (envelope.type === "result") {
+            accepted.set(envelope.id as number, (envelope.result as { accepted: boolean }).accepted);
+          } else if (envelope.type === "event") {
+            events.push(envelope);
+          }
+        }
+        expect(accepted.get(1)).toBe(true);
+        expect(accepted.get(2)).toBe(false);
+
+        events.push(...(await collect(sock)));
+        expect(eventKind(events[events.length - 1])).toBe("run_finished");
+        expect(events.filter((e) => eventKind(e) === "tool_started")).toHaveLength(1);
+        sock.close();
       } finally {
         daemon.kill();
       }

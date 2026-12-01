@@ -41,6 +41,7 @@ that amends any of them.
 | D10 | secondary model queries (experts) are reasoning-only tools, never nested runs |
 | D11 | `http.get` decides egress at connect time on a pinned address |
 | D12 | kernel confinement: daemon-side Landlock before the async runtime, reporting what it enforced |
+| D13 | approvals are answered by the client; standing answers stay client-side, every resolution is audited |
 | D8 | canonicalise before authorise; caps ride the snapshot |
 | D9 | argv-only `process.run`, the group-killing supervisor, the declared resource field |
 

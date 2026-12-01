@@ -612,10 +612,13 @@ impl RuntimeState {
         let run_id = params.get("run_id").and_then(|v| v.as_str()).unwrap_or("");
         let call_id = params.get("call_id").and_then(|v| v.as_str()).unwrap_or("");
         let token = params.get("token").and_then(|v| v.as_str()).unwrap_or("");
-        let outcome = match params.get("outcome").and_then(|v| v.as_str()) {
-            Some("approved") => crate::domain::approval::ApprovalOutcome::Approved,
-            Some("denied") => crate::domain::approval::ApprovalOutcome::Denied,
-            _ => {
+        let outcome = match params
+            .get("outcome")
+            .and_then(|v| v.as_str())
+            .and_then(crate::domain::approval::ApprovalOutcome::from_wire_str)
+        {
+            Some(outcome) => outcome,
+            None => {
                 return self
                     .send(
                         transport,
@@ -623,7 +626,8 @@ impl RuntimeState {
                             id,
                             ProtocolError::new(
                                 "internal",
-                                "approval outcome must be `approved` or `denied`",
+                                "approval outcome must be one of `approved`, \
+                                 `approved_for_run`, `auto_approved`, `denied`",
                             ),
                         ),
                     )

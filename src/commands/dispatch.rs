@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use crate::commands::error::CliError;
 use crate::commands::start::DaemonSetup;
 use crate::commands::{Cli, Command, RunArgs};
-use crate::components::client::Client;
+use crate::components::client::{ApprovalMode, Client};
 use crate::domain::exit::Exit;
 
 /// Route the parsed command. `daemon` carries the config/policy already loaded and the kernel
@@ -41,6 +41,8 @@ pub async fn run(cli: Cli, daemon: Option<DaemonSetup>) -> ExitCode {
                     RunArgs {
                         prompt: vec![prompt],
                         prompt_text: None,
+                        non_interactive: false,
+                        auto_approve: false,
                     },
                 )
                 .await,
@@ -102,8 +104,12 @@ fn resolve_prompt(args: &RunArgs) -> Result<String, CliError> {
 
 async fn run_prompt(json_mode: bool, args: RunArgs) -> Result<Exit, CliError> {
     let prompt = resolve_prompt(&args)?;
+    let mode = ApprovalMode::requested(json_mode, args.non_interactive, args.auto_approve);
     let mut client = Client::connect().await?;
-    client.run(&prompt, json_mode).await.map_err(CliError::from)
+    client
+        .run(&prompt, json_mode, mode)
+        .await
+        .map_err(CliError::from)
 }
 
 async fn run_control(json_mode: bool, method: &str, params: Option<Value>) -> Result<(), CliError> {
