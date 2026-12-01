@@ -10,17 +10,22 @@ use tokio_util::sync::CancellationToken;
 
 use crate::components::run_loop::RunLoop;
 use crate::components::session::MemorySession;
-use crate::contracts::provider::ProviderEvent;
+use crate::components::tools::expert::ExpertTool;
+use crate::contracts::provider::{Provider, ProviderEvent};
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::Session;
+use crate::contracts::tool::Tool;
 use crate::domain::approval::ApprovalOutcome;
 use crate::domain::budget::Budget;
 use crate::domain::config::Limits;
 use crate::domain::error::ErrorCode;
 use crate::domain::event::{RunEvent, RunEventKind, StopReason};
+use crate::domain::expert::ExpertProfile;
 use crate::domain::policy::PolicySnapshot;
-use crate::domain::request::RunRequest;
+use crate::domain::request::{ModelSelection, RunRequest};
+use crate::domain::session::SessionEntryKind;
 use crate::domain::tool::ToolCatalog;
+use crate::domain::usage::Usage;
 use crate::testsupport::*;
 
 fn request(tools: ToolCatalog) -> RunRequest {
@@ -1025,4 +1030,218 @@ async fn a_pre_cancelled_run_emits_cancelled_once_and_executes_nothing() {
         "one cancellation event, never one per call: {events:?}"
     );
     assert!(recorder.lock().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// S5 — reasoning-only experts (D10/R31)
+// ---------------------------------------------------------------------------
+
+fn expert_profile() -> ExpertProfile {
+    ExpertProfile {
+        name: "review".to_string(),
+        charter: "Review a patch for correctness".to_string(),
+        not_for: "fetching files; use fs.read".to_string(),
+        system_prompt: "You review code.".to_string(),
+        selection: ModelSelection::new("demo", "demo-model"),
+        max_material_bytes: 1024,
+        max_output_bytes: 512,
+        timeout_ms: 5_000,
+    }
+}
+
+/// A catalogue holding just the configured expert, over its own provider double.
+fn expert_catalog(provider: Arc<dyn Provider>) -> ToolCatalog {
+    ToolCatalog::new()
+        .with(Arc::new(ExpertTool::new(Arc::new(expert_profile()), provider)) as Arc<dyn Tool>)
+}
+
+fn usage(input: u64, output: u64, reasoning: u64) -> Usage {
+    Usage {
+        input_tokens: Some(input),
+        output_tokens: Some(output),
+        reasoning_tokens: Some(reasoning),
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        details: json!({}),
+    }
+}
+
+#[tokio::test]
+async fn an_expert_outside_the_allow_list_is_policy_denied() {
+    let parent = FakeProvider::new().turn(vec![
+        FakeProvider::ev_ready("c1", "expert.review", json!({ "task": "review" })),
+        FakeProvider::ev_ended(StopReason::ToolCall),
+    ]);
+    // If the call were executed, this turn would answer; the denial must happen first.
+    let expert_provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_text("should never be reached"),
+        FakeProvider::ev_ended(StopReason::Completed),
+    ]);
+    let session = memory();
+    // The real snapshot policy, not a double: `allowed_tools` gates `expert.review` by name, so
+    // "registered but not allowed" stays a distinguishable `policy_denied` state (R5).
+    let snapshot = PolicySnapshot {
+        allowed_tools: Some(vec!["fs.read".to_string()]),
+        ..PolicySnapshot::default()
+    };
+    let loop_ = RunLoop::new(
+        Arc::new(parent),
+        Arc::new(crate::facades::demo::SnapshotPolicy),
+        Arc::new(FakeTransform::identity()),
+        Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
+        Arc::new(FakeClock::at_unix_ms(0)),
+        session.clone(),
+        Arc::new(FakeFs),
+    );
+    let events = loop_
+        .run(
+            RunRequest {
+                policy: snapshot,
+                ..request(expert_catalog(Arc::new(expert_provider)))
+            },
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+    match events.last().map(|event| &event.kind) {
+        Some(RunEventKind::RunFailed { error }) => {
+            assert_eq!(
+                error.code(),
+                ErrorCode::PolicyDenied,
+                "registered but not allowed is a distinguishable state (R5)"
+            );
+        }
+        other => panic!("expected a policy denial, got {other:?}"),
+    }
+    assert!(
+        !session
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry.kind, SessionEntryKind::ToolResult(_))),
+        "a denied expert never executes, so no result is recorded"
+    );
+}
+
+#[tokio::test]
+async fn expert_usage_rolls_up_and_meta_never_reaches_the_model() {
+    let parent = FakeProvider::new()
+        .turn(vec![
+            FakeProvider::ev_ready(
+                "c1",
+                "expert.review",
+                json!({ "task": "review", "material": "diff" }),
+            ),
+            FakeProvider::ev_ended(StopReason::ToolCall),
+        ])
+        .turn(vec![
+            FakeProvider::ev_text("done"),
+            FakeProvider::ev_ended(StopReason::Completed),
+        ]);
+    let expert_provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_text("the expert answer"),
+        ProviderEvent::UsageUpdated {
+            usage: usage(5, 3, 2),
+        },
+        FakeProvider::ev_ended(StopReason::Completed),
+    ]);
+    let session = memory();
+    let loop_ = RunLoop::new(
+        Arc::new(parent),
+        Arc::new(FakePolicy::allow()),
+        Arc::new(FakeTransform::identity()),
+        Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
+        Arc::new(FakeClock::at_unix_ms(0)),
+        session.clone(),
+        Arc::new(FakeFs),
+    );
+    let events = loop_
+        .run(
+            request(expert_catalog(Arc::new(expert_provider))),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+    let result = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            RunEventKind::ToolFinished { result, .. } => Some(result.clone()),
+            _ => None,
+        })
+        .expect("the expert result is committed");
+    assert_eq!(result.output["answer"], "the expert answer");
+    assert!(
+        result.output.get("$meta").is_none(),
+        "the reserved envelope is stripped before the model sees the output"
+    );
+    let meta = result.meta.expect("usage is lifted into meta");
+    assert_eq!(meta["usage"]["input_tokens"], 5);
+
+    let outcome = match events.last().map(|event| &event.kind) {
+        Some(RunEventKind::RunFinished { outcome }) => outcome,
+        other => panic!("expected a finished run, got {other:?}"),
+    };
+    assert_eq!(
+        outcome.usage.input_tokens,
+        Some(5),
+        "the parent's report includes delegated spend (R25)"
+    );
+    assert_eq!(outcome.usage.output_tokens, Some(3));
+    assert_eq!(outcome.usage.reasoning_tokens, Some(2));
+
+    let recorded = session
+        .entries()
+        .into_iter()
+        .find_map(|entry| match entry.kind {
+            SessionEntryKind::ToolResult(result) => Some(result),
+            _ => None,
+        })
+        .expect("the result is in the audit log");
+    assert!(
+        recorded.meta.is_some(),
+        "the envelope is logged beside the output"
+    );
+}
+
+#[tokio::test]
+async fn an_expert_cancelled_mid_answer_cancels_the_run() {
+    let parent = FakeProvider::new().turn(vec![
+        FakeProvider::ev_ready("c1", "expert.review", json!({ "task": "review" })),
+        FakeProvider::ev_ended(StopReason::ToolCall),
+    ]);
+    let expert_provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_text("partial"),
+        FakeProvider::ev_ended(StopReason::Cancelled),
+    ]);
+    let loop_ = RunLoop::new(
+        Arc::new(parent),
+        Arc::new(FakePolicy::allow()),
+        Arc::new(FakeTransform::identity()),
+        Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
+        Arc::new(FakeClock::at_unix_ms(0)),
+        memory(),
+        Arc::new(FakeFs),
+    );
+    let events = loop_
+        .run(
+            request(expert_catalog(Arc::new(expert_provider))),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+
+    assert!(
+        matches!(
+            events.last().map(|event| &event.kind),
+            Some(RunEventKind::RunCancelled)
+        ),
+        "a cancelled expert call cancels the run, never `tool_failed`: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event.kind, RunEventKind::ToolFinished { .. })),
+        "a cancelled answer is never a committed result"
+    );
 }

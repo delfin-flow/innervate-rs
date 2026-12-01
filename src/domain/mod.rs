@@ -13,6 +13,7 @@ pub mod effect;
 pub mod error;
 pub mod event;
 pub mod exit;
+pub mod expert;
 pub mod message;
 pub mod policy;
 pub mod protocol;

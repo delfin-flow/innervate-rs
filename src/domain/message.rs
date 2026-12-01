@@ -21,6 +21,15 @@ pub struct Message {
 }
 
 impl Message {
+    /// A system message: the host-owned instructions a request carries ahead of the user turn
+    /// (an expert's `system_prompt`, D10/R31).
+    pub fn system(text: impl Into<String>) -> Self {
+        Self {
+            role: Role::System,
+            content: MessageContent::Text { text: text.into() },
+        }
+    }
+
     pub fn user(text: impl Into<String>) -> Self {
         Self {
             role: Role::User,

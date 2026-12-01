@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::confinement::ConfinementMode;
+use super::expert::ExpertProfile;
 
 /// The config file path relative to the XDG config dir (`$XDG_CONFIG_HOME`, falling back
 /// to `~/.config`). Resolution of the base dir is the loader's job (note 03); domain
@@ -73,6 +74,12 @@ pub struct AppConfig {
     /// The kernel confinement backend (R15). `Off` by default: confinement is an explicit
     /// host decision, and the policy's `require_confinement` overrides it upward.
     pub confinement: ConfinementMode,
+    /// The configured experts (D10/R31), each published as an `expert.<name>` tool.
+    ///
+    /// Expert profiles are **file-only**: `[[expert]]` array tables in `config.toml`, with no
+    /// CLI flag or environment override (a reasoning budget belongs in the file the host
+    /// reviews, not in whatever the shell happens to export).
+    pub experts: Vec<ExpertProfile>,
 }
 
 impl Default for AppConfig {
@@ -84,6 +91,7 @@ impl Default for AppConfig {
             session_store: SessionStoreKind::Memory,
             limits: Limits::default(),
             confinement: ConfinementMode::Off,
+            experts: Vec::new(),
         }
     }
 }
@@ -113,6 +121,9 @@ pub struct ConfigOverrides {
     pub tool_deadline_ms: Option<u64>,
     /// The confinement backend (R15); `INNERVATE_CONFINEMENT` is its env layer.
     pub confinement: Option<ConfinementMode>,
+    /// The expert profiles. Only the file layer sets this (no flag, no env); an empty list is
+    /// a layer that sets "no experts", not "no opinion".
+    pub experts: Option<Vec<ExpertProfile>>,
 }
 
 impl AppConfig {
@@ -134,6 +145,7 @@ impl AppConfig {
         let mut run_deadline_ms = None;
         let mut tool_deadline_ms = None;
         let mut confinement = None;
+        let mut experts = None;
 
         for (_, overrides) in ordered {
             if provider_model_id.is_none() {
@@ -169,6 +181,9 @@ impl AppConfig {
             if confinement.is_none() {
                 confinement = overrides.confinement;
             }
+            if experts.is_none() {
+                experts = overrides.experts.clone();
+            }
         }
 
         let defaults = Limits::default();
@@ -186,6 +201,7 @@ impl AppConfig {
                 tool_deadline_ms,
             },
             confinement: confinement.unwrap_or_default(),
+            experts: experts.unwrap_or_default(),
         }
     }
 }
@@ -237,5 +253,33 @@ mod tests {
         let cfg = AppConfig::resolve(&[]);
         assert_eq!(cfg, AppConfig::default());
         assert_eq!(cfg.limits.approval_wait_ms, 60_000);
+        assert!(
+            cfg.experts.is_empty(),
+            "no experts unless the file names them"
+        );
+    }
+
+    #[test]
+    fn expert_profiles_ride_the_file_layer_and_a_silent_layer_does_not_erase_them() {
+        let profile = crate::domain::expert::ExpertProfile {
+            name: "review".into(),
+            charter: "review a patch".into(),
+            not_for: "retrieval".into(),
+            system_prompt: "review code".into(),
+            selection: crate::domain::request::ModelSelection::new("genai", "cheap"),
+            max_material_bytes: 1024,
+            max_output_bytes: 512,
+            timeout_ms: 1000,
+        };
+        let file = ConfigOverrides {
+            experts: Some(vec![profile.clone()]),
+            ..ConfigOverrides::default()
+        };
+        let env = ConfigOverrides {
+            max_turns: Some(3),
+            ..ConfigOverrides::default()
+        };
+        let cfg = AppConfig::resolve(&[(ConfigLayer::File, file), (ConfigLayer::Env, env)]);
+        assert_eq!(cfg.experts, vec![profile]);
     }
 }

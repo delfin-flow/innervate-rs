@@ -15,7 +15,9 @@ use crate::domain::config::{
 };
 use crate::domain::confinement::ConfinementMode;
 use crate::domain::error::{Error, ErrorCode};
+use crate::domain::expert::ExpertProfile;
 use crate::domain::policy::PolicySnapshot;
+use crate::domain::request::ModelSelection;
 
 /// The environment variable a real provider's credential is read from (R21). The note-03
 /// demo provider needs none; configuring `provider_model_id` without it is a config error.
@@ -62,6 +64,7 @@ impl Config for FileConfig {
                 let raw: RawConfig = toml::from_str(&contents).map_err(|e| {
                     config_error(format!("malformed config {}: {e}", path.display()))
                 })?;
+                let experts = parse_experts(&raw.expert)?;
                 let overrides = ConfigOverrides {
                     provider_model_id: raw.provider_model_id,
                     provider: raw.provider,
@@ -74,6 +77,7 @@ impl Config for FileConfig {
                     run_deadline_ms: raw.limits.run_deadline_ms,
                     tool_deadline_ms: raw.limits.tool_deadline_ms,
                     confinement: raw.confinement,
+                    experts: Some(experts),
                 };
                 // The env layer is resolved beside the file layer (R15): a deployment can turn
                 // confinement on without editing the host's config.
@@ -157,6 +161,10 @@ struct RawConfig {
     confinement: Option<ConfinementMode>,
     #[serde(default)]
     limits: RawLimits,
+    /// `[[expert]]` array tables (D10/R31). File-only, by construction: there is no flag and
+    /// no environment variable for an expert profile.
+    #[serde(default)]
+    expert: Vec<RawExpert>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -167,6 +175,65 @@ struct RawLimits {
     approval_wait_ms: Option<u64>,
     run_deadline_ms: Option<u64>,
     tool_deadline_ms: Option<u64>,
+}
+
+/// One `[[expert]]` table. The caps have documented defaults; everything that names the
+/// expert (its charter, its model) is required, so a half-written profile cannot start.
+#[derive(Debug, Deserialize)]
+struct RawExpert {
+    name: String,
+    charter: String,
+    not_for: String,
+    system_prompt: String,
+    /// The provider name the request selects (e.g. `genai`, `demo`); required.
+    provider: String,
+    /// The model id for that provider; required.
+    model: String,
+    #[serde(default = "default_max_material_bytes")]
+    max_material_bytes: usize,
+    #[serde(default = "default_max_output_bytes")]
+    max_output_bytes: usize,
+    #[serde(default = "default_expert_timeout_ms")]
+    timeout_ms: u64,
+}
+
+fn default_max_material_bytes() -> usize {
+    32 * 1024
+}
+
+fn default_max_output_bytes() -> usize {
+    4 * 1024
+}
+
+fn default_expert_timeout_ms() -> u64 {
+    60_000
+}
+
+/// Build and validate the configured profiles. Every failure names the offending expert and
+/// is an `internal` config error (R20: a bad profile never starts a half-working capability).
+fn parse_experts(raw: &[RawExpert]) -> Result<Vec<ExpertProfile>, Error> {
+    let mut profiles: Vec<ExpertProfile> = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let profile = ExpertProfile {
+            name: entry.name.clone(),
+            charter: entry.charter.clone(),
+            not_for: entry.not_for.clone(),
+            system_prompt: entry.system_prompt.clone(),
+            selection: ModelSelection::new(entry.provider.clone(), entry.model.clone()),
+            max_material_bytes: entry.max_material_bytes,
+            max_output_bytes: entry.max_output_bytes,
+            timeout_ms: entry.timeout_ms,
+        };
+        profile.validate()?;
+        if profiles.iter().any(|other| other.name == profile.name) {
+            return Err(config_error(format!(
+                "invalid expert `{}`: name is configured twice",
+                profile.name
+            )));
+        }
+        profiles.push(profile);
+    }
+    Ok(profiles)
 }
 
 /// Whether a configured `provider_model_id` implies a real (non-demo) provider that requires a
@@ -336,5 +403,89 @@ network_timeout_ms = 2500
         assert!(snapshot.allowed_tools.is_none());
         assert!(snapshot.allowed_roots.is_none());
         assert!(!snapshot.follow_symlinks);
+    }
+
+    fn write_temp_config(tag: &str, body: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("innervate-cfg-expert-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn an_expert_table_is_parsed_with_documented_caps() {
+        let path = write_temp_config(
+            "ok",
+            r#"
+[[expert]]
+name = "review"
+charter = "review a patch"
+not_for = "retrieval; use fs.read"
+system_prompt = "You review code."
+provider = "genai"
+model = "cheap-model"
+"#,
+        );
+        let cfg = FileConfig::new(Some(path)).load().expect("config");
+        assert_eq!(cfg.experts.len(), 1);
+        let expert = &cfg.experts[0];
+        assert_eq!(expert.tool_name(), "expert.review");
+        assert_eq!(expert.max_material_bytes, 32 * 1024);
+        assert_eq!(expert.max_output_bytes, 4 * 1024);
+        assert_eq!(expert.timeout_ms, 60_000);
+    }
+
+    #[test]
+    fn a_malformed_expert_names_the_offender() {
+        let path = write_temp_config(
+            "bad",
+            r#"
+[[expert]]
+name = "Reviewer"
+charter = "review a patch"
+not_for = "retrieval"
+system_prompt = "You review code."
+provider = "genai"
+model = "cheap-model"
+"#,
+        );
+        let error = FileConfig::new(Some(path)).load().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Internal);
+        let detail = error.detail().expect("typed detail");
+        assert_eq!(detail["kind"], "config");
+        assert_eq!(detail["expert"], "Reviewer");
+        assert!(detail["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Reviewer"));
+    }
+
+    #[test]
+    fn a_duplicate_expert_name_is_refused() {
+        let path = write_temp_config(
+            "dupe",
+            r#"
+[[expert]]
+name = "review"
+charter = "first"
+not_for = "retrieval"
+system_prompt = "prompt"
+provider = "demo"
+model = "demo-model"
+
+[[expert]]
+name = "review"
+charter = "second"
+not_for = "retrieval"
+system_prompt = "prompt"
+provider = "demo"
+model = "demo-model"
+"#,
+        );
+        let error = FileConfig::new(Some(path)).load().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Internal);
+        assert_eq!(error.detail().unwrap()["kind"], "config");
     }
 }

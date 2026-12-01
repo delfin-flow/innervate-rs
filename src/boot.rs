@@ -13,6 +13,7 @@ use crate::components::provider_map::ProviderMap;
 use crate::components::run_loop::RunLoop;
 use crate::components::runtime::Runtime;
 use crate::components::session::MemorySession;
+use crate::components::tools::expert::expert_tools;
 use crate::components::tools::fs::fs_tools;
 use crate::components::tools::http::http_tools;
 use crate::components::tools::process_tools;
@@ -91,8 +92,13 @@ fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
     // daemon's own thread); the runtime only ever *reports* what the kernel enforces.
     let confinement: Arc<dyn Confinement> = Arc::new(LandlockConfinement::new());
 
+    // R6/D10: one provider seam for the whole process. The run loop streams from it, and every
+    // configured expert issues its single request through the same map — the map routes by the
+    // request's typed selection, so no second locator or global model exists (R8).
+    let provider = build_provider(config)?;
+
     let run_service: Arc<dyn RunService> = Arc::new(RunLoop::new(
-        build_provider(config)?,
+        provider.clone(),
         Arc::new(SnapshotPolicy),
         Arc::new(DemoTransform),
         bridge.clone() as Arc<dyn ApprovalSource>,
@@ -111,6 +117,12 @@ fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
         tools = tools.with(tool);
     }
     for tool in http_tools(network.clone()) {
+        tools = tools.with(tool);
+    }
+    // D10/R31: every configured `[[expert]]` profile becomes one `expert.<name>` tool in the
+    // published catalogue. The host authored its charter, model and caps; the tool itself has no
+    // authority beyond the single provider request.
+    for tool in expert_tools(&config.experts, provider.clone()) {
         tools = tools.with(tool);
     }
 
@@ -148,9 +160,11 @@ fn build_provider(config: &AppConfig) -> Result<Arc<dyn Provider>, Error> {
     }
     #[cfg(not(feature = "provider-genai"))]
     let _ = config;
-    Ok(Arc::new(ProviderMap::new(
-        Arc::new(DemoProvider) as Arc<dyn Provider>
-    )))
+    // The default provider is also registered under its own identity name, so a request that
+    // explicitly selects `demo` resolves instead of failing closed as "unregistered". An
+    // unknown name still fails closed (R20): only boot registers providers.
+    let demo = Arc::new(DemoProvider) as Arc<dyn Provider>;
+    Ok(Arc::new(ProviderMap::new(demo.clone()).with(demo)))
 }
 
 /// Build the `genai` adapter when the config selects a real model and the credential is
@@ -208,5 +222,41 @@ mod tests {
             app::get::<Arc<dyn Confinement>>().is_ok(),
             "the confinement capability is registered"
         );
+    }
+
+    #[test]
+    fn tools_list_publishes_an_experts_charter_and_not_for_clause() {
+        use crate::domain::expert::ExpertProfile;
+        use crate::domain::request::ModelSelection;
+
+        // The exact data path `tools.list` serialises: the published catalogue model value.
+        let profile = ExpertProfile {
+            name: "review".into(),
+            charter: "Review a patch for correctness".into(),
+            not_for: "fetching files; use fs.read".into(),
+            system_prompt: "You review code.".into(),
+            selection: ModelSelection::new("demo", "demo-model"),
+            max_material_bytes: 1024,
+            max_output_bytes: 512,
+            timeout_ms: 1000,
+        };
+        let provider = Arc::new(DemoProvider) as Arc<dyn Provider>;
+        let tools = expert_tools(&[profile], provider)
+            .into_iter()
+            .fold(crate::domain::tool::ToolCatalog::new(), |catalog, tool| {
+                catalog.with(tool)
+            });
+
+        let published = tools.to_model_value();
+        let expert = published
+            .as_array()
+            .and_then(|tools| tools.iter().find(|tool| tool["name"] == "expert.review"))
+            .expect("the configured expert is published");
+        let description = expert["description"].as_str().unwrap_or_default();
+        assert!(description.contains("Review a patch for correctness"));
+        assert!(description.contains("Not for: fetching files; use fs.read"));
+        assert_eq!(expert["effect"]["class"], "read_only");
+        assert_eq!(expert["effect"]["external_network"], true);
+        assert_eq!(expert["effect"]["idempotent"], false);
     }
 }

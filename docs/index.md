@@ -44,6 +44,7 @@ that amends any of them.
 | D13 | approvals are answered by the client; standing answers stay client-side, every resolution is audited |
 | D14 | one append-only session file per run; `replay` reads that file and reproduces order, not timing |
 | D15 | bounded parallel fan-out: pure wave planner, atomic batch admission, declared-order commit, `max_outstanding_calls` |
+| D16 | a tool's out-of-band accounting rides a reserved `$meta` envelope, lifted into `ToolResult.meta`; the model never sees it |
 | D8 | canonicalise before authorise; caps ride the snapshot |
 | D9 | argv-only `process.run`, the group-killing supervisor, the declared resource field |
 
@@ -53,9 +54,9 @@ that amends any of them.
 |---|---|
 | Command set, flags, JSON output | `## CLI surface` |
 | Single instance, socket, framing, handshake, requests, approvals | `## Runtime and protocol` |
-| Config file, precedence, policy profile (resource + process + egress + confinement rules) | `## Configuration` |
+| Config file, precedence, policy profile (resource + process + egress + confinement rules), `[[expert]]` profiles | `## Configuration` |
 | Session layout, durability policy, restart-visible listing, `replay` | `## Session storage and replay (R26)` |
-| Provider, demo catalogue, `fs.*`, the process-backed pair and `http.get` | `## Provider and tools` |
+| Provider, demo catalogue, `fs.*`, the process-backed pair, `http.get` and `expert.<name>` | `## Provider and tools` |
 | Platform limits, kernel confinement (modes, what is granted, reporting) | `## Platform` |
 | Source tree | `## Shape` |
 | Crates and why each is there | `## Dependencies` |

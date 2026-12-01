@@ -5,6 +5,32 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D16 — A tool's out-of-band accounting rides a reserved `$meta` envelope, never model-visible text
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** a tool whose result carries accounting the model must not pay for may return an
+  object with a reserved `"$meta"` key. The run loop lifts that value into `ToolResult.meta`,
+  strips the key from the output that enters the transcript, and — when the envelope carries a
+  `usage` block that deserialises as `Usage` — accumulates it into the run's totals at commit
+  time (R25). The convention exists for the reasoning-only expert (S5/D10): its provider usage is
+  the parent's delegated spend, so the parent's `RunFinished.usage` must include it, while the
+  model must never see accounting it did not ask for. `ToolResult.meta` already existed (always
+  `None`); this fills it without changing the `Tool` contract.
+- **Why:** the alternatives are worse. A second `Tool` method (`fn usage(&self) -> Usage`) widens a
+  deliberately narrow contract for one tool; putting the counters in the output text makes the
+  model pay tokens for them and lets a tool lie in the same channel as its data; teaching the loop
+  each tool's accounting shape would couple it to concrete tools (R7). A single reserved key is a
+  shape convention the loop can apply uniformly, keeps the output the model sees exactly the
+  answer, and records the same envelope in the audit log beside the result (R26).
+- **What it forecloses:** ordinary tools using `"$meta"` as a data field (it is reserved), and any
+  expectation that `meta` is part of the model conversation — it is a loop side channel, not
+  content. A malformed `usage` block is **ignored**, not guessed or defaulted: accounting is not a
+  gate, and a wrong number is worse than no number.
+- **Requires:** nothing new in the contracts. The key is stripped even when its value is not an
+  object, so it cannot leak through a malformed envelope.
+
+---
+
 ## D15 — Bounded parallel fan-out: pure planning, atomic admission, declared-order commit
 
 - **Date:** 2026-12-01 · **Status:** accepted
@@ -258,6 +284,13 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
   no tool definitions and streams text only; the selection is recorded in the session log. A
   request naming an unregistered provider fails closed (`capability_missing`). S5 composes this
   seam as a `Tool`; no further adapter change is required.
+- **Implemented in S5 (2026-12-01):** `domain/expert.rs` holds the host-owned profile; the
+  `[[expert]]` config tables become `expert.<name>` tools (`components/tools/expert.rs`), each one
+  a single `ModelRequest` with an empty catalogue, the profile's selection, no continuation state
+  and a byte-capped answer. The published description is the charter plus a mandatory "Not for:"
+  clause, the effect is `read_only` with `external_network`/`credential_bearing` and
+  `idempotent: false`, and the call is policy-gated by name like any other. The provider's usage
+  rides the reserved `$meta` envelope into the run's totals (D16).
 
 ---
 

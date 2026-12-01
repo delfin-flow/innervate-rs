@@ -33,6 +33,13 @@ pub trait Tool: Send + Sync {
     /// `tool_invalid_input` on mismatch (R22). `limits` carries the run's host-owned byte/entry
     /// caps (R13), so a tool never invents its own authority. The loop passes the raw output
     /// through the transform before the model sees it (R14/R15).
+    ///
+    /// **Reserved `$meta` envelope (D16).** A tool whose out-of-band accounting must not reach
+    /// the model — today only an expert's provider `usage` (S5/D10) — returns an object with a
+    /// `"$meta"` key. The loop lifts that value into `ToolResult.meta`, strips the key from the
+    /// output, and rolls a `usage` block inside it up into the run's totals (R25). Any other
+    /// tool keeps returning plain data; this is a convention on the output shape, not a new
+    /// contract method.
     fn execute<'a>(
         &'a self,
         arguments: &'a ToolArguments,

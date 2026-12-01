@@ -105,6 +105,37 @@ Results are committed in the declared order whatever the completion order, so th
 session sequences do not depend on the cap. The default is `4`; `1` keeps execution serial; `0`
 is a configuration error, never a silent choice.
 
+### Experts (`[[expert]]`, D10/R31)
+
+Each `[[expert]]` table publishes one **`expert.<name>`** tool: a reasoning-only query that is
+**one `ModelRequest` with an empty tool catalogue** on the profile's provider/model. It has no
+filesystem, process, git or network authority, cannot consult another expert (depth is one by
+construction), and keeps nothing between calls — every call is re-briefed from its arguments. The
+parent authorises it like any other tool (`allowed_tools` gates the `expert.<name>` name), supplies
+all material, and receives only the capped answer. Expert profiles are **file-only**: there is no
+CLI flag and no environment override.
+
+```toml
+# innervate/config.toml — every key of one [[expert]] table
+[[expert]]
+name = "review"                    # [a-z0-9-]+; the tool is published as `expert.review`
+charter = "Review a patch for correctness"   # what it is for; published first
+not_for = "reading files; use fs.read"       # required “when not to use” clause
+system_prompt = "You review code."           # the expert's system message
+provider = "genai"                 # the provider the request selects (must be registered)
+model = "cheap-model"              # the model id on that provider
+max_material_bytes = 32768         # default 32 KiB; a larger `material` is refused, never cut
+max_output_bytes = 4096            # default 4 KiB; a longer answer is cut and flagged `truncated`
+timeout_ms = 60000                 # default 60 s; the deadline for the whole expert call
+```
+
+The published description is exactly `"<charter>\n\nNot for: <not_for>"`, so the token-economy
+rule (a model asked for bytes that `fs.read` could return is a loss) is part of the config shape
+rather than good intentions. A missing charter, `not_for`, prompt, provider or model, a bad name, a
+zero cap or a duplicated name refuses startup with an `internal` error naming the expert. The tool
+declares `read_only` with `external_network`, `credential_bearing` and `idempotent: false` (a model
+call is not retry-safe), and its provider usage is rolled into the run's `usage` totals (D16).
+
 The policy profile (referenced above) is the host-owned, immutable-for-the-run snapshot (R13):
 
 ```toml
@@ -287,6 +318,23 @@ A run whose snapshot has `network_allowed = false` (the default) is refused with
 (`kind: "host_not_allowed"`) and cleartext `http://` without `allow_plaintext_http`
 (`kind: "scheme_not_allowed"`) are policy denials too. A URL the tool cannot read unambiguously
 (no scheme, userinfo, unknown field) is `tool_invalid_input`, never a policy denial (R5).
+
+### `expert.<name>` (reasoning-only experts)
+
+The configured experts (see Configuration → Experts) are published beside the real tool families.
+Each is one provider request with no tools; the result is a canonical, capped answer.
+
+| Tool | Effect | Arguments | Result |
+|---|---|---|---|
+| `expert.<name>` | read-only, external network, credential-bearing, not idempotent | `task` (string, required), `material` (string, optional) | `answer`, `model`, `truncated` |
+
+`material` larger than the profile's `max_material_bytes` is refused (`tool_invalid_input`,
+`kind: "material_too_large"`) rather than truncated, and an answer longer than `max_output_bytes`
+is cut on a UTF-8 boundary and flagged `truncated: true`. The provider's usage is recorded in the
+run's totals but never in the model's view: it rides the reserved `$meta` envelope, which the loop
+lifts into `ToolResult.meta` and strips from the output (D16). A cancelled or timed-out query is
+`cancelled` / `tool_failed` (`kind: "expert_timeout"`); an unfinished stop reason is `tool_failed`
+(`kind: "expert_stop_reason"`) — never a silent partial answer (R20).
 
 ## Platform
 

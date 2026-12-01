@@ -45,12 +45,23 @@ accumulator/mapping/cancellation tests, the approval parser/audit cases, the ses
 modes/round-trip/crash-tail/corrupt-log tests, and S4h's planner, witness, admission, determinism
 and budget cases) and `just integration` (TypeScript, 8 files / 50 tests).
 
-S4 was too large for one focused run and is decomposed into S4a–S4h, one card per coherent
-capability (each carries its own hand-off note). S4a–S4h are delivered; **S5 is next**.
-**S5** (reasoning-only experts, D10/R31) needs the real provider from S4e and the fan-out from S4h
-only where experts run concurrently. Delegation in S5 is a **linear pass of the work item** — an
-expert may return a work order for the parent, which then acts or delegates again; it is never a
-sub-sub-agent tree.
+S4 was too large for one focused run and was decomposed into S4a–S4h, one card per coherent
+capability (each carries its own hand-off note).
+
+S5 completed the capability list (D10/R31): a `[[expert]]` table in `config.toml` now publishes a
+reasoning-only `expert.<name>` tool whose whole execution is **one `ModelRequest` with an empty
+tool catalogue** on the profile's provider/model — no tools, no recursion (depth one by
+construction), no persisted conversation, no nested run loop. The charter and a mandatory
+"Not for:" clause are the published description, `material` over the profile cap is refused rather
+than shortened, and the answer is cut at `max_output_bytes` with `truncated`. The call is
+policy-gated by tool name like any other, declares the honest read-only/credential-bearing/
+not-idempotent effect, and its provider usage is lifted out of a reserved `$meta` envelope into
+`ToolResult.meta` and rolled into the parent's usage totals (new **D16**), so delegated spend is
+never omitted and never shown to the model. Delegation remains a **linear pass of the work item**:
+an expert may return a work order the parent acts on (or re-delegates), never a sub-sub-agent tree.
+The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **233 Rust tests**) and
+`just integration` (8 files / **50 tests**). No S6 is carded; further work starts from the open
+questions in `docs/proposal.md` (parallel experts would be a declared-effect decision).
 
 ## Story cards
 
@@ -67,7 +78,7 @@ sub-sub-agent tree.
 | ✅ | S4f — Approval CLI | interactive y/a/n over the socket, canonical resource + effect in the request, non-TTY/`--json`/`--non-interactive` fail closed, audited `--auto-approve`, `SessionEntryKind::ApprovalResolved` | R1, R20, R26; TS approval cases + Rust parser/audit tests (D13) |
 | ✅ | S4g — File sessions + replay | NDJSON append-only log per run, restart-visible `sessions`, `replay <run_id>`, `PolicyRecorded` snapshot entry | R26; scrub + mode + crash-tail/corrupt tests (D14) |
 | ✅ | S4h — Bounded parallel tool fan-out | independent read-only calls concurrently, declared-order commit, semaphore cap, approvals resolved before fan-out | R23; determinism + budget tests |
-| ⬜ | S5 — Reasoning-only experts (D10) | expert tools over one empty-catalogue `ModelRequest`, typed model selection, budget-gated, usage roll-up, work orders that continue the parent's loop linearly | R31; no-tools / no-recursion / statelessness tests |
+| ✅ | S5 — Reasoning-only experts (D10) | `[[expert]]` config → `expert.<name>` tools over one empty-catalogue `ModelRequest`, typed model selection, mandatory "Not for:" charter, capped/refused I/O, `$meta` usage roll-up | R31; no-tools / no-recursion / statelessness tests (D16) |
 
 ## Hand-offs
 
@@ -87,14 +98,15 @@ are a separate, private artifact referenced by stem only.
 | `09-s4f-approval-cli.md` | S4f — the approval CLI, the client-side standing answer, the audited resolution (D13) |
 | `10-s4g-file-sessions.md` | S4g — the append-only per-run log, the split `Session`/`SessionStore` contract, replay honesty (D14) |
 | `11-s4h-parallel-fanout.md` | S4h — the pure wave planner, atomic batch admission, declared-order commit, `max_outstanding_calls` (D15) |
+| `12-s5-experts.md` | S5 — the expert profile, the one-request tool, the mandatory "Not for:" charter, the `$meta` usage roll-up (D10/R31, D16) |
 
-The S4f–S4h model notes ran in order (stems):
+The S4f–S5 model notes ran in order (stems):
 `…-06-flash-innervate-s4f-approval-cli` (delivered),
 `…-07-flash-innervate-s4g-file-sessions` (delivered),
-`…-08-flash-innervate-s4h-parallel-fanout` (delivered).
+`…-08-flash-innervate-s4h-parallel-fanout` (delivered),
+`…-09-flash-innervate-s5-experts` (delivered).
 
-Queued notes (stems, run order):
-`2026-12-01-09-flash-innervate-s5-experts` (S5 — next).
+No model note is queued.
 
 ## Known issues
 

@@ -65,7 +65,10 @@ through the `Process` supervisor: executable allow-list, scrubbed environment, c
 deadline, and process-group termination on cancel so a grandchild never outlives the call.
 `http.get` runs through the `Network` facade, which decides egress at connect time (resolve, refuse
 any non-public answer, pin the approved address), never follows redirects, ignores proxy variables
-and caps the body. A call the policy gates is decided by the attached client: `run` asks on the
+and caps the body. Configured **`expert.<name>`** tools (D10/R31) are reasoning-only: each is one
+provider request with an empty tool catalogue on the profile's cheaper model — no tools, no
+recursion, no state carried between calls, and the parent authorises the call by name like any
+other. A call the policy gates is decided by the attached client: `run` asks on the
 terminal (`y` / `a` for the rest of the run / `n`), fails closed with exit 6 when it cannot ask
 (`--json`, a pipe, `--non-interactive`), and `--auto-approve` is an explicit host opt-in whose
 answer (`auto_approved`) is recorded in the session log (D13).
@@ -82,7 +85,7 @@ environment (`INNERVATE_PROVIDER_KEY`), never from the file. Every dependency is
 | Question | Read |
 |---|---|
 | How does it work? | `docs/proposal.md` (authoritative design) |
-| Why was it decided that way? | `docs/decisions.md` (D1–D14) |
+| Why was it decided that way? | `docs/decisions.md` (D1–D16) |
 | What is the exact CLI / protocol / config surface? | `docs/reference.md` |
 | What is done and what is next? | `roadmap/ROADMAP.md` + `roadmap/handoffs/` |
 | How do I contribute? | `AGENTS.md` (working contract), `docs/index.md` (topic map) |

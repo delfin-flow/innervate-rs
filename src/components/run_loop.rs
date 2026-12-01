@@ -573,12 +573,24 @@ impl Driver {
                         }
                     };
 
+                    // The reserved `$meta` envelope is out-of-band accounting, never model-visible
+                    // text (D16/S5): lift it into `meta`, strip it from the output, and roll an
+                    // expert's provider usage into the run's totals (R25 — a parent's report must
+                    // not omit delegated spend).
+                    let (output, meta) = lift_meta(output);
+                    if let Some(reported) = meta
+                        .as_ref()
+                        .and_then(|meta| meta.get("usage"))
+                        .and_then(|usage| serde_json::from_value::<Usage>(usage.clone()).ok())
+                    {
+                        usage.accumulate(&reported);
+                    }
+
                     let result = ToolResult {
                         call_id: admitted.call.id.clone(),
                         output,
-                        meta: None,
+                        meta,
                     };
-
                     // Append (transformed result only) and account. Commit order is declared
                     // order (R26/D14), whatever the completion order was.
                     self.session.append(SessionEntry {
@@ -635,6 +647,25 @@ impl Driver {
             outcome,
         });
         outcome
+    }
+}
+
+/// Split a tool's reserved `$meta` envelope from the model-visible output (D16).
+///
+/// A tool that needs out-of-band accounting returns `{ ...data, "$meta": {...} }`; the loop keeps
+/// the data for the transcript and the envelope for `ToolResult.meta`. The key is stripped even
+/// when the value is not an object, so it can never leak into the model's context; only a
+/// non-null envelope is reported. A malformed `usage` block is ignored rather than guessed —
+/// accounting is not a gate.
+pub(crate) fn lift_meta(
+    output: serde_json::Value,
+) -> (serde_json::Value, Option<serde_json::Value>) {
+    let serde_json::Value::Object(mut object) = output else {
+        return (output, None);
+    };
+    match object.remove("$meta") {
+        Some(meta) if !meta.is_null() => (serde_json::Value::Object(object), Some(meta)),
+        _ => (serde_json::Value::Object(object), None),
     }
 }
 
@@ -727,4 +758,40 @@ fn now_ms(clock: &dyn Clock) -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lift_meta_strips_the_envelope_from_the_model_visible_output() {
+        let (output, meta) = lift_meta(json!({
+            "answer": "done",
+            "$meta": { "usage": { "input_tokens": 5 } },
+        }));
+        assert_eq!(output, json!({ "answer": "done" }));
+        assert_eq!(meta, Some(json!({ "usage": { "input_tokens": 5 } })));
+    }
+
+    #[test]
+    fn lift_meta_leaves_plain_output_alone() {
+        let (output, meta) = lift_meta(json!({ "path": "/tmp/x" }));
+        assert_eq!(output, json!({ "path": "/tmp/x" }));
+        assert_eq!(meta, None);
+    }
+
+    #[test]
+    fn lift_meta_strips_a_non_object_envelope_so_it_can_never_leak() {
+        let (output, meta) = lift_meta(json!({ "answer": "done", "$meta": null }));
+        assert_eq!(output, json!({ "answer": "done" }));
+        assert_eq!(meta, None);
+    }
+
+    #[test]
+    fn lift_meta_ignores_non_object_output() {
+        let (output, meta) = lift_meta(json!("plain text"));
+        assert_eq!(output, json!("plain text"));
+        assert_eq!(meta, None);
+    }
 }
