@@ -90,6 +90,7 @@ impl Runtime {
             sessions: self.sessions.clone(),
             modules: self.modules.clone(),
             runs: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(0),
             shutdown: CancellationToken::new(),
             started: Instant::now(),
         });
@@ -166,6 +167,7 @@ struct RuntimeState {
     sessions: Arc<dyn SessionStore>,
     modules: Arc<ModuleStatus>,
     runs: Mutex<HashMap<String, Arc<RunRecord>>>,
+    next_id: AtomicU64,
     shutdown: CancellationToken,
     started: Instant,
 }
@@ -241,11 +243,10 @@ impl RunRecord {
 
 impl RuntimeState {
     fn next_run_id(&self) -> String {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
         format!(
             "{}-{}",
             self.instance_id,
-            COUNTER.fetch_add(1, Ordering::Relaxed)
+            self.next_id.fetch_add(1, Ordering::Relaxed)
         )
     }
 

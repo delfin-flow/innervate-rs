@@ -310,6 +310,11 @@ impl Transform for NullTransform {
 }
 
 impl ApprovalSource for NullApprovalSource {
+    /// An empty token can never be matched by a client, so the null source is never answered.
+    fn next_token(&self) -> String {
+        String::new()
+    }
+
     /// Nobody is there to answer, and an unanswered request is `Expired` — never an implicit
     /// yes (R20).
     fn request<'a>(

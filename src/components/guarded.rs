@@ -375,6 +375,12 @@ impl Transform for GuardedTransform {
 // ---------------------------------------------------------------------------
 
 impl ApprovalSource for GuardedApprovalSource {
+    /// A fresh token comes from the live source; a retired source yields an empty token, which
+    /// can never match a real response — fail closed (R20).
+    fn next_token(&self) -> String {
+        self.inner.value(String::new, |live| live.next_token())
+    }
+
     /// A panic while asking resolves to `Expired` — fail closed, never an implicit yes (R20).
     fn request<'a>(
         &'a self,

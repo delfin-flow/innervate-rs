@@ -608,6 +608,10 @@ impl FakeApprovalSource {
 }
 
 impl ApprovalSource for FakeApprovalSource {
+    fn next_token(&self) -> String {
+        "fake-token".to_string()
+    }
+
     fn request<'a>(
         &'a self,
         _request: &'a ApprovalRequest,

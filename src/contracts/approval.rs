@@ -2,7 +2,6 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::domain::approval::{ApprovalOutcome, ApprovalRequest};
 
@@ -13,11 +12,9 @@ use crate::domain::approval::{ApprovalOutcome, ApprovalRequest};
 pub trait ApprovalSource: Send + Sync {
     /// A fresh, unique approval token for one request, generated *before* the request event
     /// is emitted so a client can echo it back in its response (R20: late/duplicate
-    /// responses are ignored deterministically).
-    fn next_token(&self) -> String {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        COUNTER.fetch_add(1, Ordering::Relaxed).to_string()
-    }
+    /// responses are ignored deterministically). Implementations own their token source (the
+    /// bridge uses OS randomness); the contract is a pure trait and carries no state.
+    fn next_token(&self) -> String;
 
     fn request<'a>(
         &'a self,
