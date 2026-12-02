@@ -62,10 +62,11 @@ an expert may return a work order the parent acts on (or re-delegates), never a 
 The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **233 Rust tests**) and
 `just integration` (8 files / **50 tests**).
 
-Two cards follow, both from D17/R32 ("a module failure degrades the app, never ends it"): **S6a**
-makes panic-freedom mechanical (lint gate + the remaining production sites), and **S6b** contains the
-residual class at module boundaries (guard decorators, module health, a `BootReport` that starts the
-daemon even when a module failed, and honest reporting in `runtime.status`).
+Two cards follow, both from D17/R32 (strict orchestration, contained singletons): **S6a** makes
+strictness mechanical (lint gate + the remaining production sites), and **S6b** contains the residual
+class at the singleton boundary — null objects registered first so nothing checks presence, a guard
+that logs and retires a panicking singleton to its null object, and a `BootReport` that starts the
+daemon even when a module failed.
 
 ## Story cards
 
@@ -84,7 +85,7 @@ daemon even when a module failed, and honest reporting in `runtime.status`).
 | ✅ | S4h — Bounded parallel tool fan-out | independent read-only calls concurrently, declared-order commit, semaphore cap, approvals resolved before fan-out | R23; determinism + budget tests |
 | ✅ | S5 — Reasoning-only experts (D10) | `[[expert]]` config → `expert.<name>` tools over one empty-catalogue `ModelRequest`, typed model selection, mandatory "Not for:" charter, capped/refused I/O, `$meta` usage roll-up | R31; no-tools / no-recursion / statelessness tests (D16) |
 | ⬜ | S6a — No panic points in production paths | crate-level lint gate (`cfg_attr(not(test), deny(unwrap_used, expect_used, panic, todo, unimplemented))`), the remaining production sites, saturating counters | R32; sweep returns zero |
-| ⬜ | S6b — Module containment + degraded startup | guard decorators wired once in `boot`, module health, `BootReport`, `runtime.status` degraded set, panicking-double tests, residual-panic docs | R32/D17; app survives a module panic |
+| ⬜ | S6b — Singleton containment | null objects registered first (no presence checks), per-module guard that logs + retires a panicking singleton to its null object, `BootReport`, `runtime.status` module list | R32/D17; app survives a module panic |
 
 ## Hand-offs
 

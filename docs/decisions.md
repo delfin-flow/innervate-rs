@@ -5,52 +5,54 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
-## D17 — A module failure degrades the app, never ends it
+## D17 — A singleton that fails is logged, swapped for its null object, and the app keeps serving
 
 - **Date:** 2026-12-01 · **Status:** accepted
-- **Decision:** panic is never control flow, and no JigsawFlow module may take the application
-  down. Three rules, each with its own mechanism:
-  1. **Expected failure is a `Result`.** Every business path has an explicit nice path and an
-     explicit non-nice path; a failure is a typed error (`R5`) and a log line, and the flow
-     continues wherever continuing is sound. `unwrap`/`expect`/`panic!` are not error handling and
-     are banned from production paths by a crate-level lint gate (`cfg_attr(not(test), deny(…))`),
-     the same way the hygiene boundary is a test rather than a promise.
-  2. **Containment is for bugs, not for errors.** Every module constructed in `boot.rs` is wrapped
-     once, at construction, in a guard decorator: a panic inside the module is caught at that
-     boundary (`catch_unwind` for sync calls, `AssertUnwindSafe` + a catch on the polled stream for
-     async), reported with the module name, and returned to the caller as `ErrorCode::Internal`. The
-     decorators live in `boot.rs` because it is the single constructor (`R7`), so no call site ever
-     has to remember the guard, and no component imports a sibling's concrete type.
-  3. **Containment is not healthy resumption.** A module that panicked is marked **degraded** and is
-     not used again: subsequent calls return `internal`/`capability_missing` for that module only,
-     while every other module keeps serving. Recycling a module whose invariants may be halfway
-     through a mutation is how you turn a bug into corruption. Recovery is a restart, not a guess.
-- **Startup is registration, not a bootstrap cascade:** `boot.rs` constructs each module, records
-  `(module, ok | failed-reason)` in a `BootReport`, registers the healthy ones and leaves the failed
-  ones absent (`R8`'s `try_get` + logged warning), instead of returning on the first error. The
-  daemon still starts, `runtime.status` reports the degraded set honestly, and a run that needs a
-  missing module fails closed with `capability_missing` — its own error, not the process's exit.
-  Triggering the loop is the last step, and only the modules it needs have to be healthy.
-- **Why:** this is a daemon serving concurrent runs. A panic in a run's task replaces the `R5`
-  envelope with a dropped connection and leaves no ledger entry — the one moment where the audit
-  trail matters most; a panic in the daemon's shutdown task is worse, because it is silently
-  swallowed while the socket stays bound. Containment converts both into an observable, typed
-  degradation. Banning panic-as-control-flow is what keeps containment from becoming a hiding place
-  for defects: the guard must stay cold in normal operation.
-- **Load-bearing prerequisites:** `panic = "unwind"` in every profile (a `panic = "abort"` profile
-  would make containment a lie — record it where the profile is configured); the guard must report
-  through an injected diagnostics contract, not a global logger (no second locator, `R8`); and
-  module health must be observable (`runtime.status`, the session log) or the degradation is
-  invisible.
-- **What it forecloses:** resuming work on a module that panicked; retry-until-healthy loops; a
-  catch-all guard around every function (the boundary is the module, not the statement); and using
-  containment to swallow a panic and report success — a contained panic is always an error return
-  plus a log, never a silent `Ok`.
+- **Decision:** strictness where it can be enforced mechanically, containment where it cannot.
+  1. **Orchestration is strict.** Any JigsawFlow singleton (a module registered in `boot.rs`), the
+     code that calls one, and business logic in general have **no panic points**: every path has an
+     explicit nice and non-nice branch, a failure is a typed error (`R5`) plus a log line, and
+     `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` are denied in non-test code by a crate-level
+     lint gate. Panic is never control flow.
+  2. **The registry never answers "absent".** `boot.rs` registers a **null object for every contract
+     type first** (`R8`'s null-object rule, made the default), then replaces it with the real module
+     when construction succeeds. `get` therefore always returns something that fills the contract,
+     and no caller branches on presence: a missing, failed or retired module *is* its null object,
+     whose every method returns `capability_missing` with the module named. Boot logs the failure and
+     continues.
+  3. **A panic is contained at the singleton boundary and the singleton is retired.** Each module is
+     wrapped once, at construction, in a guard holding its slot. A call into it runs under
+     `catch_unwind`; on panic the guard logs an error through the injected diagnostics contract,
+     **drops the instance and swaps the slot to that contract's null object**, and returns
+     `internal { module }`. Later calls reach the null object and fail closed as
+     `capability_missing`. The real instance is never touched again — "log, isolate, retire, keep
+     serving".
+  4. **Nothing is retried and nothing is rebuilt.** There is no health state machine, no recovery
+     loop, no re-registration of a retired module in the same process, and no nested containment.
+     A retired singleton is retired until restart. This is the deliberate limit: the mechanism must
+     never become a place where a bug hides ("panic of panic of panic").
+- **Why:** this is a daemon serving concurrent runs and its singletons are assumed reliable by
+  construction — battle-tested wrappers, small adapters, plain logic. The containment exists for the
+  ones that are not, without asking every call site to check, retry or branch: correctness lives in
+  the wrapper and the null object, so the rest of the application stays ordinary code.
+  The three pieces are independent, which is why they are separate cards: the lint gate pays off even
+  with no containment, the null-object default pays off even without panics, and the swap pays off
+  only when the first two hold.
+- **Load-bearing note on `panic = "abort"`:** the swap mechanism requires unwinding (`catch_unwind`
+  is a no-op with abort). This design does **not** forbid `panic = "abort"`; choosing it deliberately
+  forfeits clause 3 (a panic anywhere ends the process) while clauses 1, 2 and 4 stand unchanged.
+  Record whichever profile is chosen beside the profile, so the trade is visible rather than
+  accidental.
+- **What the swap cannot reach:** `singleton-registry` replaces atomically but keeps existing `Arc`s
+  valid, and the run loop holds its collaborators as injected fields — so a registry-level swap alone
+  would never reach the call sites. The guard must own the slot (`RwLock<Arc<dyn Trait>>` inside the
+  wrapper, or `arc-swap`), and may *additionally* re-register the null object so the registry tells
+  the same truth. Any component that caches a contract value outside its guarded slot is outside the
+  mechanism.
 - **Residual, documented rather than promised away:** allocation failure aborts, stack exhaustion
-  aborts (or faults), a panic while already panicking aborts, and a panic in a `Drop` during
-  unwinding aborts. Panic-unwinding still runs drop guards, so a contained panic in a tool call
-  still SIGKILLs its process group (`D9`) — containment composes with reaping instead of
-  bypassing it.
+  aborts (or faults), a panic while already panicking aborts, and a panic in `Drop` during unwinding
+  aborts. Panic-unwinding still runs drop guards, so a contained panic in a tool call still SIGKILLs
+  its process group (`D9`) — containment composes with reaping instead of bypassing it.
 
 ---
 
