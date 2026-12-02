@@ -28,14 +28,27 @@ use crate::domain::tool::{ToolArguments, ToolCatalog, ToolId};
 pub fn fs_tools(fs: Arc<dyn Fs>, temp_root: PathBuf) -> Vec<Arc<dyn Tool>> {
     let temp_root = Arc::new(temp_root);
     vec![
-        Arc::new(FsListTool { fs: fs.clone() }),
-        Arc::new(FsStatTool { fs: fs.clone() }),
-        Arc::new(FsReadTool { fs: fs.clone() }),
-        Arc::new(FsWriteTool { fs: fs.clone() }),
+        Arc::new(FsListTool {
+            fs: fs.clone(),
+            id: ToolId::new("fs.list"),
+        }),
+        Arc::new(FsStatTool {
+            fs: fs.clone(),
+            id: ToolId::new("fs.stat"),
+        }),
+        Arc::new(FsReadTool {
+            fs: fs.clone(),
+            id: ToolId::new("fs.read"),
+        }),
+        Arc::new(FsWriteTool {
+            fs: fs.clone(),
+            id: ToolId::new("fs.write"),
+        }),
         Arc::new(FsWriteTmpTool {
             fs,
             temp_root,
             sequence: AtomicU64::new(0),
+            id: ToolId::new("fs.write_tmp"),
         }),
     ]
 }
@@ -116,24 +129,18 @@ fn path_schema(extra: Option<(&str, &str)>) -> Value {
     })
 }
 
-macro_rules! tool_id {
-    ($name:expr) => {{
-        static ID: std::sync::OnceLock<ToolId> = std::sync::OnceLock::new();
-        ID.get_or_init(|| ToolId::new($name))
-    }};
-}
-
 // ---------------------------------------------------------------------------
 // fs.list
 // ---------------------------------------------------------------------------
 
 pub struct FsListTool {
     fs: Arc<dyn Fs>,
+    id: ToolId,
 }
 
 impl Tool for FsListTool {
     fn id(&self) -> &ToolId {
-        tool_id!("fs.list")
+        &self.id
     }
     fn name(&self) -> &str {
         "fs.list"
@@ -173,11 +180,12 @@ impl Tool for FsListTool {
 
 pub struct FsStatTool {
     fs: Arc<dyn Fs>,
+    id: ToolId,
 }
 
 impl Tool for FsStatTool {
     fn id(&self) -> &ToolId {
-        tool_id!("fs.stat")
+        &self.id
     }
     fn name(&self) -> &str {
         "fs.stat"
@@ -219,11 +227,12 @@ impl Tool for FsStatTool {
 
 pub struct FsReadTool {
     fs: Arc<dyn Fs>,
+    id: ToolId,
 }
 
 impl Tool for FsReadTool {
     fn id(&self) -> &ToolId {
-        tool_id!("fs.read")
+        &self.id
     }
     fn name(&self) -> &str {
         "fs.read"
@@ -263,11 +272,12 @@ impl Tool for FsReadTool {
 
 pub struct FsWriteTool {
     fs: Arc<dyn Fs>,
+    id: ToolId,
 }
 
 impl Tool for FsWriteTool {
     fn id(&self) -> &ToolId {
-        tool_id!("fs.write")
+        &self.id
     }
     fn name(&self) -> &str {
         "fs.write"
@@ -315,11 +325,12 @@ pub struct FsWriteTmpTool {
     fs: Arc<dyn Fs>,
     temp_root: Arc<PathBuf>,
     sequence: AtomicU64,
+    id: ToolId,
 }
 
 impl Tool for FsWriteTmpTool {
     fn id(&self) -> &ToolId {
-        tool_id!("fs.write_tmp")
+        &self.id
     }
     fn name(&self) -> &str {
         "fs.write_tmp"
@@ -426,10 +437,22 @@ mod tests {
     #[test]
     fn read_and_write_round_trip_through_the_contract() {
         let (fs, root) = real_fs("roundtrip");
-        let list_tool = FsListTool { fs: fs.clone() };
-        let stat_tool = FsStatTool { fs: fs.clone() };
-        let read_tool = FsReadTool { fs: fs.clone() };
-        let write_tool = FsWriteTool { fs: fs.clone() };
+        let list_tool = FsListTool {
+            fs: fs.clone(),
+            id: ToolId::new("fs.list"),
+        };
+        let stat_tool = FsStatTool {
+            fs: fs.clone(),
+            id: ToolId::new("fs.stat"),
+        };
+        let read_tool = FsReadTool {
+            fs: fs.clone(),
+            id: ToolId::new("fs.read"),
+        };
+        let write_tool = FsWriteTool {
+            fs: fs.clone(),
+            id: ToolId::new("fs.write"),
+        };
         let limits = ResourceLimits::default();
         let file = root.join("a.txt").to_string_lossy().into_owned();
 
@@ -460,7 +483,10 @@ mod tests {
     #[test]
     fn strict_schemas_reject_missing_and_unknown_fields() {
         let (fs, _root) = real_fs("strict");
-        let tool = FsReadTool { fs };
+        let tool = FsReadTool {
+            fs,
+            id: ToolId::new("fs.read"),
+        };
         let limits = ResourceLimits::default();
 
         for bad in [
@@ -482,7 +508,10 @@ mod tests {
     #[test]
     fn the_write_cap_comes_from_the_run_limits() {
         let (fs, root) = real_fs("cap");
-        let tool = FsWriteTool { fs };
+        let tool = FsWriteTool {
+            fs,
+            id: ToolId::new("fs.write"),
+        };
         let limits = ResourceLimits {
             max_write_bytes: Some(2),
             ..ResourceLimits::default()
@@ -504,6 +533,7 @@ mod tests {
             fs,
             temp_root: Arc::new(temp_root.clone()),
             sequence: AtomicU64::new(0),
+            id: ToolId::new("fs.write_tmp"),
         };
         let limits = ResourceLimits::default();
 
@@ -524,7 +554,10 @@ mod tests {
     #[test]
     fn a_stat_of_a_missing_path_is_a_result_not_an_error() {
         let (fs, root) = real_fs("missing");
-        let tool = FsStatTool { fs };
+        let tool = FsStatTool {
+            fs,
+            id: ToolId::new("fs.stat"),
+        };
         let missing = root.join("nope.txt").to_string_lossy().into_owned();
         let stat = run(
             &tool,
