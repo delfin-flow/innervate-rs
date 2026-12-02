@@ -225,16 +225,56 @@ impl Transform for DemoTransform {
 /// Build the demo catalogue the daemon exposes to the model.
 pub fn demo_catalog() -> ToolCatalog {
     ToolCatalog::new()
-        .with(Arc::new(EchoTool) as Arc<dyn Tool>)
-        .with(Arc::new(SecretTool) as Arc<dyn Tool>)
-        .with(Arc::new(SlowTool) as Arc<dyn Tool>)
-        .with(Arc::new(SpawnTool) as Arc<dyn Tool>)
+        .with(Arc::new(EchoTool::new()) as Arc<dyn Tool>)
+        .with(Arc::new(SecretTool::new()) as Arc<dyn Tool>)
+        .with(Arc::new(SlowTool::new()) as Arc<dyn Tool>)
+        .with(Arc::new(SpawnTool::new()) as Arc<dyn Tool>)
 }
 
-struct EchoTool;
-struct SecretTool;
-struct SlowTool;
-struct SpawnTool;
+struct EchoTool {
+    id: ToolId,
+}
+struct SecretTool {
+    id: ToolId,
+}
+struct SlowTool {
+    id: ToolId,
+}
+struct SpawnTool {
+    id: ToolId,
+}
+
+impl EchoTool {
+    fn new() -> Self {
+        Self {
+            id: ToolId::new("demo.echo"),
+        }
+    }
+}
+
+impl SecretTool {
+    fn new() -> Self {
+        Self {
+            id: ToolId::new("demo.secret"),
+        }
+    }
+}
+
+impl SlowTool {
+    fn new() -> Self {
+        Self {
+            id: ToolId::new("demo.slow"),
+        }
+    }
+}
+
+impl SpawnTool {
+    fn new() -> Self {
+        Self {
+            id: ToolId::new("demo.spawn"),
+        }
+    }
+}
 
 fn read_only_object_schema(props: Value) -> Value {
     json!({ "type": "object", "properties": props })
@@ -242,8 +282,7 @@ fn read_only_object_schema(props: Value) -> Value {
 
 impl Tool for EchoTool {
     fn id(&self) -> &ToolId {
-        static ID: std::sync::OnceLock<ToolId> = std::sync::OnceLock::new();
-        ID.get_or_init(|| ToolId::new("demo.echo"))
+        &self.id
     }
     fn name(&self) -> &str {
         "echo"
@@ -272,8 +311,7 @@ impl Tool for EchoTool {
 
 impl Tool for SecretTool {
     fn id(&self) -> &ToolId {
-        static ID: std::sync::OnceLock<ToolId> = std::sync::OnceLock::new();
-        ID.get_or_init(|| ToolId::new("demo.secret"))
+        &self.id
     }
     fn name(&self) -> &str {
         "secret"
@@ -299,8 +337,7 @@ impl Tool for SecretTool {
 
 impl Tool for SlowTool {
     fn id(&self) -> &ToolId {
-        static ID: std::sync::OnceLock<ToolId> = std::sync::OnceLock::new();
-        ID.get_or_init(|| ToolId::new("demo.slow"))
+        &self.id
     }
     fn name(&self) -> &str {
         "slow"
@@ -338,8 +375,7 @@ impl Tool for SlowTool {
 
 impl Tool for SpawnTool {
     fn id(&self) -> &ToolId {
-        static ID: std::sync::OnceLock<ToolId> = std::sync::OnceLock::new();
-        ID.get_or_init(|| ToolId::new("demo.spawn"))
+        &self.id
     }
     fn name(&self) -> &str {
         "spawn"

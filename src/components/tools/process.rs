@@ -32,18 +32,21 @@ const SHELLS: &[&str] = &[
 /// `process.run`: run one allow-listed executable with explicit arguments.
 pub struct ProcessRunTool {
     process: Arc<dyn Process>,
+    id: ToolId,
 }
 
 impl ProcessRunTool {
     pub fn new(process: Arc<dyn Process>) -> Self {
-        Self { process }
+        Self {
+            process,
+            id: ToolId::new("process.run"),
+        }
     }
 }
 
 impl Tool for ProcessRunTool {
     fn id(&self) -> &ToolId {
-        static ID: std::sync::OnceLock<ToolId> = std::sync::OnceLock::new();
-        ID.get_or_init(|| ToolId::new("process.run"))
+        &self.id
     }
     fn name(&self) -> &str {
         "process.run"

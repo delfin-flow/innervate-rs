@@ -36,18 +36,21 @@ const DEFAULT_LOG_ENTRIES: u64 = 20;
 /// `git.read`: read-only `status`, `log` and `show`.
 pub struct GitReadTool {
     process: Arc<dyn Process>,
+    id: ToolId,
 }
 
 impl GitReadTool {
     pub fn new(process: Arc<dyn Process>) -> Self {
-        Self { process }
+        Self {
+            process,
+            id: ToolId::new("git.read"),
+        }
     }
 }
 
 impl Tool for GitReadTool {
     fn id(&self) -> &ToolId {
-        static ID: std::sync::OnceLock<ToolId> = std::sync::OnceLock::new();
-        ID.get_or_init(|| ToolId::new("git.read"))
+        &self.id
     }
     fn name(&self) -> &str {
         "git.read"

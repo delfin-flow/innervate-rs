@@ -23,7 +23,7 @@ use crate::domain::tool::{ToolArguments, ToolCatalog, ToolId};
 
 /// Build the `http.get` tool over one network facade.
 pub fn http_tools(network: Arc<dyn Network>) -> Vec<Arc<dyn Tool>> {
-    vec![Arc::new(HttpGetTool { network })]
+    vec![Arc::new(HttpGetTool::new(network))]
 }
 
 /// Build a catalogue from the network family alone (tests and embedders without the demo set).
@@ -85,12 +85,21 @@ fn string_field(object: &Map<String, Value>, key: &str) -> Result<String, Error>
 /// `http.get`: fetch one URL and return a canonical, capped view of the response.
 pub struct HttpGetTool {
     network: Arc<dyn Network>,
+    id: ToolId,
+}
+
+impl HttpGetTool {
+    pub fn new(network: Arc<dyn Network>) -> Self {
+        Self {
+            network,
+            id: ToolId::new("http.get"),
+        }
+    }
 }
 
 impl Tool for HttpGetTool {
     fn id(&self) -> &ToolId {
-        static ID: std::sync::OnceLock<ToolId> = std::sync::OnceLock::new();
-        ID.get_or_init(|| ToolId::new("http.get"))
+        &self.id
     }
     fn name(&self) -> &str {
         "http.get"
@@ -258,9 +267,7 @@ mod tests {
     #[test]
     fn a_allowed_fetch_returns_the_canonical_form() {
         let network = StubNetwork::new(response());
-        let tool = HttpGetTool {
-            network: network.clone(),
-        };
+        let tool = HttpGetTool::new(network.clone());
         let output = run(
             &tool,
             json!({ "url": "https://example.com/a" }),
@@ -281,9 +288,7 @@ mod tests {
     #[test]
     fn the_tool_refuses_before_the_network_when_the_snapshot_says_no() {
         let network = StubNetwork::new(response());
-        let tool = HttpGetTool {
-            network: network.clone(),
-        };
+        let tool = HttpGetTool::new(network.clone());
         let args = json!({ "url": "https://example.com/a" });
 
         // network_allowed = false (the ResourceLimits default) is a policy denial, not a failure.
@@ -317,9 +322,7 @@ mod tests {
 
     #[test]
     fn a_malformed_call_is_invalid_input_not_a_policy_denial() {
-        let tool = HttpGetTool {
-            network: StubNetwork::new(response()),
-        };
+        let tool = HttpGetTool::new(StubNetwork::new(response()));
         for bad in [
             json!({}),
             json!({ "url": 4 }),
@@ -338,9 +341,7 @@ mod tests {
 
     #[test]
     fn the_tool_declares_its_egress_effect_and_is_not_a_resource_tool() {
-        let tool = HttpGetTool {
-            network: StubNetwork::new(response()),
-        };
+        let tool = HttpGetTool::new(StubNetwork::new(response()));
         let effect = tool.effect();
         assert!(effect.external_network);
         assert!(!effect.idempotent);
