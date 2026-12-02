@@ -116,21 +116,52 @@ async fn run_prompt(json_mode: bool, args: RunArgs) -> Result<Exit, CliError> {
         .map_err(CliError::from)
 }
 
+/// A buffered stdout renderer: `render_result` builds the whole report first and emits it once,
+/// so a closed pipe is a single handled write rather than a panic inside a `println!`.
+#[derive(Default)]
+struct Render {
+    buffer: String,
+}
+
+impl Render {
+    fn line(&mut self, args: std::fmt::Arguments<'_>) {
+        use std::fmt::Write;
+        let _ = writeln!(self.buffer, "{args}");
+    }
+
+    fn buffer(&self) -> &str {
+        &self.buffer
+    }
+}
+
+/// Write one line to stdout, treating a closed pipe as a normal end of output.
+///
+/// `println!` panics on `EPIPE`, so `innervate replay … | head` would abort the process (D17:
+/// no panic points in orchestration). A consumer that stopped reading is not an error.
+fn out(line: impl AsRef<str>) -> Result<(), CliError> {
+    use std::io::Write;
+    let mut stdout = std::io::stdout();
+    match writeln!(stdout, "{}", line.as_ref()) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(error) => Err(CliError::internal(format!(
+            "cannot write to stdout: {error}"
+        ))),
+    }
+}
+
 async fn run_control(json_mode: bool, method: &str, params: Option<Value>) -> Result<(), CliError> {
     let mut client = Client::connect().await?;
     let result = client.request(method, params).await?;
     if json_mode {
-        println!(
-            "{}",
-            serde_json::to_string(&json!({
-                "schema_version": crate::domain::protocol::SCHEMA_VERSION,
-                "type": "result",
-                "result": result,
-            }))
-            .unwrap_or_default()
-        );
+        out(serde_json::to_string(&json!({
+            "schema_version": crate::domain::protocol::SCHEMA_VERSION,
+            "type": "result",
+            "result": result,
+        }))
+        .unwrap_or_default())?;
     } else {
-        render_result(method, &result);
+        render_result(method, &result)?;
     }
     Ok(())
 }
@@ -150,17 +181,21 @@ fn replay(json_mode: bool, run_id: &str) -> Result<(), CliError> {
                 "seq": seq as u64,
                 "event": entry.kind,
             });
-            println!("{}", serde_json::to_string(&envelope).unwrap_or_default());
+            out(serde_json::to_string(&envelope).unwrap_or_default())?;
         }
         return Ok(());
     }
-    println!(
+    out(format!(
         "replay {run_id}: {} recorded entr{}",
         entries.len(),
         if entries.len() == 1 { "y" } else { "ies" }
-    );
+    ))?;
     for (seq, entry) in entries.iter().enumerate() {
-        println!("#{seq} {:<17} {}", entry.kind.tag(), summarise(entry));
+        out(format!(
+            "#{seq} {:<17} {}",
+            entry.kind.tag(),
+            summarise(entry)
+        ))?;
     }
     Ok(())
 }
@@ -249,26 +284,27 @@ fn snippet(text: &str) -> String {
     format!("{head}…")
 }
 
-fn render_result(method: &str, result: &Value) {
+fn render_result(method: &str, result: &Value) -> Result<(), CliError> {
+    let mut sink = Render::default();
     match method {
         "runtime.stop" => eprintln!("innervate: runtime stopping"),
         "runs.cancel" => eprintln!("innervate: run cancelled"),
         "runtime.status" => {
-            println!(
+            sink.line(format_args!(
                 "instance: {}",
                 result["instance_id"].as_str().unwrap_or("?")
-            );
-            println!(
+            ));
+            sink.line(format_args!(
                 "protocol: v{}",
                 result["protocol_version"].as_u64().unwrap_or(0)
-            );
+            ));
             // R15: the boundary the kernel is actually enforcing, not the configured intent.
             let confinement = &result["confinement"];
             match (confinement["state"].as_str(), confinement["abi"].as_u64()) {
                 (Some(state), Some(abi)) => {
-                    println!("confinement: {state} (landlock abi v{abi})")
+                    sink.line(format_args!("confinement: {state} (landlock abi v{abi})"));
                 }
-                (Some(state), None) => println!("confinement: {state}"),
+                (Some(state), None) => sink.line(format_args!("confinement: {state}")),
                 _ => {}
             }
             // D17: a module that failed to construct or panicked is named here, never omitted.
@@ -278,10 +314,10 @@ fn render_result(method: &str, result: &Value) {
                 .unwrap_or(&[])
             {
                 if module["healthy"].as_bool() == Some(false) {
-                    println!(
+                    sink.line(format_args!(
                         "module {}: unavailable",
                         module["name"].as_str().unwrap_or("?")
-                    );
+                    ));
                 }
             }
             for run in result["runs"]
@@ -289,11 +325,11 @@ fn render_result(method: &str, result: &Value) {
                 .map(|a| a.as_slice())
                 .unwrap_or(&[])
             {
-                println!(
+                sink.line(format_args!(
                     "run {}: {}",
                     run["run_id"].as_str().unwrap_or("?"),
                     run["state"].as_str().unwrap_or("?")
-                );
+                ));
             }
         }
         "tools.list" => {
@@ -302,11 +338,11 @@ fn render_result(method: &str, result: &Value) {
                 .map(|a| a.as_slice())
                 .unwrap_or(&[])
             {
-                println!(
+                sink.line(format_args!(
                     "{} — {}",
                     tool["name"].as_str().unwrap_or("?"),
                     tool["description"].as_str().unwrap_or("?")
-                );
+                ));
             }
         }
         "sessions.list" => {
@@ -319,18 +355,19 @@ fn render_result(method: &str, result: &Value) {
                     .as_u64()
                     .map(|n| format!(" ({n} entries)"))
                     .unwrap_or_default();
-                println!(
+                sink.line(format_args!(
                     "{}: {}{entries}",
                     session["run_id"].as_str().unwrap_or("?"),
                     session["state"].as_str().unwrap_or("?")
-                );
+                ));
             }
         }
         _ => {
-            println!(
+            sink.line(format_args!(
                 "{}",
                 serde_json::to_string_pretty(result).unwrap_or_default()
-            );
+            ));
         }
     }
+    out(sink.buffer())
 }
