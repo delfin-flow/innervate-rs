@@ -92,7 +92,7 @@ impl ErrorCode {
             ErrorCode::ApprovalRequired => Exit::ApprovalRequired,
             ErrorCode::ToolInvalidInput => Exit::ToolFailure,
             ErrorCode::ToolFailed => Exit::ToolFailure,
-            ErrorCode::BudgetExceeded => Exit::Internal,
+            ErrorCode::BudgetExceeded => Exit::Budget,
             ErrorCode::Cancelled => Exit::Cancelled,
             ErrorCode::Internal => Exit::Internal,
         }
@@ -229,7 +229,7 @@ mod tests {
             (ErrorCode::ApprovalRequired, Exit::ApprovalRequired),
             (ErrorCode::ToolInvalidInput, Exit::ToolFailure),
             (ErrorCode::ToolFailed, Exit::ToolFailure),
-            (ErrorCode::BudgetExceeded, Exit::Internal),
+            (ErrorCode::BudgetExceeded, Exit::Budget),
             (ErrorCode::Cancelled, Exit::Cancelled),
             (ErrorCode::Internal, Exit::Internal),
         ];

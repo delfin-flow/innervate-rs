@@ -511,3 +511,4 @@ roadmap/               ROADMAP.md + handoffs/
 | 6 | approval required (the client could not ask, or nobody answered in time) |
 | 7 | tool failure |
 | 8 | cancelled |
+| 9 | budget exceeded (an operational limit: turns, tool calls, wall time) |

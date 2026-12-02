@@ -12,6 +12,7 @@ pub enum Exit {
     ApprovalRequired = 6,
     ToolFailure = 7,
     Cancelled = 8,
+    Budget = 9,
 }
 
 impl Exit {
@@ -47,6 +48,7 @@ mod tests {
         assert_eq!(Exit::ApprovalRequired.code(), 6);
         assert_eq!(Exit::ToolFailure.code(), 7);
         assert_eq!(Exit::Cancelled.code(), 8);
+        assert_eq!(Exit::Budget.code(), 9);
     }
 
     #[test]

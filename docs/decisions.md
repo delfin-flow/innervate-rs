@@ -5,6 +5,26 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D18 — A budget overrun is exit 9, not "internal"
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** `ErrorCode::BudgetExceeded` maps to a **new exit code 9** instead of `1`
+  (internal). R1's table gains the row: `9 = budget exceeded` — an operational limit the host set
+  (turns, tool calls, wall time, bytes) was reached.
+- **Why:** exit `1` says "something is broken"; a consumed budget says "your policy worked". Every
+  other deliberate refusal already has its own code (`5` denied, `6` approval, `7` tool failure),
+  and scripts that branch on exit codes could not distinguish a fault from a limit. The machine code
+  in the JSON envelope already distinguished them; the process-level signal did not.
+- **What it forecloses:** reusing exit `1` for "any failure we did not classify", and folding budget
+  exhaustion into `7` (a tool failure would then hide a host-imposed limit, and a run that never
+  reached a tool would report a tool failure).
+- **Also records:** the run-level wall deadline (`run_deadline_ms` → `Budget::max_wall_time`) was
+  carried in the config but never enforced by the loop; it is now checked at the turn boundary, and
+  a tool's own deadline is the smaller of its configured deadline and the run's remaining time, so
+  no tool can overshoot the run.
+
+---
+
 ## D17 — A singleton that fails is logged, swapped for its null object, and the app keeps serving
 
 - **Date:** 2026-12-01 · **Status:** accepted · **implemented in S6b** (`components/containment.rs`,
