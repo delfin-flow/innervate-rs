@@ -101,8 +101,10 @@ fn apply_confinement(config: &AppConfig, policy: &PolicySnapshot) -> Result<(), 
             temp_root.display()
         ))
     })?;
+    // A ruleset that cannot be derived is a configuration problem (no boundary to confine to),
+    // not an internal fault: exit 3, not 1 (R1).
     let rules = ConfinementRules::from_policy(policy, &dir, &temp_root, policy.require_confinement)
-        .map_err(|e| CliError::internal(human_message(&e)))?;
+        .map_err(|e| CliError::config(human_message(&e)))?;
 
     let confinement = app::get::<Arc<dyn Confinement>>()
         .map_err(|e| CliError::internal(format!("confinement not registered: {e}")))?;

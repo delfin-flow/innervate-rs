@@ -64,6 +64,13 @@ impl Config for FileConfig {
                 let raw: RawConfig = toml::from_str(&contents).map_err(|e| {
                     config_error(format!("malformed config {}: {e}", path.display()))
                 })?;
+                // R20: a zero in-flight cap is invalid configuration, refused when the file is
+                // read (exit 3) rather than surfacing as a run-time internal error.
+                if raw.limits.max_outstanding_calls == Some(0) {
+                    return Err(config_error(
+                        "max_outstanding_calls must be at least 1".to_string(),
+                    ));
+                }
                 let experts = parse_experts(&raw.expert)?;
                 let overrides = ConfigOverrides {
                     provider_model_id: raw.provider_model_id,
