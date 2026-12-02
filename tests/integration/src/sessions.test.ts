@@ -164,7 +164,7 @@ describe("file sessions (R26)", () => {
     });
   });
 
-  it("refuses to start when the state dir cannot be made private (R21)", async () => {
+  it("serves with the null store when the state dir cannot be made private (R21/D17)", async () => {
     await withTestEnv(async (env) => {
       const config = await writeConfig(env.dir, 'session_store = "file"\n');
       const elsewhere = join(env.dir, "elsewhere");
@@ -172,11 +172,27 @@ describe("file sessions (R26)", () => {
       await mkdir(elsewhere, { recursive: true });
       await symlink(elsewhere, sessionsDir(env));
 
-      const start = runCli(["start", "--config", config], { env: env.env });
-      expect(start.status).not.toBe(0);
-      expect(start.stderr).toContain("session dir");
-      // Never a panic (101), and nothing was written through the symlink.
-      expect(start.status).not.toBe(101);
+      // D17: a module that cannot be constructed is reported, not fatal. The daemon serves;
+      // `session_store` is its null object and `runtime.status` says so.
+      const daemon = await startDaemon(env.env, { config });
+      try {
+        const status = runCli(["status", "--json"], { env: daemon.env });
+        expect(status.status).toBe(0);
+        const envelope = JSON.parse(status.stdout.trim());
+        const modules = envelope.result.modules as Array<{ name: string; healthy: boolean }>;
+        expect(modules.find((module) => module.name === "session_store")?.healthy).toBe(false);
+
+        // The other capabilities are unaffected: tools list, and an empty sessions listing.
+        expect(runCli(["tools"], { env: daemon.env }).status).toBe(0);
+        expect(sessions(runCli(["sessions", "--json"], { env: daemon.env }).stdout)).toHaveLength(0);
+
+        // The operator was told, on stderr, without a panic (101).
+        expect(daemon.stderr()).toContain("session_store");
+        expect(daemon.stderr()).not.toContain("panicked");
+      } finally {
+        await stopDaemon(daemon);
+      }
+      // Nothing was written through the symlink.
       await expect(readdir(elsewhere)).resolves.toHaveLength(0);
     });
   });

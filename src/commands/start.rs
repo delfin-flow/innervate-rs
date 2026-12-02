@@ -14,6 +14,7 @@ use crate::commands::error::{human_message, CliError};
 use crate::components::runtime::Runtime;
 use crate::contracts::config::Config;
 use crate::contracts::confinement::Confinement;
+use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::domain::config::AppConfig;
 use crate::domain::confinement::{effective_mode, ConfinementMode, ConfinementRules};
 use crate::domain::policy::PolicySnapshot;
@@ -62,6 +63,21 @@ pub fn prepare(config_path: Option<PathBuf>) -> Result<DaemonSetup, CliError> {
     Ok(DaemonSetup { config, policy })
 }
 
+/// Report, through the diagnostics contract, every module boot could not construct.
+fn log_boot_report() {
+    let Ok(report) = app::get::<crate::boot::BootReport>() else {
+        return;
+    };
+    let diagnostics = app::get::<Arc<dyn Diagnostics>>().ok();
+    for module in report.unavailable() {
+        let message = "module is unavailable at boot; its null object is serving";
+        match &diagnostics {
+            Some(sink) => sink.report(Diagnostic::warn(module.name, message)),
+            None => eprintln!("innervate: warn: {}: {message}", module.name),
+        }
+    }
+}
+
 /// Apply the kernel boundary named by the config and demanded by the policy.
 fn apply_confinement(config: &AppConfig, policy: &PolicySnapshot) -> Result<(), CliError> {
     let mode = effective_mode(config.confinement, policy.require_confinement);
@@ -97,6 +113,11 @@ fn apply_confinement(config: &AppConfig, policy: &PolicySnapshot) -> Result<(), 
 /// Serve the daemon until `stop` or a signal.
 pub async fn serve(setup: DaemonSetup) -> Result<(), CliError> {
     let DaemonSetup { config, policy } = setup;
+
+    // 0. D17: say what boot could not construct. The daemon serves regardless — the module is
+    //    its null object and `runtime.status` keeps naming it — but the operator learns it here
+    //    rather than from a failing call later.
+    log_boot_report();
 
     // 1. Resolve the runtime (constructed once in boot).
     let runtime = app::get::<Runtime>()

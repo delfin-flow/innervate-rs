@@ -23,6 +23,10 @@ machine, and the fail-closed guarantees stay intact.
   `ToolCallReady` is the only dispatch point.
 - **R27** — unit tests in the owning module; the conformance suite drives the loop through contracts.
 - **Fail closed (R20)** — a denial/refusal/timeout never falls back to raw output or an implicit yes.
+- **D17/R32 — containment at the module boundary.** Orchestration has no panic points (gated);
+  presence is never checked (a null object is registered for every contract type first, so `get`
+  never answers "absent"); a failing singleton is logged and retired to its null object, never
+  retried or rebuilt in the same process.
 - **Hygiene guard** — `tests/hygiene.rs` fails on any private path, private guideline file name, or
   client/sibling-project name in a tracked file. Keep the repo clean of those.
 

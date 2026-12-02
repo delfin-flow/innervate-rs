@@ -1,14 +1,35 @@
 //! The single wiring point (JigsawFlow §0): constructs and registers capabilities.
 //!
-//! This is the only place that constructs and registers. Note 03 registers the run loop
-//! (over the deterministic demo provider + tools — the note-03 stand-in for the `genai`
-//! adapter and the concrete tool set), the approval bridge (both halves), and the socket
-//! runtime. Note 04 replaces the demo provider/tools with the real facades.
+//! This is the only place that constructs and registers. Two D17 rules shape it:
+//!
+//! 1. **Null objects first, always.** Every contract type has a null object registered before
+//!    anything is constructed, so the registry never answers "absent": `get` always returns
+//!    something that fills the contract, and a missing, failed or retired module *is* its null
+//!    object (whose methods return `capability_missing`, naming the module).
+//! 2. **A failing module does not stop the daemon.** Each real module is constructed in its own
+//!    step; a failure is reported through the diagnostics contract and its null object keeps
+//!    serving. Only a failure that makes serving impossible is a startup error (R1).
+//!
+//! Every module is then wrapped once, at construction, in its containment guard
+//! (`components/containment.rs`), and the guarded instance is what the registry and every
+//! component receive. What boot could not build is named in the [`BootReport`].
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use serde_json::json;
+
 use crate::components::approval_bridge::ApprovalBridge;
+use crate::components::containment::{Guarded, ModuleHealth, ModuleStatus};
+use crate::components::guarded::{
+    GuardedApprovalRegistry, GuardedApprovalSource, GuardedClock, GuardedConfinement, GuardedFs,
+    GuardedNetwork, GuardedPolicy, GuardedProcess, GuardedProvider, GuardedRunService,
+    GuardedSessionStore, GuardedTransform,
+};
+use crate::components::null::{
+    NullApprovalRegistry, NullApprovalSource, NullClock, NullConfinement, NullFs, NullNetwork,
+    NullPolicy, NullProcess, NullProvider, NullRunService, NullSessionStore, NullTransform,
+};
 use crate::components::provider_map::ProviderMap;
 use crate::components::run_loop::RunLoop;
 use crate::components::runtime::Runtime;
@@ -21,23 +42,60 @@ use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
 use crate::contracts::config::Config;
 use crate::contracts::confinement::Confinement;
+use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::contracts::fs::Fs;
 use crate::contracts::network::Network;
+use crate::contracts::policy::Policy;
 use crate::contracts::process::Process;
 use crate::contracts::provider::Provider;
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::SessionStore;
+use crate::contracts::transform::Transform;
 use crate::domain::config::{AppConfig, SessionStoreKind};
 use crate::domain::error::Error;
 use crate::facades::clock::SystemClock;
 use crate::facades::config::FileConfig;
 use crate::facades::confinement::LandlockConfinement;
 use crate::facades::demo::{demo_catalog, DemoProvider, DemoTransform, SnapshotPolicy};
+use crate::facades::diagnostics::StderrDiagnostics;
 use crate::facades::fs::RealFs;
 use crate::facades::network::RealNetwork;
 use crate::facades::process::RealProcess;
 use crate::facades::session_file::FileSessionStore;
 use crate::registry::app;
+
+/// What boot built, and what it could not.
+///
+/// Registered as a value so the daemon's start can log it without threading a return type
+/// through every command. The list is a snapshot of construction: a module retired *later* by
+/// its guard turns unhealthy in [`ModuleStatus`], which `runtime.status` reports live.
+#[derive(Debug, Clone, Default)]
+pub struct BootReport {
+    pub modules: Vec<ModuleHealth>,
+}
+
+impl BootReport {
+    /// The modules serving as their null object at boot, in declaration order.
+    pub fn unavailable(&self) -> impl Iterator<Item = &ModuleHealth> {
+        self.modules.iter().filter(|module| !module.healthy)
+    }
+}
+
+impl std::fmt::Display for BootReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let unavailable: Vec<&str> = self.unavailable().map(|module| module.name).collect();
+        write!(
+            f,
+            "{} module(s) registered, unavailable: {}",
+            self.modules.len(),
+            if unavailable.is_empty() {
+                "none".to_string()
+            } else {
+                unavailable.join(", ")
+            }
+        )
+    }
+}
 
 /// Register the foundation capabilities with the shipped defaults (the demo provider).
 ///
@@ -56,95 +114,267 @@ pub fn bootstrap_with_config_path(config_path: Option<PathBuf>) -> Result<(), Er
     bootstrap_with_config(&config)
 }
 
+/// Build one module's guard, reporting a construction failure instead of returning it.
+///
+/// The failure is not silent and it is not fatal: the operator reads it, `runtime.status` names
+/// the module, and the null object answers every call as `capability_missing`.
+fn build_guard<C: ?Sized + Send + Sync + 'static>(
+    module: &'static str,
+    built: Result<Arc<C>, Error>,
+    null: Arc<C>,
+    diagnostics: &Arc<dyn Diagnostics>,
+    status: &Arc<ModuleStatus>,
+) -> Arc<Guarded<C>> {
+    status.declare(module);
+    match built {
+        Ok(live) => Arc::new(Guarded::new(
+            module,
+            live,
+            null,
+            Arc::clone(diagnostics),
+            Arc::clone(status),
+        )),
+        Err(error) => {
+            diagnostics.report(
+                Diagnostic::error(
+                    module,
+                    "module failed to construct; its null object is serving instead",
+                )
+                .with_detail(json!({ "error": error })),
+            );
+            status.retire(module);
+            Arc::new(Guarded::new(
+                module,
+                Arc::clone(&null),
+                null,
+                Arc::clone(diagnostics),
+                Arc::clone(status),
+            ))
+        }
+    }
+}
+
+/// Declare one module: register its null object first (D17 clause 2), build the real one, guard
+/// whatever was built, register the guarded instance, and hand it back for the components.
+macro_rules! module {
+    ($wiring:ident, $module:literal, $adapter:ident, $contract:ty, $null:ident, $built:expr) => {{
+        let null: Arc<$contract> = Arc::new($null::default());
+        // The registry default: never absent, never a presence check at a call site.
+        app::register(Arc::clone(&null));
+        let guard = build_guard($module, $built, null, &$wiring.diagnostics, &$wiring.status);
+        let live: Arc<$contract> = Arc::new($adapter::from_guard(guard));
+        app::register(Arc::clone(&live));
+        live
+    }};
+}
+
+/// The two reporting collaborators every module step needs, in one place.
+struct Wiring {
+    diagnostics: Arc<dyn Diagnostics>,
+    status: Arc<ModuleStatus>,
+}
+
 /// The real wiring point: every collaborator is constructed once, here (JigsawFlow §0).
 fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
-    let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
+    let diagnostics: Arc<dyn Diagnostics> = Arc::new(StderrDiagnostics);
+    app::register(Arc::clone(&diagnostics));
+    let status = Arc::new(ModuleStatus::new());
+    app::register(Arc::clone(&status));
+    let wiring = Wiring {
+        diagnostics,
+        status: Arc::clone(&status),
+    };
+
+    // --- the modules -------------------------------------------------------
+    //
+    // Each `module!` call has the same three steps: null object registered first, the real
+    // implementation constructed (or its failure reported), and the guarded instance
+    // registered. A `built` expression returning `Err` is not a startup failure.
+
+    let clock = module!(
+        wiring,
+        "clock",
+        GuardedClock,
+        dyn Clock,
+        NullClock,
+        Ok(Arc::new(SystemClock) as Arc<dyn Clock>)
+    );
+
     // R26: memory is the default store; `session_store = "file"` swaps in the append-only
     // NDJSON log under the XDG state dir. The file store verifies its directory is private
-    // (`0700`, owned by us) here, before the daemon binds a socket (R21).
-    let session_store: Arc<dyn SessionStore> = match config.session_store {
-        SessionStoreKind::Memory => Arc::new(MemorySession::default()),
-        SessionStoreKind::File => {
-            let store = FileSessionStore::from_state_dir()?;
-            store.prepare()?;
-            Arc::new(store)
+    // (`0700`, owned by us) before the daemon binds a socket (R21); a host that refuses is
+    // reported and the daemon serves with no durable log rather than not at all.
+    let session_store = module!(
+        wiring,
+        "session_store",
+        GuardedSessionStore,
+        dyn SessionStore,
+        NullSessionStore,
+        match config.session_store {
+            SessionStoreKind::Memory =>
+                Ok(Arc::new(MemorySession::default()) as Arc<dyn SessionStore>),
+            SessionStoreKind::File => FileSessionStore::from_state_dir().and_then(|store| {
+                store.prepare()?;
+                Ok(Arc::new(store) as Arc<dyn SessionStore>)
+            }),
         }
-    };
-    let bridge = Arc::new(ApprovalBridge::new());
+    );
 
     // R15: the fs facade is the only place the file system is touched; the tools execute through
     // the contract, and the loop canonicalises and authorises every resource before them.
-    let fs_impl = RealFs::new(RealFs::default_temp_root())?;
-    let temp_root = fs_impl.temp_root().to_path_buf();
-    let fs: Arc<dyn Fs> = Arc::new(fs_impl);
+    let mut temp_root = RealFs::default_temp_root();
+    let fs_built = match RealFs::new(RealFs::default_temp_root()) {
+        Ok(real) => {
+            temp_root = real.temp_root().to_path_buf();
+            Ok(Arc::new(real) as Arc<dyn Fs>)
+        }
+        Err(error) => Err(error),
+    };
+    let fs = module!(wiring, "fs", GuardedFs, dyn Fs, NullFs, fs_built);
 
     // R16: the process supervisor is the only place a child is spawned; the process-backed tools
     // build argv from validated arguments and execute through this contract.
-    let process: Arc<dyn Process> = Arc::new(RealProcess::new());
+    let process = module!(
+        wiring,
+        "process",
+        GuardedProcess,
+        dyn Process,
+        NullProcess,
+        Ok(Arc::new(RealProcess::new()) as Arc<dyn Process>)
+    );
 
     // R18: the network facade is the only place an outbound connection is opened. The shipped
     // default is https only, public addresses only, no proxies — the run's snapshot then decides
     // whether `http.get` may be used at all and which hosts it may reach.
-    let network: Arc<dyn Network> = Arc::new(RealNetwork::new());
+    let network = module!(
+        wiring,
+        "network",
+        GuardedNetwork,
+        dyn Network,
+        NullNetwork,
+        Ok(Arc::new(RealNetwork::new()) as Arc<dyn Network>)
+    );
 
     // R15: the kernel boundary capability. It is constructed unconfined and applied by the daemon
     // start before the async runtime exists (the facade documents why the application point is the
     // daemon's own thread); the runtime only ever *reports* what the kernel enforces.
-    let confinement: Arc<dyn Confinement> = Arc::new(LandlockConfinement::new());
+    let confinement = module!(
+        wiring,
+        "confinement",
+        GuardedConfinement,
+        dyn Confinement,
+        NullConfinement,
+        Ok(Arc::new(LandlockConfinement::new()) as Arc<dyn Confinement>)
+    );
 
     // R6/D10: one provider seam for the whole process. The run loop streams from it, and every
     // configured expert issues its single request through the same map — the map routes by the
     // request's typed selection, so no second locator or global model exists (R8).
-    let provider = build_provider(config)?;
+    let provider = module!(
+        wiring,
+        "provider",
+        GuardedProvider,
+        dyn Provider,
+        NullProvider,
+        build_provider(config)
+    );
 
-    let run_service: Arc<dyn RunService> = Arc::new(RunLoop::new(
-        provider.clone(),
-        Arc::new(SnapshotPolicy),
-        Arc::new(DemoTransform),
-        bridge.clone() as Arc<dyn ApprovalSource>,
-        clock.clone(),
-        session_store.clone(),
-        fs.clone(),
-    ));
+    // R13/R14: the two pure in-process decisions the loop makes per call.
+    let policy = module!(
+        wiring,
+        "policy",
+        GuardedPolicy,
+        dyn Policy,
+        NullPolicy,
+        Ok(Arc::new(SnapshotPolicy) as Arc<dyn Policy>)
+    );
+    let transform = module!(
+        wiring,
+        "transform",
+        GuardedTransform,
+        dyn Transform,
+        NullTransform,
+        Ok(Arc::new(DemoTransform) as Arc<dyn Transform>)
+    );
 
-    // The published catalogue: the demo stand-ins stay registered (the black-box suite asserts
-    // them) beside the real narrow `fs.*` family and the process-backed pair (R12).
+    // R20: the approval bridge is one instance behind two contract faces (the loop's question,
+    // the runtime's response routing). Each face gets its own guard: a panic in one is contained
+    // to it, and the status report names both.
+    let bridge = Arc::new(ApprovalBridge::new());
+    let approval = module!(
+        wiring,
+        "approval",
+        GuardedApprovalSource,
+        dyn ApprovalSource,
+        NullApprovalSource,
+        Ok(Arc::clone(&bridge) as Arc<dyn ApprovalSource>)
+    );
+    let approvals = module!(
+        wiring,
+        "approval_registry",
+        GuardedApprovalRegistry,
+        dyn ApprovalRegistry,
+        NullApprovalRegistry,
+        Ok(bridge as Arc<dyn ApprovalRegistry>)
+    );
+
+    // R2: the single run loop both paths reach, over the guarded collaborators (so a call site
+    // already holds the slot the guard retires).
+    let run_loop = RunLoop::new(
+        Arc::clone(&provider),
+        Arc::clone(&policy),
+        Arc::clone(&transform),
+        Arc::clone(&approval),
+        Arc::clone(&clock),
+        Arc::clone(&session_store),
+        Arc::clone(&fs),
+    );
+    let run_service = module!(
+        wiring,
+        "run_service",
+        GuardedRunService,
+        dyn RunService,
+        NullRunService,
+        Ok(Arc::new(run_loop) as Arc<dyn RunService>)
+    );
+
+    // --- the published tool catalogue -------------------------------------
+
+    // The demo stand-ins stay registered (the black-box suite asserts them) beside the real
+    // narrow `fs.*` family and the process-backed pair (R12).
     let mut tools = demo_catalog();
-    for tool in fs_tools(fs.clone(), temp_root) {
+    for tool in fs_tools(Arc::clone(&fs), temp_root) {
         tools = tools.with(tool);
     }
-    for tool in process_tools(process.clone()) {
+    for tool in process_tools(Arc::clone(&process)) {
         tools = tools.with(tool);
     }
-    for tool in http_tools(network.clone()) {
+    for tool in http_tools(Arc::clone(&network)) {
         tools = tools.with(tool);
     }
     // D10/R31: every configured `[[expert]]` profile becomes one `expert.<name>` tool in the
     // published catalogue. The host authored its charter, model and caps; the tool itself has no
     // authority beyond the single provider request.
-    for tool in expert_tools(&config.experts, provider.clone()) {
+    for tool in expert_tools(&config.experts, Arc::clone(&provider)) {
         tools = tools.with(tool);
     }
 
     let runtime = Runtime::new(
-        run_service.clone(),
-        bridge.clone() as Arc<dyn ApprovalRegistry>,
+        Arc::clone(&run_service),
+        Arc::clone(&approvals),
         tools,
         crate::facades::random::hex(8),
-        confinement.clone(),
-        session_store.clone(),
+        Arc::clone(&confinement),
+        Arc::clone(&session_store),
+        Arc::clone(&status),
     );
-
-    app::register(clock.clone());
-    app::register(session_store);
-    app::register(fs);
-    app::register(process);
-    app::register(network);
-    app::register(confinement);
-    app::register(bridge.clone() as Arc<dyn ApprovalSource>);
-    app::register(bridge as Arc<dyn ApprovalRegistry>);
-    app::register(run_service);
     app::register(runtime);
+
+    // The construction record, for the daemon's start to log. `runtime.status` reports the live
+    // roster (`ModuleStatus`), which also reflects later retirements.
+    app::register(BootReport {
+        modules: status.modules(),
+    });
 
     Ok(())
 }
@@ -206,6 +436,8 @@ mod tests {
         assert!(app::get::<Arc<dyn ApprovalSource>>().is_ok());
         assert!(app::get::<Arc<dyn ApprovalRegistry>>().is_ok());
         assert!(app::get::<Runtime>().is_ok());
+        assert!(app::get::<Arc<dyn Diagnostics>>().is_ok());
+        assert!(app::get::<Arc<ModuleStatus>>().is_ok());
         assert!(
             app::get::<Arc<dyn Fs>>().is_ok(),
             "the fs facade is registered"
@@ -222,6 +454,57 @@ mod tests {
             app::get::<Arc<dyn Confinement>>().is_ok(),
             "the confinement capability is registered"
         );
+        assert!(
+            app::get::<Arc<dyn Provider>>().is_ok(),
+            "the provider seam is registered"
+        );
+    }
+
+    #[test]
+    fn the_boot_report_names_every_module_and_the_daemon_still_serves() {
+        bootstrap().expect("bootstrap succeeds");
+        let report = app::get::<BootReport>().expect("the boot report is registered");
+        let named: Vec<&str> = report.modules.iter().map(|module| module.name).collect();
+        for expected in [
+            "clock",
+            "session_store",
+            "fs",
+            "process",
+            "network",
+            "confinement",
+            "provider",
+            "policy",
+            "transform",
+            "approval",
+            "approval_registry",
+            "run_service",
+        ] {
+            assert!(named.contains(&expected), "boot named {named:?}");
+        }
+        // Every registered contract type answers, whether or not its real module constructed.
+        assert!(app::get::<Arc<dyn Fs>>().is_ok());
+        assert!(app::get::<Arc<dyn SessionStore>>().is_ok());
+    }
+
+    #[test]
+    fn a_module_that_cannot_construct_leaves_its_null_object_serving() {
+        use crate::components::containment::ModuleStatus;
+        use crate::facades::diagnostics::NullDiagnostics;
+
+        let status = Arc::new(ModuleStatus::new());
+        let diagnostics: Arc<dyn Diagnostics> = Arc::new(NullDiagnostics);
+        let guard = build_guard::<dyn Fs>(
+            "fs",
+            Err(Error::internal("fixture: the facade refused its root")),
+            Arc::new(NullFs::default()) as Arc<dyn Fs>,
+            &diagnostics,
+            &status,
+        );
+        // The daemon is still serving: the module answers, as its null object.
+        assert!(guard.is_retired());
+        assert!(!status.is_healthy("fs"));
+        let call = guard.call(|_live| Ok(()));
+        assert!(call.is_ok(), "the null object still fills the contract");
     }
 
     #[test]

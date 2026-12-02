@@ -62,11 +62,21 @@ an expert may return a work order the parent acts on (or re-delegates), never a 
 The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **233 Rust tests**) and
 `just integration` (8 files / **50 tests**).
 
-Two cards follow, both from D17/R32 (strict orchestration, contained singletons): **S6a** makes
-strictness mechanical (lint gate + the remaining production sites), and **S6b** contains the residual
-class at the singleton boundary — null objects registered first so nothing checks presence, a guard
-that logs and retires a panicking singleton to its null object, and a `BootReport` that starts the
-daemon even when a module failed.
+The two D17/R32 cards are delivered. **S6a** made strictness mechanical: a crate-level lint gate
+(no `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` in production code), `just panic-free` as
+its human-readable twin, and the remaining production sites removed. **S6b** then contained the
+residual class at the singleton boundary: a diagnostics contract (stderr, injected — never a global
+logger), a null object registered for every contract type *first* so no call site checks presence, a
+guard per module that reports a panic, drops the instance and swaps the slot to the null object
+(`internal { module }` once, `capability_missing` afterwards — retired until restart, never retried),
+guarding of stream polls as well as calls, a `BootReport` that lets the daemon serve when a module
+could not be constructed, and a `modules: [{ name, healthy }]` roster in `runtime.status`. A panic
+inside `process.run` still reaps its process group (D9's drop guard runs during unwinding), which is
+the composition guarantee the two decisions were for: the containment composes with reaping instead
+of bypassing it. `panic = "unwind"` is recorded in `Cargo.toml` beside the profile, with the note
+that `abort` forfeits containment. The gate is green — `just check` (fmt, clippy `-D warnings`,
+hygiene, **198 unit tests** plus every integration crate) and `just integration` (8 files /
+**50 tests**).
 
 ## Story cards
 
@@ -85,7 +95,7 @@ daemon even when a module failed.
 | ✅ | S4h — Bounded parallel tool fan-out | independent read-only calls concurrently, declared-order commit, semaphore cap, approvals resolved before fan-out | R23; determinism + budget tests |
 | ✅ | S5 — Reasoning-only experts (D10) | `[[expert]]` config → `expert.<name>` tools over one empty-catalogue `ModelRequest`, typed model selection, mandatory "Not for:" charter, capped/refused I/O, `$meta` usage roll-up | R31; no-tools / no-recursion / statelessness tests (D16) |
 | ✅ | S6a — No panic points in production paths | crate-level lint gate (`cfg_attr(not(test), deny(unwrap_used, expect_used, panic, todo, unimplemented))`), the remaining production sites, saturating counters | R32; sweep returns zero |
-| ⬜ | S6b — Singleton containment | null objects registered first (no presence checks), per-module guard that logs + retires a panicking singleton to its null object, `BootReport`, `runtime.status` module list | R32/D17; app survives a module panic |
+| ✅ | S6b — Singleton containment | null objects registered first (no presence checks), per-module guard that logs + retires a panicking singleton to its null object, `BootReport`, `runtime.status` module list | R32/D17; app survives a module panic |
 | ⬜ | S6c — Boot lifecycle (construct → register → run, lazy init) | minimal construction (no side effects), lazy first-access init, single pre-run confinement step, config read once | JigsawFlow §3.3/§5; side-effect-free construction test |
 
 ## Hand-offs
@@ -108,6 +118,7 @@ are a separate, private artifact referenced by stem only.
 | `11-s4h-parallel-fanout.md` | S4h — the pure wave planner, atomic batch admission, declared-order commit, `max_outstanding_calls` (D15) |
 | `12-s5-experts.md` | S5 — the expert profile, the one-request tool, the mandatory "Not for:" charter, the `$meta` usage roll-up (D10/R31, D16) |
 | `13-s6a-no-panic-gate.md` | S6a — the crate-level panic lint gate, `just panic-free`, the remaining production sites, saturating counters (R32/D17) |
+| `14-s6b-module-containment.md` | S6b — the diagnostics contract, null objects as the registry default, the per-module guard (retire, never retry), `BootReport`, the `modules` roster in `runtime.status` (R32/D17) |
 
 The S4f–S5 model notes ran in order (stems):
 `…-06-flash-innervate-s4f-approval-cli` (delivered),
@@ -117,10 +128,9 @@ The S4f–S5 model notes ran in order (stems):
 
 No model note is queued for the delivered set. Queued now (stems, run order):
 `2026-12-01-10-flash-innervate-s6a-no-panic-gate` (S6a — delivered),
-`2026-12-01-11-flash-innervate-s6b-module-containment` (S6b — after S6a, which removes the panic
-sites the containment work would otherwise have to wrap around),
+`2026-12-01-11-flash-innervate-s6b-module-containment` (S6b — delivered),
 `2026-12-01-12-flash-innervate-s6c-boot-phases` (S6c — boot lifecycle: construct → register → init
-→ run; run before S6b, since both rewrite `boot.rs`).
+→ run; rewritten after S6b, which restructured `boot.rs` into the null-first `module!` steps).
 
 ## Known issues
 

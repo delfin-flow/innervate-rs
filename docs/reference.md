@@ -71,6 +71,12 @@ text out of a pipe (R1/R20).
   ask about exits **6** (`approval_required`). The resolution is recorded per call in the session
   log (`SessionEntryKind::ApprovalResolved`), including `AutoApproved` and `Expired`.
 
+- **Module roster (D17).** `runtime.status` carries `modules: [{ "name": "fs", "healthy": true },
+  …]` beside the existing keys: every registered contract, in boot's declaration order, with
+  `healthy: false` meaning *this module is its null object* — it failed to construct, or it
+  panicked and was retired. `start` logs what boot could not construct (a `warn` line per module
+  through the diagnostics contract, stderr only), and the daemon serves regardless.
+
 The transport is behind the `Transport` contract, so socket specifics never reach command handlers.
 
 ## Configuration
@@ -201,9 +207,12 @@ embedder's lifetime and nothing on disk.
   process exit (or `stop`) flushes it. A crash can therefore lose the tail. The reader tolerates
   exactly that case — a final line without its newline is dropped — while `replay` refuses a log
   with a hole in the middle (`session_corrupt`) instead of silently reporting a shorter run.
-- **Refusal, not exposure (R21).** Boot refuses to start when the directory cannot be made `0700`,
-  is a symlink, is not a directory, or is owned by another uid. The log holds only what the
-  contract defines; no credential, environment value or raw tool output is ever written.
+- **Refusal, not exposure (R21).** The store refuses a directory it cannot make `0700`, one that
+  is a symlink, is not a directory, or is owned by another uid. Because nothing is written through
+  it, the log holds only what the contract defines; no credential, environment value or raw tool
+  output is ever written. Under D17 that refusal is no longer fatal to the daemon: the file store
+  is not constructed, `session_store` stays its null object (nothing recorded, `replay` answers
+  `capability_missing`), the start reports the module and every other capability serves.
 - **`sessions` after a restart.** `sessions.list` is the union of the live registry (which is the
   only thing that knows a run is still going) and the store's recorded runs. A recorded run carries
   `state` derived from its last entry — `finished`, `cancelled`, or `incomplete` when no `Outcome`
@@ -361,6 +370,36 @@ unwinding. The claim is "no known panic points and a mechanical gate", not "pani
 `indexing_slicing` and `arithmetic_side_effects` are not yet enforced (a crate-level `warn` would be
 overridden by the gate's `-D warnings`); raising them is a separate decision.
 
+### Module containment (D17, S6b)
+
+The gate covers our code; containment covers everything a module may still do. Two rules:
+
+- **Null objects are the registry default.** `boot.rs` registers a null object for every contract
+  type *first*, then replaces it with the real module when construction succeeds. `app::get` never
+  answers "absent", so no call site branches on presence: a missing, failed or retired module *is*
+  its null object, whose fallible methods return `capability_missing` with the module named
+  (`{ "module": "fs", "kind": "null_object" }`) and whose infallible ones fail closed (deny,
+  expire, report `unavailable`, store nothing).
+- **One guard per module, applied at construction.** `components/containment.rs` owns the module's
+  slot (`RwLock<Arc<dyn Trait>>`); the guarded instance is what the registry and every component
+  receive. A call runs under `catch_unwind`; on a panic the guard reports an `error` through the
+  injected diagnostics contract, **drops the instance, swaps the slot to that contract's null
+  object**, and returns `internal { module }`. Later calls reach the null object and fail closed.
+  Streams are guarded per poll too, so a panic mid-stream becomes the contract's own terminal
+  event (`RunFailed { internal }` / a provider `RunEnded` error) rather than a truncated
+  connection.
+- **Retired until restart.** Nothing is retried, rebuilt or re-registered in the same process, and
+  there is no nested containment: a retired module stays its null object and `runtime.status` names
+  it. The mechanism must never become a place a bug hides.
+- **`panic = "unwind"`** is recorded in `Cargo.toml` beside `[profile.release]`. The swap *needs*
+  unwinding (`catch_unwind` is a no-op under `abort`). Choosing `abort` deliberately forfeits
+  containment — a panic anywhere ends the process — while the strict-orchestration gate and the
+  null-object default stand unchanged; the trade is written down so it stays a decision.
+- **Residual.** Third-party code that aborts, corrupts its own invariants without unwinding, or
+  panics while the process is already panicking is outside the guarantee. A contained panic still
+  prints the standard Rust panic message to stderr before the guard's own report — both are honest,
+  neither is a promise that the instance was sane.
+
 ### Kernel confinement (R15, D12)
 
 The in-process pipeline is data governance, not a sandbox: `fs.rs` opens the object (dirfd-relative)
@@ -405,15 +444,16 @@ src/
                        config, approval, protocol (the versioned wire envelopes)
   contracts/           Provider, Tool, Policy, Transform, Transport, Session/SessionStore, Clock,
                        Fs, Process, Network, Confinement, Config, ApprovalSource/ApprovalRegistry,
-                       RunService
+                       RunService, Diagnostics
   facades/             clock, socket (transport + runtime dir + lock), config/policy loader,
                        fs (cap-std, the only file-system touch), process (the supervisor),
                        network (the only outbound connection), confinement (the only Landlock
-                       touch), session_file (the append-only NDJSON log), demo provider + tools,
-                       random
+                       touch), session_file (the append-only NDJSON log), diagnostics (stderr),
+                       demo provider + tools, random
   components/          run loop (state machine), fragment accumulator, session storage,
                        approval bridge, runtime (daemon), client, tools (`fs.*`, `process.run`,
-                       `git.read`, `http.get`)
+                       `git.read`, `http.get`), null objects, the containment guard and its
+                       per-contract adapters
   commands/            CLI surface, one module per subcommand, thin handlers
   registry.rs          the singleton registry (define_registry!)
   boot.rs              the only place that constructs and registers

@@ -57,7 +57,7 @@ that amends any of them.
 | Config file, precedence, policy profile (resource + process + egress + confinement rules), `[[expert]]` profiles | `## Configuration` |
 | Session layout, durability policy, restart-visible listing, `replay` | `## Session storage and replay (R26)` |
 | Provider, demo catalogue, `fs.*`, the process-backed pair, `http.get` and `expert.<name>` | `## Provider and tools` |
-| Platform limits, kernel confinement (modes, what is granted, reporting) | `## Platform` |
+| Platform limits, panic policy, module containment (null objects, the guard, `panic = "unwind"`), kernel confinement | `## Platform` |
 | Source tree | `## Shape` |
 | Crates and why each is there | `## Dependencies` |
 | Process exit codes (R1) | `## Exit codes (R1)` |

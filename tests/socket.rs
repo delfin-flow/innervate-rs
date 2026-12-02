@@ -112,6 +112,7 @@ async fn socket_path_replays_the_in_process_suite() {
         "test-instance".to_string(),
         Arc::new(FakeConfinement::new(Default::default())),
         Arc::new(MemorySession::default()),
+        Arc::new(innervate_rs::components::containment::ModuleStatus::new()),
     ));
 
     let listener = UnixListener::bind(&socket_path).expect("bind");

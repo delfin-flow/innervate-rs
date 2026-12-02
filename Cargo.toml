@@ -58,6 +58,14 @@ genai = { version = "0.7.6", optional = true, default-features = false, features
 assert_cmd = "2"
 predicates = "3"
 
+# D17/R32: the containment mechanism (``catch_unwind`` in ``components/containment.rs``) needs
+# unwinding to swap a panicking singleton for its null object. ``panic = "abort"`` is a legitimate
+# choice but deliberately forfeits D17 clause 3 (a panic anywhere ends the process); clauses 1, 2
+# and 4 (strict orchestration, null objects as the registry default, no retry) stand unchanged.
+# Recorded beside the profile so the trade stays visible rather than accidental.
+[profile.release]
+panic = "unwind"
+
 [features]
 # The real provider adapter (S4e/D6). Off by default: the demo provider is the shipped default,
 # and the existing suites stay provider-free.

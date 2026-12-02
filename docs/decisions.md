@@ -7,7 +7,8 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D17 — A singleton that fails is logged, swapped for its null object, and the app keeps serving
 
-- **Date:** 2026-12-01 · **Status:** accepted
+- **Date:** 2026-12-01 · **Status:** accepted · **implemented in S6b** (`components/containment.rs`,
+  `components/guarded.rs`, `components/null.rs`; `panic = "unwind"` in `Cargo.toml`)
 - **Decision:** strictness where it can be enforced mechanically, containment where it cannot.
   1. **Orchestration is strict.** Any JigsawFlow singleton (a module registered in `boot.rs`), the
      code that calls one, and business logic in general have **no panic points**: every path has an

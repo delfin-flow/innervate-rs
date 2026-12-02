@@ -271,6 +271,19 @@ fn render_result(method: &str, result: &Value) {
                 (Some(state), None) => println!("confinement: {state}"),
                 _ => {}
             }
+            // D17: a module that failed to construct or panicked is named here, never omitted.
+            for module in result["modules"]
+                .as_array()
+                .map(|a| a.as_slice())
+                .unwrap_or(&[])
+            {
+                if module["healthy"].as_bool() == Some(false) {
+                    println!(
+                        "module {}: unavailable",
+                        module["name"].as_str().unwrap_or("?")
+                    );
+                }
+            }
             for run in result["runs"]
                 .as_array()
                 .map(|a| a.as_slice())

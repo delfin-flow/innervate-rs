@@ -19,6 +19,7 @@ use tokio::signal::unix::SignalKind;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
+use crate::components::containment::ModuleStatus;
 use crate::contracts::approval::ApprovalRegistry;
 use crate::contracts::confinement::Confinement;
 use crate::contracts::run_service::RunService;
@@ -46,6 +47,7 @@ pub struct Runtime {
     instance_id: String,
     confinement: Arc<dyn Confinement>,
     sessions: Arc<dyn SessionStore>,
+    modules: Arc<ModuleStatus>,
 }
 
 impl Runtime {
@@ -56,6 +58,7 @@ impl Runtime {
         instance_id: String,
         confinement: Arc<dyn Confinement>,
         sessions: Arc<dyn SessionStore>,
+        modules: Arc<ModuleStatus>,
     ) -> Self {
         Self {
             run_service,
@@ -64,6 +67,7 @@ impl Runtime {
             instance_id,
             confinement,
             sessions,
+            modules,
         }
     }
 
@@ -84,6 +88,7 @@ impl Runtime {
             instance_id: self.instance_id.clone(),
             confinement: self.confinement.clone(),
             sessions: self.sessions.clone(),
+            modules: self.modules.clone(),
             runs: Mutex::new(HashMap::new()),
             shutdown: CancellationToken::new(),
             started: Instant::now(),
@@ -159,6 +164,7 @@ struct RuntimeState {
     instance_id: String,
     confinement: Arc<dyn Confinement>,
     sessions: Arc<dyn SessionStore>,
+    modules: Arc<ModuleStatus>,
     runs: Mutex<HashMap<String, Arc<RunRecord>>>,
     shutdown: CancellationToken,
     started: Instant,
@@ -590,6 +596,9 @@ impl RuntimeState {
                     // R15: the host must be able to see whether the kernel is confining this
                     // daemon — reporting the intent would be a lie whenever the kernel declined.
                     "confinement": self.confinement.status(),
+                    // D17: which modules are still their real instance. A module that failed
+                    // to construct or panicked is listed as unhealthy, not quietly omitted.
+                    "modules": self.modules.modules(),
                     "runs": runs,
                 }),
             ),
