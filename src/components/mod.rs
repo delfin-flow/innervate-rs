@@ -7,6 +7,7 @@ pub mod approval_bridge;
 pub mod client;
 pub mod containment;
 pub mod guarded;
+pub mod module_builder;
 pub mod null;
 pub mod provider_map;
 pub mod run_loop;

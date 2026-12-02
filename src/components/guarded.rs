@@ -49,6 +49,13 @@ use crate::domain::request::{ModelRequest, RunRequest};
 use crate::domain::session::{SessionEntry, SessionRecord};
 use crate::domain::tool::ToolCall;
 
+/// The adapter's one type-level fact: given the guard, produce the `Arc` of the contract it
+/// implements. `boot`'s `build_module` is generic over this trait, which is what lets a plain
+/// function replace a macro (a design pattern over metaprogramming).
+pub trait GuardedAdapter<C: ?Sized + Send + Sync + 'static>: Send + Sync + 'static {
+    fn wrap(inner: Arc<Guarded<C>>) -> Arc<C>;
+}
+
 /// Declare one adapter: the guard it owns and the two constructors boot needs.
 macro_rules! guarded_adapter {
     ($name:ident, $contract:ty, $doc:literal) => {
@@ -78,6 +85,12 @@ macro_rules! guarded_adapter {
             /// components and the status report).
             pub fn from_guard(inner: Arc<Guarded<$contract>>) -> Self {
                 Self { inner }
+            }
+        }
+
+        impl GuardedAdapter<$contract> for $name {
+            fn wrap(inner: Arc<Guarded<$contract>>) -> Arc<$contract> {
+                Arc::new(Self::from_guard(inner))
             }
         }
     };

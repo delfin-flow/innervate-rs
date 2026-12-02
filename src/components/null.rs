@@ -15,6 +15,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use serde_json::json;
@@ -53,11 +54,18 @@ pub fn missing(module: &'static str) -> Error {
     )
 }
 
+/// A null object's one type-level fact: it can produce the `Arc` of the contract it nullifies.
+/// `boot`'s [`crate::components::module_builder::build_module`] is generic over this, alongside
+/// [`crate::components::guarded::GuardedAdapter`], so a plain function replaces a macro.
+pub trait NullObject<C: ?Sized + Send + Sync + 'static>: Send + Sync + 'static {
+    fn null() -> Arc<C>;
+}
+
 /// Declare one null object: the `module` name it reports, a constructor, and the canonical
 /// default name. The trait impls below stay explicit — a macro that guessed every method shape
 /// would be the thing this card deliberately avoids.
 macro_rules! null_object {
-    ($name:ident, $default:literal, $doc:literal) => {
+    ($name:ident, $contract:ty, $default:literal, $doc:literal) => {
         #[doc = $doc]
         pub struct $name {
             module: &'static str,
@@ -84,66 +92,84 @@ macro_rules! null_object {
                 Self::new($default)
             }
         }
+
+        impl NullObject<$contract> for $name {
+            fn null() -> Arc<$contract> {
+                Arc::new(Self::default())
+            }
+        }
     };
 }
 
 null_object!(
     NullClock,
+    dyn Clock,
     "clock",
     "A clock with no time source: `now` reports the epoch."
 );
 null_object!(
     NullFs,
+    dyn Fs,
     "fs",
     "No file system: every operation fails closed."
 );
 null_object!(
     NullProcess,
+    dyn Process,
     "process",
     "No process supervisor: nothing can be spawned."
 );
 null_object!(
     NullNetwork,
+    dyn Network,
     "network",
     "No egress: every request fails closed."
 );
 null_object!(
     NullConfinement,
+    dyn Confinement,
     "confinement",
     "No kernel boundary: `apply` fails closed, `status` reports `unavailable`."
 );
 null_object!(
     NullProvider,
+    dyn Provider,
     "provider",
     "No model provider: no turn can be streamed."
 );
 null_object!(
     NullPolicy,
+    dyn Policy,
     "policy",
     "No policy: every decision is a denial."
 );
 null_object!(
     NullTransform,
+    dyn Transform,
     "transform",
     "No transform: no raw output passes."
 );
 null_object!(
     NullApprovalSource,
+    dyn ApprovalSource,
     "approval",
     "Nobody to ask: an approval request expires (fail closed)."
 );
 null_object!(
     NullApprovalRegistry,
+    dyn ApprovalRegistry,
     "approval",
     "No pending approvals: nothing can be bound, resolved or aborted."
 );
 null_object!(
     NullSessionStore,
+    dyn SessionStore,
     "session_store",
     "No session storage: nothing is recorded, nothing replays."
 );
 null_object!(
     NullRunService,
+    dyn RunService,
     "run_service",
     "No run loop: every run fails closed as `capability_missing`."
 );
