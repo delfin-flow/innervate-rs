@@ -86,6 +86,7 @@ daemon even when a module failed.
 | ✅ | S5 — Reasoning-only experts (D10) | `[[expert]]` config → `expert.<name>` tools over one empty-catalogue `ModelRequest`, typed model selection, mandatory "Not for:" charter, capped/refused I/O, `$meta` usage roll-up | R31; no-tools / no-recursion / statelessness tests (D16) |
 | ⬜ | S6a — No panic points in production paths | crate-level lint gate (`cfg_attr(not(test), deny(unwrap_used, expect_used, panic, todo, unimplemented))`), the remaining production sites, saturating counters | R32; sweep returns zero |
 | ⬜ | S6b — Singleton containment | null objects registered first (no presence checks), per-module guard that logs + retires a panicking singleton to its null object, `BootReport`, `runtime.status` module list | R32/D17; app survives a module panic |
+| ⬜ | S6c — Boot lifecycle (construct → register → init → run) | construction pure (no side effects), distinct `init()` phase, config read once | JigsawFlow §3.3/§5; side-effect-free construction test |
 
 ## Hand-offs
 
@@ -116,7 +117,9 @@ The S4f–S5 model notes ran in order (stems):
 No model note is queued for the delivered set. Queued now (stems, run order):
 `2026-12-01-10-flash-innervate-s6a-no-panic-gate` (S6a — next),
 `2026-12-01-11-flash-innervate-s6b-module-containment` (S6b — after S6a, which removes the panic
-sites the containment work would otherwise have to wrap around).
+sites the containment work would otherwise have to wrap around),
+`2026-12-01-12-flash-innervate-s6c-boot-phases` (S6c — boot lifecycle: construct → register → init
+→ run; run before S6b, since both rewrite `boot.rs`).
 
 ## Known issues
 
