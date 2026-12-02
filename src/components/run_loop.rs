@@ -8,7 +8,7 @@
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_core::Stream;
 use futures_util::stream::FuturesOrdered;
@@ -172,6 +172,12 @@ impl Driver {
             }
         };
 
+        // R23: the run's wall deadline (config `run_deadline_ms`). Checked at every turn
+        // boundary and used to bound the per-turn stream and each tool call, so a run can never
+        // outlive it by sitting idle in a slow turn or a slow tool.
+        let started = Instant::now();
+        let run_deadline = request.budget.max_wall_time().map(|limit| started + limit);
+
         let mut messages = std::mem::take(&mut request.messages);
         let mut usage = Usage::default();
         let mut turns: u64 = 0;
@@ -209,6 +215,15 @@ impl Driver {
                     return;
                 }
             }
+            if run_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                self.emitter.emit(RunEventKind::RunFailed {
+                    error: Error::with_detail(
+                        ErrorCode::BudgetExceeded,
+                        json!({ "reason": "run_deadline_exceeded" }),
+                    ),
+                });
+                return;
+            }
             if cancel.is_cancelled() {
                 self.emitter.emit(RunEventKind::RunCancelled);
                 return;
@@ -239,7 +254,28 @@ impl Driver {
             let mut stop_reason = StopReason::Completed;
             let mut provider_details = serde_json::Value::Null;
 
-            while let Some(event) = stream.next().await {
+            loop {
+                let next = match run_deadline {
+                    None => stream.next().await,
+                    Some(deadline) => {
+                        let sleep =
+                            tokio::time::sleep_until(tokio::time::Instant::from_std(deadline));
+                        tokio::pin!(sleep);
+                        tokio::select! {
+                            event = stream.next() => event,
+                            _ = &mut sleep => {
+                                self.emitter.emit(RunEventKind::RunFailed {
+                                    error: Error::with_detail(
+                                        ErrorCode::BudgetExceeded,
+                                        json!({ "reason": "run_deadline_exceeded" }),
+                                    ),
+                                });
+                                return;
+                            }
+                        }
+                    }
+                };
+                let Some(event) = next else { break };
                 if cancel.is_cancelled() {
                     self.emitter.emit(RunEventKind::RunCancelled);
                     return;
@@ -513,7 +549,7 @@ impl Driver {
                     let tool = Arc::clone(&admitted.tool);
                     let call = admitted.call.clone();
                     let limits = limits.clone();
-                    let tool_deadline_ms = request.limits.tool_deadline_ms;
+                    let deadline = tool_deadline(request.limits.tool_deadline_ms, run_deadline);
                     let cancel = cancel.clone();
                     let semaphore = Arc::clone(&semaphore);
                     outstanding.push_back(async move {
@@ -531,14 +567,9 @@ impl Driver {
                             // as an internal failure keeps the fail-closed shape if it ever is.
                             Err(_) => return (index, Err(Error::new(ErrorCode::Internal))),
                         };
-                        let outcome = execute_with_deadline(
-                            tool.as_ref(),
-                            &call,
-                            tool_deadline_ms,
-                            &limits,
-                            cancel,
-                        )
-                        .await;
+                        let outcome =
+                            execute_with_deadline(tool.as_ref(), &call, deadline, &limits, cancel)
+                                .await;
                         (index, outcome)
                     });
                 }
@@ -714,25 +745,68 @@ fn with_canonical_resource(
 /// Run one tool call, enforcing the per-tool deadline when configured (R23). Takes owned-by-the-
 /// caller values only, so a concurrent wave can hold one of these per call without borrowing the
 /// loop.
+/// Which budget a tool call is running against, and what to report when it expires: a tool never
+/// overshoots the run it belongs to (R23), and the code names the limit that actually fired —
+/// `tool_failed` for the tool's own deadline, `budget_exceeded` for the run's.
+#[derive(Debug, Clone, Copy)]
+struct ToolDeadline {
+    limit: Duration,
+    code: ErrorCode,
+    reason: &'static str,
+}
+
+/// The tighter of the tool's configured deadline and the run's remaining time. A tie goes to the
+/// run: the run boundary is the authority, the tool deadline is a refinement of it.
+fn tool_deadline(
+    configured_ms: Option<u64>,
+    run_deadline: Option<Instant>,
+) -> Option<ToolDeadline> {
+    let configured = configured_ms.map(Duration::from_millis);
+    let remaining = run_deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+    match (configured, remaining) {
+        (None, None) => None,
+        (Some(limit), None) => Some(ToolDeadline {
+            limit,
+            code: ErrorCode::ToolFailed,
+            reason: "tool_deadline_exceeded",
+        }),
+        (None, Some(limit)) => Some(ToolDeadline {
+            limit,
+            code: ErrorCode::BudgetExceeded,
+            reason: "run_deadline_exceeded",
+        }),
+        (Some(tool), Some(run)) if run <= tool => Some(ToolDeadline {
+            limit: run,
+            code: ErrorCode::BudgetExceeded,
+            reason: "run_deadline_exceeded",
+        }),
+        (Some(tool), Some(_)) => Some(ToolDeadline {
+            limit: tool,
+            code: ErrorCode::ToolFailed,
+            reason: "tool_deadline_exceeded",
+        }),
+    }
+}
+
 async fn execute_with_deadline(
     tool: &dyn Tool,
     call: &ToolCall,
-    tool_deadline_ms: Option<u64>,
+    deadline: Option<ToolDeadline>,
     limits: &ResourceLimits,
     cancel: CancellationToken,
 ) -> Result<serde_json::Value, Error> {
-    match tool_deadline_ms {
-        Some(ms) => {
+    match deadline {
+        Some(deadline) => {
             match tokio::time::timeout(
-                Duration::from_millis(ms),
+                deadline.limit,
                 tool.execute(&call.arguments, limits, cancel),
             )
             .await
             {
                 Ok(result) => result,
                 Err(_elapsed) => Err(Error::with_detail(
-                    ErrorCode::ToolFailed,
-                    json!({ "reason": "tool_deadline_exceeded", "call_id": call.id.as_str() }),
+                    deadline.code,
+                    json!({ "reason": deadline.reason, "call_id": call.id.as_str() }),
                 )),
             }
         }
