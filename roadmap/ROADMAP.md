@@ -133,6 +133,29 @@ No model note is queued for the delivered set. Queued now (stems, run order):
 `2026-12-01-12-flash-innervate-s6c-boot-phases` (S6c — delivered; boot lifecycle: construct →
 register → run with lazy init).
 
+## Test coverage
+
+`tests/integration` (pnpm + Vitest, black-box against the built binary) now covers every capability
+family end to end — **16 files / 81 tests**: cli, daemon lifecycle, run/streaming, protocol,
+protocol edges (truncated body, unknown method, attach beyond the end, seq contiguity, concurrent
+runs, frame boundary), approvals, fs, process/reaping, `tools --policy-profile`, budgets and
+deadlines, experts, tools over the daemon, cancellation semantics, session depth (replay with tool
+records, corrupt tail vs middle) and configuration precedence. The Rust side stays the contract lock
+(**255 tests**).
+
+Findings from writing that suite, all fixed in the same change:
+
+- **`run_deadline_ms` was not enforced** — the budget carried it and the loop ignored it. Now
+  checked at the turn boundary, on the provider stream and as a cap on each tool call; a run
+  deadline reports `budget_exceeded`, a tool's own deadline `tool_failed`.
+- **`budget_exceeded` mapped to exit 1 (internal)** — a host-set limit looked like a fault. Exit 9
+  now (D18, R1 amended).
+- **`max_outstanding_calls = 0` was a run-time internal error**, not a config error; it is refused
+  when the config is read (exit 3).
+- **A boundary without `allowed_roots` exited 1**; a policy that cannot be turned into a ruleset is
+  a config error (exit 3).
+- **`replay … | head` panicked on EPIPE** — stdout rendering now handles a closed pipe (D17).
+
 ## Known issues
 
 - `tests/process_tools.rs::cancelling_a_run_reaps_the_grandchild` is timing-sensitive: it polls up to
