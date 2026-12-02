@@ -391,7 +391,7 @@ impl RuntimeState {
             "runs.cancel" => self.handle_cancel(transport, id, params).await,
             "runtime.stop" => self.handle_stop(transport, id).await,
             "runtime.status" => self.handle_status(transport, id).await,
-            "tools.list" => self.handle_tools(transport, id).await,
+            "tools.list" => self.handle_tools(transport, id, params).await,
             "sessions.list" => self.handle_sessions(transport, id).await,
             "approval.respond" => self.handle_approval(transport, id, params).await,
             other => {
@@ -611,13 +611,32 @@ impl RuntimeState {
         &self,
         transport: &Arc<UnixSocketTransport>,
         id: u64,
+        params: serde_json::Value,
     ) -> Result<(), Error> {
+        // R12/R13: a policy profile narrows the published catalogue to what that profile would
+        // let a run use. Absent (or `null`) means the full catalogue.
+        let profile = params
+            .get("policy_profile")
+            .and_then(|value| value.as_str());
+        let snapshot = match crate::facades::config::load_policy(profile) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let mut protocol = ProtocolError::new("internal", error.message());
+                protocol.detail = Some(serde_json::json!({
+                    "kind": "config",
+                    "policy_profile": profile,
+                    "error": error.detail(),
+                }));
+                return self.send(transport, Envelope::error(id, protocol)).await;
+            }
+        };
+        let tools = self.tools.filtered(snapshot.allowed_tools.as_deref());
         self.send(
             transport,
             Envelope::result(
                 id,
                 json!({
-                    "tools": self.tools.to_model_value(),
+                    "tools": tools.to_model_value(),
                     "confinement": self.confinement.status(),
                 }),
             ),

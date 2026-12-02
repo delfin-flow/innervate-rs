@@ -110,6 +110,24 @@ impl ToolCatalog {
         self.tools.keys().map(|s| s.as_str())
     }
 
+    /// The task-scoped view a run under `allowed` would see (R12/R13): `None` allows everything,
+    /// `Some(list)` keeps exactly the named tools. Ordering is stable (name order).
+    ///
+    /// This is presentation, not authority: the run still authorises every call against its own
+    /// snapshot (`Policy`), so a filtered view can never widen what a run may execute.
+    pub fn filtered(&self, allowed: Option<&[String]>) -> Self {
+        let Some(allowed) = allowed else {
+            return self.clone();
+        };
+        let tools = self
+            .tools
+            .iter()
+            .filter(|(name, _)| allowed.iter().any(|permitted| permitted == *name))
+            .map(|(name, tool)| (name.clone(), Arc::clone(tool)))
+            .collect();
+        Self { tools }
+    }
+
     pub fn len(&self) -> usize {
         self.tools.len()
     }
@@ -175,5 +193,70 @@ mod tests {
         assert!(empty.is_empty());
         assert!(empty.get("anything").is_none());
         assert_eq!(empty.to_model_value(), Value::Array(vec![]));
+    }
+
+    /// A tool that exists only for the filter test: identity plus a name.
+    struct NamedTool(&'static str);
+
+    impl Tool for NamedTool {
+        fn id(&self) -> &ToolId {
+            static ID: std::sync::OnceLock<ToolId> = std::sync::OnceLock::new();
+            ID.get_or_init(|| ToolId::new("test.named"))
+        }
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn description(&self) -> &str {
+            "filter fixture"
+        }
+        fn effect(&self) -> Effect {
+            Effect::read_only()
+        }
+        fn input_schema(&self) -> Value {
+            Value::Object(Default::default())
+        }
+        fn execute<'a>(
+            &'a self,
+            _arguments: &'a ToolArguments,
+            _limits: &'a crate::domain::policy::ResourceLimits,
+            _cancel: tokio_util::sync::CancellationToken,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<Value, crate::domain::error::Error>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async { Ok(Value::Null) })
+        }
+    }
+
+    fn catalogue() -> ToolCatalog {
+        ToolCatalog::new()
+            .with(std::sync::Arc::new(NamedTool("a")) as std::sync::Arc<dyn Tool>)
+            .with(std::sync::Arc::new(NamedTool("b")) as std::sync::Arc<dyn Tool>)
+            .with(std::sync::Arc::new(NamedTool("c")) as std::sync::Arc<dyn Tool>)
+    }
+
+    #[test]
+    fn filtered_keeps_exactly_the_named_tools() {
+        let all = catalogue();
+        assert_eq!(all.len(), 3, "no rule keeps everything");
+        assert_eq!(
+            all.filtered(None).names().collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+
+        let allowed = vec!["b".to_string()];
+        let narrowed = all.filtered(Some(&allowed));
+        assert_eq!(narrowed.names().collect::<Vec<_>>(), ["b"]);
+        assert!(narrowed.get("a").is_none());
+
+        // An empty allow-list admits nothing (fail closed), an unknown name adds nothing.
+        assert!(all.filtered(Some(&[])).is_empty());
+        let unknown = vec!["nope".to_string()];
+        assert!(all.filtered(Some(&unknown)).is_empty());
+        // The source catalogue is untouched: filtering is a view, not a mutation.
+        assert_eq!(all.len(), 3);
     }
 }
