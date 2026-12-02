@@ -5,6 +5,55 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D17 — A module failure degrades the app, never ends it
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** panic is never control flow, and no JigsawFlow module may take the application
+  down. Three rules, each with its own mechanism:
+  1. **Expected failure is a `Result`.** Every business path has an explicit nice path and an
+     explicit non-nice path; a failure is a typed error (`R5`) and a log line, and the flow
+     continues wherever continuing is sound. `unwrap`/`expect`/`panic!` are not error handling and
+     are banned from production paths by a crate-level lint gate (`cfg_attr(not(test), deny(…))`),
+     the same way the hygiene boundary is a test rather than a promise.
+  2. **Containment is for bugs, not for errors.** Every module constructed in `boot.rs` is wrapped
+     once, at construction, in a guard decorator: a panic inside the module is caught at that
+     boundary (`catch_unwind` for sync calls, `AssertUnwindSafe` + a catch on the polled stream for
+     async), reported with the module name, and returned to the caller as `ErrorCode::Internal`. The
+     decorators live in `boot.rs` because it is the single constructor (`R7`), so no call site ever
+     has to remember the guard, and no component imports a sibling's concrete type.
+  3. **Containment is not healthy resumption.** A module that panicked is marked **degraded** and is
+     not used again: subsequent calls return `internal`/`capability_missing` for that module only,
+     while every other module keeps serving. Recycling a module whose invariants may be halfway
+     through a mutation is how you turn a bug into corruption. Recovery is a restart, not a guess.
+- **Startup is registration, not a bootstrap cascade:** `boot.rs` constructs each module, records
+  `(module, ok | failed-reason)` in a `BootReport`, registers the healthy ones and leaves the failed
+  ones absent (`R8`'s `try_get` + logged warning), instead of returning on the first error. The
+  daemon still starts, `runtime.status` reports the degraded set honestly, and a run that needs a
+  missing module fails closed with `capability_missing` — its own error, not the process's exit.
+  Triggering the loop is the last step, and only the modules it needs have to be healthy.
+- **Why:** this is a daemon serving concurrent runs. A panic in a run's task replaces the `R5`
+  envelope with a dropped connection and leaves no ledger entry — the one moment where the audit
+  trail matters most; a panic in the daemon's shutdown task is worse, because it is silently
+  swallowed while the socket stays bound. Containment converts both into an observable, typed
+  degradation. Banning panic-as-control-flow is what keeps containment from becoming a hiding place
+  for defects: the guard must stay cold in normal operation.
+- **Load-bearing prerequisites:** `panic = "unwind"` in every profile (a `panic = "abort"` profile
+  would make containment a lie — record it where the profile is configured); the guard must report
+  through an injected diagnostics contract, not a global logger (no second locator, `R8`); and
+  module health must be observable (`runtime.status`, the session log) or the degradation is
+  invisible.
+- **What it forecloses:** resuming work on a module that panicked; retry-until-healthy loops; a
+  catch-all guard around every function (the boundary is the module, not the statement); and using
+  containment to swallow a panic and report success — a contained panic is always an error return
+  plus a log, never a silent `Ok`.
+- **Residual, documented rather than promised away:** allocation failure aborts, stack exhaustion
+  aborts (or faults), a panic while already panicking aborts, and a panic in a `Drop` during
+  unwinding aborts. Panic-unwinding still runs drop guards, so a contained panic in a tool call
+  still SIGKILLs its process group (`D9`) — containment composes with reaping instead of
+  bypassing it.
+
+---
+
 ## D16 — A tool's out-of-band accounting rides a reserved `$meta` envelope, never model-visible text
 
 - **Date:** 2026-12-01 · **Status:** accepted

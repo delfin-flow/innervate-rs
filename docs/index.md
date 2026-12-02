@@ -18,6 +18,7 @@ that amends any of them.
 | Tools, policy, confinement (R11–R21) | `### Tool surface, policy, confinement` |
 | Loop, events, accounting (R22–R26) | `### Loop, events, accounting, persistence` |
 | Secondary model queries (R31) | `### Secondary model queries` |
+| Module containment and degradation (R32) | `### Module containment and degradation` |
 | Verification (R27–R30) | `### Verification` |
 | Source tree | `## Composition shape (first commit)` |
 | Name + registry state | `## Naming` |
@@ -45,8 +46,7 @@ that amends any of them.
 | D14 | one append-only session file per run; `replay` reads that file and reproduces order, not timing |
 | D15 | bounded parallel fan-out: pure wave planner, atomic batch admission, declared-order commit, `max_outstanding_calls` |
 | D16 | a tool's out-of-band accounting rides a reserved `$meta` envelope, lifted into `ToolResult.meta`; the model never sees it |
-| D8 | canonicalise before authorise; caps ride the snapshot |
-| D9 | argv-only `process.run`, the group-killing supervisor, the declared resource field |
+| D17 | a module failure degrades the app, never ends it: no panic as control flow, guarded module boundaries, degraded modules retired, startup reports and continues |
 
 ## reference.md
 

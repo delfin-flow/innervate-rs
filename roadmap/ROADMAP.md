@@ -60,8 +60,12 @@ not-idempotent effect, and its provider usage is lifted out of a reserved `$meta
 never omitted and never shown to the model. Delegation remains a **linear pass of the work item**:
 an expert may return a work order the parent acts on (or re-delegates), never a sub-sub-agent tree.
 The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **233 Rust tests**) and
-`just integration` (8 files / **50 tests**). No S6 is carded; further work starts from the open
-questions in `docs/proposal.md` (parallel experts would be a declared-effect decision).
+`just integration` (8 files / **50 tests**).
+
+Two cards follow, both from D17/R32 ("a module failure degrades the app, never ends it"): **S6a**
+makes panic-freedom mechanical (lint gate + the remaining production sites), and **S6b** contains the
+residual class at module boundaries (guard decorators, module health, a `BootReport` that starts the
+daemon even when a module failed, and honest reporting in `runtime.status`).
 
 ## Story cards
 
@@ -79,6 +83,8 @@ questions in `docs/proposal.md` (parallel experts would be a declared-effect dec
 | ✅ | S4g — File sessions + replay | NDJSON append-only log per run, restart-visible `sessions`, `replay <run_id>`, `PolicyRecorded` snapshot entry | R26; scrub + mode + crash-tail/corrupt tests (D14) |
 | ✅ | S4h — Bounded parallel tool fan-out | independent read-only calls concurrently, declared-order commit, semaphore cap, approvals resolved before fan-out | R23; determinism + budget tests |
 | ✅ | S5 — Reasoning-only experts (D10) | `[[expert]]` config → `expert.<name>` tools over one empty-catalogue `ModelRequest`, typed model selection, mandatory "Not for:" charter, capped/refused I/O, `$meta` usage roll-up | R31; no-tools / no-recursion / statelessness tests (D16) |
+| ⬜ | S6a — No panic points in production paths | crate-level lint gate (`cfg_attr(not(test), deny(unwrap_used, expect_used, panic, todo, unimplemented))`), the remaining production sites, saturating counters | R32; sweep returns zero |
+| ⬜ | S6b — Module containment + degraded startup | guard decorators wired once in `boot`, module health, `BootReport`, `runtime.status` degraded set, panicking-double tests, residual-panic docs | R32/D17; app survives a module panic |
 
 ## Hand-offs
 
@@ -106,7 +112,10 @@ The S4f–S5 model notes ran in order (stems):
 `…-08-flash-innervate-s4h-parallel-fanout` (delivered),
 `…-09-flash-innervate-s5-experts` (delivered).
 
-No model note is queued.
+No model note is queued for the delivered set. Queued now (stems, run order):
+`2026-12-01-10-flash-innervate-s6a-no-panic-gate` (S6a — next),
+`2026-12-01-11-flash-innervate-s6b-module-containment` (S6b — after S6a, which removes the panic
+sites the containment work would otherwise have to wrap around).
 
 ## Known issues
 
@@ -114,4 +123,5 @@ No model note is queued.
   5 s for the fixture to publish a pid and panics without reporting the run's events if the machine is
   loaded. Observed once during `just check` on 2026-12-01; green on every isolated and full-suite
   re-run (190 Rust tests) and on `just integration` (49 tests). Treat a failure there as "the window
-  expired", not as a reaping regression, until it is made state-based.
+  expired", not as a reaping regression, until it is made state-based. S6a's lint gate does not fix
+  it (it is a test, and tests are exempt); it is a fixture-quality task for whoever owns it.
