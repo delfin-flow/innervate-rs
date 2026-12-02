@@ -284,7 +284,21 @@ impl Session for FileSession {
                 }
             }
         }
-        let file = handle.as_mut().expect("handle set above");
+        // The handle is set by the arm above; an impossible `None` here is still a typed
+        // internal failure, never an `expect` on an invariant spanning two blocks.
+        let Some(file) = handle.as_mut() else {
+            drop(handle);
+            let error = Error::with_detail(
+                ErrorCode::Internal,
+                json!({ "kind": "session_handle_missing" }),
+            );
+            self.report(&error);
+            self.unrecorded
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(entry);
+            return;
+        };
         // One `write_all` per entry: a record is never interleaved with another.
         if let Err(error) = file.write_all(&line) {
             drop(handle);

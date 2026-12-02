@@ -12,7 +12,12 @@ pub fn hex(n: usize) -> String {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0);
-        buf[..8].copy_from_slice(&(now ^ (std::process::id() as u64)).to_be_bytes());
+        // Fill only what `buf` holds: `hex(n)` is public, so any `n` (including `< 8`) must
+        // be safe — an approval token is never worth a panic.
+        let seed = (now ^ (std::process::id() as u64)).to_be_bytes();
+        for (slot, byte) in buf.iter_mut().zip(seed.iter()) {
+            *slot = *byte;
+        }
     }
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }

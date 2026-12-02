@@ -20,6 +20,27 @@ lint:
 hygiene:
     cargo test --test hygiene
 
+# R32/D17: report production panic points (`unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!`).
+# Must print nothing. Unit tests keep `expect` as their idiom, so the scan stops at each file's
+# `#[cfg(test)] mod tests` and skips `src/components/tests.rs` (a `#[cfg(test)]` module).
+# The enforcement is the crate-level `deny(clippy::unwrap_used, …)` in `src/lib.rs`/`src/main.rs`;
+# this recipe is the human-readable companion that fails the gate too.
+panic-free:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    hits="$(awk '
+      FNR == 1 { in_tests = 0 }
+      /^[[:space:]]*#\[cfg\(test\)\]/ { in_tests = 1 }
+      /^[[:space:]]*(pub[[:space:]]+)?mod[[:space:]]+tests/ { in_tests = 1 }
+      !in_tests && !/^[[:space:]]*\/\// && /\.unwrap\(\)|\.expect\(|panic!|todo!|unimplemented!/ { print FILENAME ":" FNR ": " $0 }
+    ' $(find src -name '*.rs' ! -path 'src/components/tests.rs' | sort))"
+    if [ -n "$hits" ]; then
+        echo "panic points in production code (R32/D17):" >&2
+        echo "$hits" >&2
+        exit 1
+    fi
+    echo "panic-free: no production unwrap/expect/panic sites"
+
 # Tests under cargo-nextest when available, falling back to plain cargo test.
 test:
     #!/usr/bin/env bash

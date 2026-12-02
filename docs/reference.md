@@ -342,6 +342,25 @@ lifts into `ToolResult.meta` and strips from the output (D16). A cancelled or ti
 `Transport` contract is the seam for a later named-pipe/HTTP transport. Nothing in this milestone
 claims Windows support.
 
+### Panic policy (R32/D17)
+
+The production paths have **no known panic points**, and that is mechanical rather than a promise:
+`src/lib.rs` and `src/main.rs` carry a crate-level `cfg_attr(not(test), deny(clippy::unwrap_used,
+clippy::expect_used, clippy::panic, clippy::todo, clippy::unimplemented))`, so an `unwrap` in
+non-test code fails the lint gate (`just check`). Unit-test modules keep `expect` as the testing
+idiom; integration tests are separate crates and unaffected. `just panic-free` is the human-readable
+companion — a grep-shaped report over `src/` (stopping at each file's `#[cfg(test)] mod tests`) that
+must print nothing.
+
+Every expected failure is a typed `Error` (R5) plus, where the failure is reportable, a line on the
+process's stderr; a failing startup is a typed `CliError`/exit code with a message (R1), never an
+unwind. Counters in the audit and approval sequences use `saturating_add`, so a wrapped sequence can
+never corrupt replay ordering. What remains is **residual and documented, not promised away**:
+allocation failure, stack exhaustion, a panic while already panicking, and a panic in `Drop` during
+unwinding. The claim is "no known panic points and a mechanical gate", not "panic-freedom".
+`indexing_slicing` and `arithmetic_side_effects` are not yet enforced (a crate-level `warn` would be
+overridden by the gate's `-D warnings`); raising them is a separate decision.
+
 ### Kernel confinement (R15, D12)
 
 The in-process pipeline is data governance, not a sandbox: `fs.rs` opens the object (dirfd-relative)

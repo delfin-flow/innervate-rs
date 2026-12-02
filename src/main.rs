@@ -1,6 +1,18 @@
 //! Thin binary entrypoint (R1): bootstrap, then dispatch to the CLI surface.
 
 #![deny(unsafe_code)]
+// D17/R32: panic is never control flow. Production code has no `unwrap`/`expect`/`panic!`/
+// `todo!`/`unimplemented!`; unit tests keep them as the testing idiom, hence `not(test)`.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 use clap::Parser;
 use std::process::ExitCode;
@@ -60,10 +72,20 @@ fn main() -> ExitCode {
         None
     };
 
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .expect("build the tokio runtime");
+    {
+        Ok(runtime) => runtime,
+        // A startup failure is a typed exit code with a message on stderr (R1), never an unwind.
+        Err(error) => {
+            return innervate_rs::commands::error::CliError::internal(format!(
+                "cannot start the async runtime: {error}"
+            ))
+            .report()
+            .into();
+        }
+    };
     runtime.block_on(innervate_rs::commands::dispatch::run(cli, daemon))
 }
 

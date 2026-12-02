@@ -9,6 +9,21 @@
 //! that in-process policy replaces OS isolation (R15).
 
 #![deny(unsafe_code)]
+// D17/R32: panic is never control flow. Non-test code has no `unwrap`/`expect`/`panic!`/
+// `todo!`/`unimplemented!`; unit tests keep them as the testing idiom, hence `not(test)`.
+// The mechanical twin of the hygiene test: `just panic-free` reports the remaining sites.
+// `indexing_slicing`/`arithmetic_side_effects` stay allow-by-default for now: a crate-level
+// `warn` overrides the gate's `-A`, so raising them needs its own card (verified 2026-12-01).
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
 
 pub mod boot;
 pub mod commands;

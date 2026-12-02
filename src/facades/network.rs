@@ -199,12 +199,14 @@ impl RealNetwork {
             Ok(literal) => vec![SocketAddr::new(literal, port)],
             Err(_) => self.resolver.resolve(&host, port).await?,
         };
-        if addresses.is_empty() {
-            return Err(Error::with_detail(
+        // An empty resolution is an expected non-nice path (no answer for the name), never an
+        // assumption that index 0 exists.
+        let pinned = addresses.first().copied().ok_or_else(|| {
+            Error::with_detail(
                 ErrorCode::ToolFailed,
                 json!({ "kind": "dns_no_addresses", "host": host }),
-            ));
-        }
+            )
+        })?;
 
         // The union decides: one bad answer refuses the whole name (rebinding is not a lottery).
         for address in &addresses {
@@ -224,7 +226,7 @@ impl RealNetwork {
         Ok(Target {
             url: parsed,
             host,
-            pinned: addresses[0],
+            pinned,
         })
     }
 

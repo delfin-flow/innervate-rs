@@ -84,7 +84,7 @@ daemon even when a module failed.
 | ✅ | S4g — File sessions + replay | NDJSON append-only log per run, restart-visible `sessions`, `replay <run_id>`, `PolicyRecorded` snapshot entry | R26; scrub + mode + crash-tail/corrupt tests (D14) |
 | ✅ | S4h — Bounded parallel tool fan-out | independent read-only calls concurrently, declared-order commit, semaphore cap, approvals resolved before fan-out | R23; determinism + budget tests |
 | ✅ | S5 — Reasoning-only experts (D10) | `[[expert]]` config → `expert.<name>` tools over one empty-catalogue `ModelRequest`, typed model selection, mandatory "Not for:" charter, capped/refused I/O, `$meta` usage roll-up | R31; no-tools / no-recursion / statelessness tests (D16) |
-| ⬜ | S6a — No panic points in production paths | crate-level lint gate (`cfg_attr(not(test), deny(unwrap_used, expect_used, panic, todo, unimplemented))`), the remaining production sites, saturating counters | R32; sweep returns zero |
+| ✅ | S6a — No panic points in production paths | crate-level lint gate (`cfg_attr(not(test), deny(unwrap_used, expect_used, panic, todo, unimplemented))`), the remaining production sites, saturating counters | R32; sweep returns zero |
 | ⬜ | S6b — Singleton containment | null objects registered first (no presence checks), per-module guard that logs + retires a panicking singleton to its null object, `BootReport`, `runtime.status` module list | R32/D17; app survives a module panic |
 | ⬜ | S6c — Boot lifecycle (construct → register → run, lazy init) | minimal construction (no side effects), lazy first-access init, single pre-run confinement step, config read once | JigsawFlow §3.3/§5; side-effect-free construction test |
 
@@ -107,6 +107,7 @@ are a separate, private artifact referenced by stem only.
 | `10-s4g-file-sessions.md` | S4g — the append-only per-run log, the split `Session`/`SessionStore` contract, replay honesty (D14) |
 | `11-s4h-parallel-fanout.md` | S4h — the pure wave planner, atomic batch admission, declared-order commit, `max_outstanding_calls` (D15) |
 | `12-s5-experts.md` | S5 — the expert profile, the one-request tool, the mandatory "Not for:" charter, the `$meta` usage roll-up (D10/R31, D16) |
+| `13-s6a-no-panic-gate.md` | S6a — the crate-level panic lint gate, `just panic-free`, the remaining production sites, saturating counters (R32/D17) |
 
 The S4f–S5 model notes ran in order (stems):
 `…-06-flash-innervate-s4f-approval-cli` (delivered),
@@ -115,7 +116,7 @@ The S4f–S5 model notes ran in order (stems):
 `…-09-flash-innervate-s5-experts` (delivered).
 
 No model note is queued for the delivered set. Queued now (stems, run order):
-`2026-12-01-10-flash-innervate-s6a-no-panic-gate` (S6a — next),
+`2026-12-01-10-flash-innervate-s6a-no-panic-gate` (S6a — delivered),
 `2026-12-01-11-flash-innervate-s6b-module-containment` (S6b — after S6a, which removes the panic
 sites the containment work would otherwise have to wrap around),
 `2026-12-01-12-flash-innervate-s6c-boot-phases` (S6c — boot lifecycle: construct → register → init

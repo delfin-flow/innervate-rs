@@ -15,6 +15,7 @@ use std::time::Instant;
 use futures_util::StreamExt;
 use serde_json::json;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::signal::unix::SignalKind;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
@@ -88,16 +89,30 @@ impl Runtime {
             started: Instant::now(),
         });
 
-        // A clean exit on SIGINT/SIGTERM unlinks the socket (R4).
+        // A clean exit on SIGINT/SIGTERM unlinks the socket (R4). A handler that cannot be
+        // installed is reported and the daemon keeps serving: a panic inside this spawned task
+        // would be swallowed silently and the socket would never be unlinked (D17).
         let sig_state = state.clone();
         tokio::spawn(async move {
-            let mut term =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                    .expect("install SIGTERM handler");
+            let term = tokio::signal::unix::signal(SignalKind::terminate());
+            let mut term = match term {
+                Ok(signal) => Some(signal),
+                Err(error) => {
+                    // S6b adds the diagnostics contract; until then the daemon's stderr is the
+                    // honest report and serving continues.
+                    eprintln!("innervate: cannot install SIGTERM handler: {error}");
+                    None
+                }
+            };
             tokio::select! {
-                _ = term.recv() => {}
                 _ = async {
-                    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
+                    match term.as_mut() {
+                        Some(signal) => { signal.recv().await; }
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {}
+                _ = async {
+                    match tokio::signal::unix::signal(SignalKind::interrupt()) {
                         Ok(mut int) => { int.recv().await; }
                         Err(_) => std::future::pending::<()>().await,
                     }

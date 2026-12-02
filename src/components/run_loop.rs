@@ -141,7 +141,7 @@ impl Emitter {
             seq: self.seq,
             kind,
         });
-        self.seq += 1;
+        self.seq = self.seq.saturating_add(1);
     }
 }
 
@@ -234,7 +234,7 @@ impl Driver {
 
             // Stream → CompleteMessage
             let mut text = String::new();
-            let mut calls: Vec<ToolCall> = Vec::new();
+            let mut calls: Vec<(ToolCall, Arc<dyn Tool>)> = Vec::new();
             let mut seen_ids = std::collections::HashSet::new();
             let mut stop_reason = StopReason::Completed;
             let mut provider_details = serde_json::Value::Null;
@@ -268,8 +268,10 @@ impl Driver {
                             });
                             return;
                         }
-                        // Validate: unknown tool id (R5 capability_missing).
-                        if request.tools.get(&tool_name).is_none() {
+                        // Validate: unknown tool id (R5 capability_missing). The resolved tool
+                        // travels with the call, so the dispatch path never re-looks-up a
+                        // catalogue entry the admission phase already resolved (R22/D17).
+                        let Some(tool) = request.tools.get(&tool_name).cloned() else {
                             self.emitter.emit(RunEventKind::RunFailed {
                                 error: Error::with_detail(
                                     ErrorCode::CapabilityMissing,
@@ -277,7 +279,7 @@ impl Driver {
                                 ),
                             });
                             return;
-                        }
+                        };
                         let call = ToolCall {
                             id: call_id.clone(),
                             name: tool_name.clone(),
@@ -288,7 +290,7 @@ impl Driver {
                             tool_name,
                             arguments: call.arguments.clone(),
                         });
-                        calls.push(call);
+                        calls.push((call, tool));
                     }
                     ProviderEvent::UsageUpdated { usage: reported } => {
                         usage.accumulate(&reported);
@@ -348,7 +350,7 @@ impl Driver {
                     outcome: RunOutcome {
                         stop_reason,
                         usage: usage.clone(),
-                        turns: turns + 1,
+                        turns: turns.saturating_add(1),
                         tool_calls: total_tool_calls,
                     },
                 });
@@ -356,7 +358,8 @@ impl Driver {
             }
 
             // The model requested tools: record the assistant turn in the transcript.
-            let assistant = Message::assistant_tool_calls(calls.clone());
+            let assistant =
+                Message::assistant_tool_calls(calls.iter().map(|(call, _)| call.clone()).collect());
             self.session.append(SessionEntry {
                 timestamp_ms: now_ms(self.clock.as_ref()),
                 kind: SessionEntryKind::Assistant(assistant.clone()),
@@ -379,7 +382,8 @@ impl Driver {
 
             let limits = request.policy.resource_limits();
             let mut admitted: Vec<AdmittedCall> = Vec::with_capacity(calls.len());
-            for (index, call) in calls.iter().enumerate() {
+            for (index, (call, tool)) in calls.iter().enumerate() {
+                let tool = Arc::clone(tool);
                 if cancel.is_cancelled() {
                     self.emitter.emit(RunEventKind::RunCancelled);
                     return;
@@ -388,11 +392,6 @@ impl Driver {
                 // Canonicalise the resource, then authorise it (R14/R15). No path is ever
                 // authorised as the model spelled it. The tool declares which argument names its
                 // resource (`path` for the file and git families, `cwd` for `process.run`).
-                let tool = request
-                    .tools
-                    .get(&call.name)
-                    .expect("validated during collection")
-                    .clone();
                 let resource_field = tool.resource_field();
                 let resource = match canonical_resource(
                     self.fs.as_ref(),
@@ -603,11 +602,11 @@ impl Driver {
                         tool_name: admitted.call.name.clone(),
                         result,
                     });
-                    total_tool_calls += 1;
+                    total_tool_calls = total_tool_calls.saturating_add(1);
                 }
             }
 
-            turns += 1;
+            turns = turns.saturating_add(1);
         }
     }
 
@@ -621,7 +620,7 @@ impl Driver {
         effect: Effect,
         approval_seq: &mut u64,
     ) -> ApprovalOutcome {
-        *approval_seq += 1;
+        *approval_seq = approval_seq.saturating_add(1);
         let req = ApprovalRequest {
             id: ApprovalId::new(*approval_seq),
             tool_call: call.clone(),

@@ -114,14 +114,16 @@ impl RealProcess {
             }
         }
 
-        let mut stdout_reader = tokio::spawn(read_capped(
-            child.stdout.take().expect("stdout is piped"),
-            max_output_bytes,
-        ));
-        let mut stderr_reader = tokio::spawn(read_capped(
-            child.stderr.take().expect("stderr is piped"),
-            max_output_bytes,
-        ));
+        // Our own `Stdio::piped()` is an invariant, but a violated invariant is an internal
+        // error, never a panic.
+        let stdout = child.stdout.take().ok_or_else(|| {
+            Error::with_detail(ErrorCode::Internal, json!({ "kind": "process_stdio" }))
+        })?;
+        let stderr = child.stderr.take().ok_or_else(|| {
+            Error::with_detail(ErrorCode::Internal, json!({ "kind": "process_stdio" }))
+        })?;
+        let mut stdout_reader = tokio::spawn(read_capped(stdout, max_output_bytes));
+        let mut stderr_reader = tokio::spawn(read_capped(stderr, max_output_bytes));
 
         let mut wait = Box::pin(child.wait());
         let exit = tokio::select! {

@@ -125,7 +125,14 @@ impl Accumulator {
 
         let mut events = Vec::with_capacity(self.order.len());
         for id in &self.order {
-            let call = self.calls.get(id).expect("ordered ids are buffered");
+            // A provider may violate its own ordering: `order` names an id that was never
+            // buffered. That is an internal protocol violation, not a crash.
+            let call = self.calls.get(id).ok_or_else(|| {
+                Error::with_detail(
+                    ErrorCode::Internal,
+                    json!({ "reason": "accumulator_id_not_buffered", "call_id": id.as_str() }),
+                )
+            })?;
             let arguments: serde_json::Value = serde_json::from_str(&call.args).map_err(|e| {
                 Error::with_detail(
                     ErrorCode::ToolInvalidInput,
