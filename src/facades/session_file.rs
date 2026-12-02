@@ -6,6 +6,13 @@
 //! no user string is concatenated into a filename. `prepare` refuses to write when the
 //! directory cannot be made private (R21).
 //!
+//! **Construction is pure, preparation is lazy.** [`FileSessionStore::at`] /
+//! [`FileSessionStore::from_state_dir`] only resolve the path; the `0700` verification runs on
+//! the first append and its success is cached in the run's append handle (Lightweight
+//! Initialization Pattern, JigsawFlow §5). Boot therefore performs no file-system work while it
+//! constructs the store, and the R21 guarantee still holds: `prepare` runs before the first byte
+//! of a record is written, so a directory that cannot be made private is never written into.
+//!
 //! **A record is an entry, not a prompt.** One line per [`SessionEntry`], newline-terminated,
 //! appended in the loop's order: input, provider selection, assistant turns, tool calls,
 //! policy decisions and their resolutions, transformed tool results, and the outcome. The raw
@@ -30,7 +37,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::json;
 
@@ -68,9 +75,10 @@ impl FileSessionStore {
         &self.dir
     }
 
-    /// Create the directory `0700` and verify it is private. This is the daemon's write path:
-    /// a state directory that cannot be made `0700` or that belongs to another uid is refused
-    /// before a single record is written (R21).
+    /// Create the directory `0700` and verify it is private. This is the write path: a state
+    /// directory that cannot be made `0700` or that belongs to another uid is refused before a
+    /// single record is written (R21). Lazy: [`Session::append`] calls it on the first append of a
+    /// run, so constructing the store touches nothing.
     pub fn prepare(&self) -> Result<(), Error> {
         std::fs::create_dir_all(&self.dir).map_err(|e| {
             session_error(
@@ -143,6 +151,7 @@ impl SessionStore for FileSessionStore {
             },
             run_id: run_id.to_string(),
             handle: Mutex::new(None),
+            prepared: OnceLock::new(),
             unrecorded: Mutex::new(Vec::new()),
             reported: Mutex::new(false),
         })
@@ -206,6 +215,9 @@ struct FileSession {
     run_id: String,
     /// The append handle, opened on the first append (`create_new` + `0600`).
     handle: Mutex<Option<File>>,
+    /// The lazy first-access initialisation of the store's directory, cached — including a
+    /// refusal, so a directory that cannot be made private is not retried on every append.
+    prepared: OnceLock<Result<(), Error>>,
     /// Entries the file system refused. They are shown to the host but are not on disk.
     unrecorded: Mutex<Vec<SessionEntry>>,
     /// At most one stderr line about a failed append: a broken disk must not flood the log.
@@ -218,6 +230,14 @@ impl FileSession {
         if !*reported {
             *reported = true;
             eprintln!("innervate: cannot record session {}: {error}", self.run_id);
+        }
+    }
+
+    /// Prepare the store's directory once per run, on first access, and cache the outcome.
+    fn ensure_prepared(&self) -> Result<(), Error> {
+        match self.prepared.get_or_init(|| self.store.prepare()) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(error.clone()),
         }
     }
 
@@ -271,6 +291,18 @@ impl Session for FileSession {
 
         let mut handle = self.handle.lock().unwrap_or_else(|p| p.into_inner());
         if handle.is_none() {
+            // Lazy first-access init: the store's directory is verified/created 0700 once per
+            // run, before the first record is opened (R21). A refusal is reported and the entry
+            // kept in memory — the daemon serves with no durable log rather than not at all.
+            if let Err(error) = self.ensure_prepared() {
+                drop(handle);
+                self.report(&error);
+                self.unrecorded
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(entry);
+                return;
+            }
             match self.open_append(&path) {
                 Ok(file) => *handle = Some(file),
                 Err(error) => {
@@ -488,6 +520,42 @@ mod tests {
                 usage: Usage::default(),
             },
         ]
+    }
+
+    #[test]
+    fn construction_resolves_the_path_and_the_first_append_creates_the_directory() {
+        let root = temp_dir("lazy");
+        let dir = root.join(SESSIONS_SUBDIR);
+
+        // Construct → register: resolving the directory is pure, so nothing exists yet.
+        let store = FileSessionStore::at(&dir);
+        assert!(!dir.exists(), "constructing the store creates no directory");
+        let session = store.open("run-lazy");
+        assert!(!dir.exists(), "opening a run creates no directory either");
+
+        // The first append is the init point: the directory is created `0700` before the write.
+        session.append(entry(1, SessionEntryKind::Input(Message::user("hi"))));
+        assert!(dir.is_dir(), "the first append creates the state directory");
+        let mode = std::fs::metadata(&dir).expect("metadata").mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        assert_eq!(session.entries().len(), 1);
+    }
+
+    #[test]
+    fn an_unprepared_directory_keeps_the_entries_in_memory_instead_of_writing_through() {
+        let root = temp_dir("refused");
+        let blocker = root.join("blocker");
+        std::fs::write(&blocker, b"not a directory").expect("blocker file");
+
+        // A store rooted on a file cannot prepare; the append is reported and kept in memory.
+        let store = FileSessionStore::at(&blocker);
+        let session = store.open("run-refused");
+        session.append(entry(1, SessionEntryKind::Input(Message::user("hi"))));
+        assert_eq!(session.entries().len(), 1);
+        assert_eq!(
+            std::fs::read(&blocker).expect("blocker is still a file"),
+            b"not a directory"
+        );
     }
 
     #[test]

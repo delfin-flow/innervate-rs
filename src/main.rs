@@ -18,58 +18,45 @@ use clap::Parser;
 use std::process::ExitCode;
 
 use innervate_rs::commands::{Cli, Command};
+use innervate_rs::contracts::config::Config;
+use innervate_rs::domain::config::AppConfig;
+use innervate_rs::facades::config::FileConfig;
 
 fn main() -> ExitCode {
     let cli = innervate_rs::commands::Cli::parse();
 
-    // Bootstrap registers the capabilities (the daemon needs them; a client command is
-    // harmless to bootstrap and keeps one entry path). A daemon start resolves the host's
-    // config first so the provider selection (`provider = "genai"` + `provider_model_id`)
-    // can pick the real adapter; every other command uses the configuration-free default.
-    let started = if is_daemon_start(&cli) {
-        let config_path = match &cli.command {
-            Some(Command::Start(args)) => args.config.clone(),
-            _ => None,
-        };
-        innervate_rs::boot::bootstrap_with_config_path(config_path)
+    // Bootstrap registers the capabilities (the daemon needs them; a client command is harmless to
+    // bootstrap and keeps one entry path). The host's config is loaded **once** for a daemon start
+    // and handed to both boot (the provider selection) and the pre-run step (policy, confinement,
+    // limits). Every other command uses the configuration-free default.
+    let daemon_config = if is_daemon_start(&cli) {
+        match load_daemon_config(&cli) {
+            Ok(config) => Some(config),
+            Err(error) => return error.report().into(),
+        }
     } else {
-        innervate_rs::boot::bootstrap()
+        None
+    };
+    let started = match &daemon_config {
+        Some(config) => innervate_rs::boot::bootstrap_with_config(config),
+        None => innervate_rs::boot::bootstrap(),
     };
     if let Err(error) = started {
-        // The config loader's errors are the CLI's config class (exit 3), even though the
-        // domain envelope only carries a generic internal code.
-        let is_config = error
-            .detail()
-            .and_then(|detail| detail.get("kind"))
-            .and_then(|kind| kind.as_str())
-            == Some("config");
-        if is_config {
-            return innervate_rs::commands::error::CliError::config(
-                innervate_rs::commands::error::human_message(&error),
-            )
-            .report()
-            .into();
-        }
         eprintln!("innervate: {error}");
         return error.exit().into();
     }
 
     // R15/D12: prepare the daemon before the async runtime creates its worker threads. Landlock
     // applies to the calling thread and everything it spawns afterwards, so this is the only point
-    // at which the whole daemon (and every tool child) is covered by the domain. The same call
-    // loads config and policy, so neither is re-read after `restrict_self`. A policy that requires
-    // confinement and a kernel without Landlock fails here, before the socket binds.
-    let daemon = if is_daemon_start(&cli) {
-        let config = match &cli.command {
-            Some(Command::Start(args)) => args.config.clone(),
-            _ => None,
-        };
-        match innervate_rs::commands::start::prepare(config) {
+    // at which the whole daemon (and every tool child) is covered by the domain. It is the single
+    // explicit pre-run step in the lifecycle; everything else initialises lazily. A policy that
+    // requires confinement and a kernel without Landlock fails here, before the socket binds.
+    let daemon = match daemon_config {
+        Some(config) => match innervate_rs::commands::start::prepare_with_config(&config) {
             Ok(setup) => Some(setup),
             Err(error) => return error.report().into(),
-        }
-    } else {
-        None
+        },
+        None => None,
     };
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -87,6 +74,22 @@ fn main() -> ExitCode {
         }
     };
     runtime.block_on(innervate_rs::commands::dispatch::run(cli, daemon))
+}
+
+/// Load the daemon's config once (`--config`, else the XDG default).
+///
+/// The loader's errors are the CLI's config class (exit 3), even though the domain envelope only
+/// carries a generic internal code.
+fn load_daemon_config(cli: &Cli) -> Result<AppConfig, innervate_rs::commands::error::CliError> {
+    let config_path = match &cli.command {
+        Some(Command::Start(args)) => args.config.clone(),
+        _ => None,
+    };
+    FileConfig::new(config_path).load().map_err(|error| {
+        innervate_rs::commands::error::CliError::config(
+            innervate_rs::commands::error::human_message(&error),
+        )
+    })
 }
 
 /// Whether this invocation serves the daemon (`start` or the hidden `--start` alias).

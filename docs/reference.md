@@ -77,6 +77,15 @@ text out of a pipe (R1/R20).
   panicked and was retired. `start` logs what boot could not construct (a `warn` line per module
   through the diagnostics contract, stderr only), and the daemon serves regardless.
 
+- **Startup lifecycle (JigsawFlow §3.3/§5).** `construct → register → run`, with lazy
+  initialisation: `main` loads `AppConfig` **once**, `boot` builds every collaborator in memory
+  and registers it (no `get`, no file system, no socket), and each side-effecting component
+  performs its own setup on first access — the file session store verifies/creates its `0700`
+  directory on the first append, the fs facade creates its run-scoped temp root on its first call.
+  The one **explicit pre-run step** is `commands::start::prepare_with_config`: it takes the loaded
+  config, loads the policy and applies Landlock before the tokio runtime exists (ordering is
+  load-bearing there, R15/D12 — nothing else needs a blanket `init()`).
+
 The transport is behind the `Transport` contract, so socket specifics never reach command handlers.
 
 ## Configuration
@@ -210,9 +219,11 @@ embedder's lifetime and nothing on disk.
 - **Refusal, not exposure (R21).** The store refuses a directory it cannot make `0700`, one that
   is a symlink, is not a directory, or is owned by another uid. Because nothing is written through
   it, the log holds only what the contract defines; no credential, environment value or raw tool
-  output is ever written. Under D17 that refusal is no longer fatal to the daemon: the file store
-  is not constructed, `session_store` stays its null object (nothing recorded, `replay` answers
-  `capability_missing`), the start reports the module and every other capability serves.
+  output is ever written. The check is **lazy**: construction only resolves the path (boot does no
+  file-system work), and the verification runs on a run's first append — before the first record
+  is opened — so nothing is ever written into a directory that failed it. A refusal is reported on
+  stderr once per run and the entries stay in memory (`entries()` still returns them, `replay`
+  answers `session_not_recorded`); the daemon keeps serving.
 - **`sessions` after a restart.** `sessions.list` is the union of the live registry (which is the
   only thing that knows a run is still going) and the store's recorded runs. A recorded run carries
   `state` derived from its last entry — `finished`, `cancelled`, or `incomplete` when no `Outcome`
@@ -413,10 +424,12 @@ safe. The boundary is the kernel, and it is optional in this milestone:
 | `require_confinement = true` (policy) | Landlock is mandatory: a kernel without it (or a policy without `allowed_roots`) refuses to start |
 
 - **Where it is applied.** On the daemon's own thread, **before** the async runtime is built
-  (`main` → `commands::start::prepare`). Landlock confines the calling thread and everything it
-  spawns afterwards; the runtime's worker threads are created later, so they — and every tool child
-  — inherit the domain. Per-child application would need `Command::pre_exec`, which is `unsafe` and
-  would not add coverage: a forked child inherits its parent's domain anyway.
+  (`main` → `commands::start::prepare_with_config`). Landlock confines the calling thread and
+  everything it spawns afterwards; the runtime's worker threads are created later, so they — and
+  every tool child — inherit the domain. Per-child application would need `Command::pre_exec`,
+  which is `unsafe` and would not add coverage: a forked child inherits its parent's domain anyway.
+  This is the lifecycle's single explicit pre-run step; it also materialises the run-scoped temp
+  root, because a Landlock rule can only grant a path that exists.
 - **What the ruleset grants.** Read on the policy's `allowed_roots`; write on them only when the run
   is not `read_only`; read-write on the daemon's own runtime directory (socket + lock) and the
   run-scoped temp root; `execute`+`read` on the policy's `allowed_executables` (resolved against
@@ -456,7 +469,9 @@ src/
                        per-contract adapters
   commands/            CLI surface, one module per subcommand, thin handlers
   registry.rs          the singleton registry (define_registry!)
-  boot.rs              the only place that constructs and registers
+  boot.rs              the only place that constructs and registers (construct → register; every
+                       side-effecting setup is lazy on first access, plus one pre-run step in
+                       commands/start.rs that applies confinement before the async runtime)
 tests/                 hygiene guard + in-process conformance suite + CLI surface lock +
                        socket conformance re-run + the S4d kernel-refusal/confined-daemon cases;
                        tests/integration/ = TypeScript black-box suite

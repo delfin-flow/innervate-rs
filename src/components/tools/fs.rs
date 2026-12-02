@@ -399,7 +399,7 @@ mod tests {
     fn real_fs(name: &str) -> (Arc<dyn Fs>, PathBuf) {
         let root = scratch(name);
         let temp = root.join("tmp");
-        let fs = Arc::new(crate::facades::fs::RealFs::new(temp).expect("fs facade")) as Arc<dyn Fs>;
+        let fs = Arc::new(crate::facades::fs::RealFs::new(temp)) as Arc<dyn Fs>;
         (fs, root)
     }
 

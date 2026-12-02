@@ -420,7 +420,7 @@ async fn a_process_panic_still_reaps_the_process_group() {
     ));
     let process = Arc::new(GuardedProcess::from_guard(guard)) as Arc<dyn Process>;
 
-    let fs: Arc<dyn Fs> = Arc::new(RealFs::new(root.join("run-tmp")).expect("fs facade"));
+    let fs: Arc<dyn Fs> = Arc::new(RealFs::new(root.join("run-tmp")));
     let loop_ = RunLoop::new(
         Arc::new(FakeProvider::new().turn(vec![
             FakeProvider::ev_ready(
@@ -481,30 +481,36 @@ async fn a_process_panic_still_reaps_the_process_group() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. A session store that cannot be prepared leaves the null store serving.
+// 5. A session store that cannot even resolve its directory leaves the null store serving.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_session_store_that_cannot_be_prepared_does_not_stop_boot() {
+async fn a_session_store_that_cannot_resolve_its_directory_does_not_stop_boot() {
     use std::sync::Mutex;
 
     static ENV: Mutex<()> = Mutex::new(());
 
     let root = scratch("session-store");
-    let state = root.join("state");
-    // `create_dir_all` cannot make a directory out of a file: the file store refuses its root.
-    std::fs::create_dir_all(state.join("innervate")).expect("state dir");
-    std::fs::write(state.join("innervate/sessions"), b"not a directory").expect("blocker file");
     let config = root.join("config.toml");
     std::fs::write(&config, b"session_store = \"file\"\n").expect("config");
 
+    // Construction resolves the store's directory from the environment, so with neither
+    // `XDG_STATE_HOME` nor `HOME` there is nothing to resolve and the module cannot be built.
+    // (A directory that resolves but cannot be made `0700` is a *lazy* failure: it is reported
+    // on the first append, in the store's own tests — boot does no file-system work.)
     let _guard = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let previous = std::env::var_os("XDG_STATE_HOME");
-    std::env::set_var("XDG_STATE_HOME", &state);
+    let previous_state = std::env::var_os("XDG_STATE_HOME");
+    let previous_home = std::env::var_os("HOME");
+    std::env::remove_var("XDG_STATE_HOME");
+    std::env::remove_var("HOME");
     let started = innervate_rs::boot::bootstrap_with_config_path(Some(config));
-    match previous {
+    match previous_state {
         Some(value) => std::env::set_var("XDG_STATE_HOME", value),
         None => std::env::remove_var("XDG_STATE_HOME"),
+    }
+    match previous_home {
+        Some(value) => std::env::set_var("HOME", value),
+        None => std::env::remove_var("HOME"),
     }
 
     started.expect("boot serves even when a module cannot be constructed");

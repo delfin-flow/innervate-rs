@@ -14,11 +14,18 @@
 //!
 //! Byte and entry caps are applied while reading (`Read::take`), never by allocating the whole
 //! file first. This facade is not a sandbox: R15 says the perimeter is the OS confinement (S4d).
+//!
+//! **Construction is pure.** [`RealFs::new`] only records the run-scoped temp root; the directory
+//! is created on the facade's first use and cached (`OnceLock`), the Lightweight Initialization
+//! Pattern (JigsawFlow §5). Boot therefore performs no file-system work while it constructs. The
+//! one exception to laziness is the daemon's pre-run confinement step, which needs the path to
+//! exist before it can be granted to Landlock and creates it there.
 
 use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::OnceLock;
 
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
@@ -31,6 +38,8 @@ use crate::domain::policy::normalise;
 /// The real file-system facade: a run-scoped temp directory plus dirfd-relative access.
 pub struct RealFs {
     temp_root: PathBuf,
+    /// The lazy first-access initialisation: `Ok(())` once the run-scoped temp root exists.
+    ready: OnceLock<Result<(), Error>>,
 }
 
 impl RealFs {
@@ -39,17 +48,28 @@ impl RealFs {
         std::env::temp_dir().join(format!("innervate-run-{}", std::process::id()))
     }
 
-    /// Build the facade, creating (and canonicalising) the run-scoped temp root.
-    pub fn new(temp_root: PathBuf) -> Result<Self, Error> {
-        std::fs::create_dir_all(&temp_root).map_err(|e| fs_error("create_temp_root", e))?;
-        let temp_root =
-            std::fs::canonicalize(&temp_root).map_err(|e| fs_error("create_temp_root", e))?;
-        Ok(Self { temp_root })
+    /// Configure the facade. **No I/O**: the run-scoped temp root is created on the facade's first
+    /// use (construct → register → run, with lazy init — JigsawFlow §0/§5).
+    pub fn new(temp_root: PathBuf) -> Self {
+        Self {
+            temp_root,
+            ready: OnceLock::new(),
+        }
     }
 
     /// The run-scoped temp directory `fs.write_tmp` writes into.
     pub fn temp_root(&self) -> &Path {
         &self.temp_root
+    }
+
+    /// Create the run-scoped temp root once, on first access, and cache the outcome.
+    fn ensure_temp_root(&self) -> Result<(), Error> {
+        match self.ready.get_or_init(|| {
+            std::fs::create_dir_all(&self.temp_root).map_err(|e| fs_error("create_temp_root", e))
+        }) {
+            Ok(()) => Ok(()),
+            Err(error) => Err(error.clone()),
+        }
     }
 }
 
@@ -60,7 +80,10 @@ impl Fs for RealFs {
         base: Option<&'a str>,
         follow_symlinks: bool,
     ) -> Pin<Box<dyn Future<Output = Result<String, Error>> + Send + 'a>> {
-        Box::pin(async move { canonicalize(path, base, follow_symlinks) })
+        Box::pin(async move {
+            self.ensure_temp_root()?;
+            canonicalize(path, base, follow_symlinks)
+        })
     }
 
     fn read<'a>(
@@ -69,6 +92,7 @@ impl Fs for RealFs {
         max_bytes: Option<u64>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, Error>> + Send + 'a>> {
         Box::pin(async move {
+            self.ensure_temp_root()?;
             let (dir, name) = open_parent(path)?;
             let file = dir.open(&name).map_err(|e| io_error("read", e))?;
             read_capped(file, max_bytes)
@@ -82,6 +106,7 @@ impl Fs for RealFs {
         max_bytes: Option<u64>,
     ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
         Box::pin(async move {
+            self.ensure_temp_root()?;
             if let Some(cap) = max_bytes {
                 if data.len() as u64 > cap {
                     return Err(cap_error("write", "write_cap_exceeded", cap));
@@ -99,6 +124,7 @@ impl Fs for RealFs {
         max_entries: Option<u64>,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, Error>> + Send + 'a>> {
         Box::pin(async move {
+            self.ensure_temp_root()?;
             let (dir, name) = open_parent(path)?;
             let target = dir.open_dir(&name).map_err(|e| io_error("list", e))?;
             let mut entries = Vec::new();
@@ -121,6 +147,7 @@ impl Fs for RealFs {
         path: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<FsStat, Error>> + Send + 'a>> {
         Box::pin(async move {
+            self.ensure_temp_root()?;
             let (dir, name) = open_parent(path)?;
             match dir.symlink_metadata(&name) {
                 Ok(meta) => Ok(FsStat {
@@ -380,9 +407,30 @@ mod tests {
     }
 
     #[test]
+    fn construction_does_no_io_and_the_first_access_creates_the_temp_root() {
+        let root = scratch("lazy");
+        let temp_root = root.join("tmp");
+        // Construct → register: the facade records the path and touches nothing.
+        let fs = RealFs::new(temp_root.clone());
+        assert!(
+            !temp_root.exists(),
+            "construction performs no file-system work"
+        );
+
+        // First access is the init point; the outcome is cached at component level.
+        blocking(fs.stat(temp_root.to_str().unwrap())).unwrap();
+        assert!(
+            temp_root.is_dir(),
+            "the first call creates the run temp root"
+        );
+        // A second access is idempotent: the cached `Ok` is reused, not re-derived.
+        assert!(blocking(fs.stat(temp_root.to_str().unwrap())).is_ok());
+    }
+
+    #[test]
     fn read_applies_the_byte_cap_without_reading_the_whole_file() {
         let root = scratch("read");
-        let fs = RealFs::new(root.join("tmp")).unwrap();
+        let fs = RealFs::new(root.join("tmp"));
         let file = root.join("big.txt");
         std::fs::write(&file, vec![b'x'; 64]).unwrap();
 
@@ -397,7 +445,7 @@ mod tests {
     #[test]
     fn write_applies_the_byte_cap_and_creates_the_file_relative_to_its_parent() {
         let root = scratch("write");
-        let fs = RealFs::new(root.join("tmp")).unwrap();
+        let fs = RealFs::new(root.join("tmp"));
         let target = root.join("out.txt");
 
         let err = blocking(fs.write(target.to_str().unwrap(), b"0123456789", Some(4))).unwrap_err();
@@ -410,7 +458,7 @@ mod tests {
     #[test]
     fn list_applies_the_entry_cap_and_sorts() {
         let root = scratch("list");
-        let fs = RealFs::new(root.join("tmp")).unwrap();
+        let fs = RealFs::new(root.join("tmp"));
         for name in ["b.txt", "a.txt", "c.txt"] {
             std::fs::write(root.join(name), b"").unwrap();
         }
@@ -426,7 +474,7 @@ mod tests {
     #[test]
     fn stat_reports_absence_without_erroring() {
         let root = scratch("stat");
-        let fs = RealFs::new(root.join("tmp")).unwrap();
+        let fs = RealFs::new(root.join("tmp"));
         let missing = root.join("nope.txt");
 
         let stat = blocking(fs.stat(missing.to_str().unwrap())).unwrap();
@@ -442,7 +490,7 @@ mod tests {
     #[test]
     fn a_non_canonical_path_is_refused_below_the_facade() {
         let root = scratch("noncanon");
-        let fs = RealFs::new(root.join("tmp")).unwrap();
+        let fs = RealFs::new(root.join("tmp"));
         let err = blocking(fs.read("relative.txt", None)).unwrap_err();
         assert_eq!(err.code(), ErrorCode::ToolInvalidInput);
         assert_eq!(err.detail().unwrap()["reason"], "resource_not_canonical");

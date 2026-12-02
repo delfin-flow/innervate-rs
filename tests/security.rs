@@ -41,7 +41,7 @@ fn scratch(name: &str) -> PathBuf {
 
 fn real_fs(root: &Path) -> (Arc<dyn Fs>, PathBuf) {
     let temp_root = root.join("run-tmp");
-    let fs = Arc::new(RealFs::new(temp_root.clone()).expect("fs facade")) as Arc<dyn Fs>;
+    let fs = Arc::new(RealFs::new(temp_root.clone())) as Arc<dyn Fs>;
     (fs, temp_root)
 }
 
@@ -402,7 +402,7 @@ async fn run_network_call(
     static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
     let sequence = SEQUENCE.fetch_add(1, Ordering::SeqCst) + 1;
     let root = scratch(&format!("network-run-{sequence}"));
-    let fs: Arc<dyn Fs> = Arc::new(RealFs::new(root.join("run-tmp")).expect("fs facade"));
+    let fs: Arc<dyn Fs> = Arc::new(RealFs::new(root.join("run-tmp")));
     let tools = http_catalog(network);
     let provider = FakeProvider::new().turn(vec![
         FakeProvider::ev_ready("c1", "http.get", arguments),

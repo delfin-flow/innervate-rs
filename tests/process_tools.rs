@@ -41,7 +41,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn real_fs(root: &Path) -> Arc<dyn Fs> {
-    Arc::new(RealFs::new(root.join("run-tmp")).expect("fs facade")) as Arc<dyn Fs>
+    Arc::new(RealFs::new(root.join("run-tmp"))) as Arc<dyn Fs>
 }
 
 fn policy(root: &Path, executables: &[&str]) -> PolicySnapshot {

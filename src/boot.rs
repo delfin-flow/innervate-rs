@@ -1,5 +1,14 @@
 //! The single wiring point (JigsawFlow §0): constructs and registers capabilities.
 //!
+//! **Lifecycle — construct → register → run.** Construction builds each object in memory and does
+//! nothing else: no `get`, no file system, no socket. Registration only adds to the pool. Every
+//! side-effecting setup is lazy, on the component's own first access (Lightweight Initialization
+//! Pattern, §5): the file session store verifies/creates its `0700` directory on the first append,
+//! the fs facade creates its run-scoped temp root on its first call. Exactly one explicit pre-run
+//! step remains where startup *ordering* is load-bearing — `commands::start::prepare_with_config`
+//! applies confinement before the tokio runtime exists. The config file is read once, by `main`,
+//! and handed to both boot and that step.
+//!
 //! This is the only place that constructs and registers. Two D17 rules shape it:
 //!
 //! 1. **Null objects first, always.** Every contract type has a null object registered before
@@ -99,7 +108,7 @@ impl std::fmt::Display for BootReport {
 
 /// Register the foundation capabilities with the shipped defaults (the demo provider).
 ///
-/// `main` uses [`bootstrap_with_config_path`] so a daemon honours the host's provider
+/// `main` uses [`bootstrap_with_config`] so a daemon honours the host's provider
 /// selection; this entry point stays configuration-free so a library embedder and the test
 /// suites never depend on a file in the user's home.
 pub fn bootstrap() -> Result<(), Error> {
@@ -107,8 +116,9 @@ pub fn bootstrap() -> Result<(), Error> {
 }
 
 /// Bootstrap with the host's config resolved from the same path `start` uses (`--config`,
-/// else the XDG default). The file is read here for the provider selection and again by
-/// `start::prepare` for the rest; both reads happen before confinement is applied.
+/// else the XDG default). A convenience for embedders and tests that hold a path rather than a
+/// loaded config; the daemon's `main` loads the file itself and calls [`bootstrap_with_config`],
+/// so a daemon start reads it once.
 pub fn bootstrap_with_config_path(config_path: Option<PathBuf>) -> Result<(), Error> {
     let config = FileConfig::new(config_path).load()?;
     bootstrap_with_config(&config)
@@ -175,7 +185,11 @@ struct Wiring {
 }
 
 /// The real wiring point: every collaborator is constructed once, here (JigsawFlow §0).
-fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
+///
+/// Construction is side-effect free (see the module docs): each `built` expression below resolves
+/// what it needs in memory, and the side-effecting preparation happens on the component's first
+/// access.
+pub fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
     let diagnostics: Arc<dyn Diagnostics> = Arc::new(StderrDiagnostics);
     app::register(Arc::clone(&diagnostics));
     let status = Arc::new(ModuleStatus::new());
@@ -201,9 +215,9 @@ fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
     );
 
     // R26: memory is the default store; `session_store = "file"` swaps in the append-only
-    // NDJSON log under the XDG state dir. The file store verifies its directory is private
-    // (`0700`, owned by us) before the daemon binds a socket (R21); a host that refuses is
-    // reported and the daemon serves with no durable log rather than not at all.
+    // NDJSON log under the XDG state dir. Construction only resolves the path: the directory is
+    // verified and created `0700` on the first append (lazy init), before a single record is
+    // written (R21), so boot performs no file-system work here.
     let session_store = module!(
         wiring,
         "session_store",
@@ -213,24 +227,23 @@ fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
         match config.session_store {
             SessionStoreKind::Memory =>
                 Ok(Arc::new(MemorySession::default()) as Arc<dyn SessionStore>),
-            SessionStoreKind::File => FileSessionStore::from_state_dir().and_then(|store| {
-                store.prepare()?;
-                Ok(Arc::new(store) as Arc<dyn SessionStore>)
-            }),
+            SessionStoreKind::File => FileSessionStore::from_state_dir()
+                .map(|store| Arc::new(store) as Arc<dyn SessionStore>),
         }
     );
 
     // R15: the fs facade is the only place the file system is touched; the tools execute through
-    // the contract, and the loop canonicalises and authorises every resource before them.
-    let mut temp_root = RealFs::default_temp_root();
-    let fs_built = match RealFs::new(RealFs::default_temp_root()) {
-        Ok(real) => {
-            temp_root = real.temp_root().to_path_buf();
-            Ok(Arc::new(real) as Arc<dyn Fs>)
-        }
-        Err(error) => Err(error),
-    };
-    let fs = module!(wiring, "fs", GuardedFs, dyn Fs, NullFs, fs_built);
+    // the contract, and the loop canonicalises and authorises every resource before them. The
+    // facade is configured only: its run-scoped temp root is created on its first call.
+    let temp_root = RealFs::default_temp_root();
+    let fs = module!(
+        wiring,
+        "fs",
+        GuardedFs,
+        dyn Fs,
+        NullFs,
+        Ok(Arc::new(RealFs::new(temp_root.clone())) as Arc<dyn Fs>)
+    );
 
     // R16: the process supervisor is the only place a child is spawned; the process-backed tools
     // build argv from validated arguments and execute through this contract.
@@ -409,7 +422,8 @@ fn genai_provider(config: &AppConfig) -> Result<Option<Arc<dyn Provider>>, Error
         return Ok(None);
     };
     let Ok(key) = std::env::var(crate::facades::config::PROVIDER_KEY_ENV) else {
-        // `start::prepare` already refuses a configured real model without its credential;
+        // `start::prepare_with_config` already refuses a configured real model without its
+        // credential;
         // the demo provider is the honest fallback for a library bootstrap that never starts.
         return Ok(None);
     };
@@ -457,6 +471,45 @@ mod tests {
         assert!(
             app::get::<Arc<dyn Provider>>().is_ok(),
             "the provider seam is registered"
+        );
+    }
+
+    #[test]
+    fn boot_constructs_the_file_store_without_creating_its_directory() {
+        use crate::facades::session_file::state_sessions_dir;
+        use std::sync::Mutex;
+
+        // The store resolves its directory from the environment: hold the process env still while
+        // this test runs and hands the same value to boot and to the assertion.
+        static ENV: Mutex<()> = Mutex::new(());
+        let root = std::env::temp_dir().join(format!("innervate-boot-{}-lazy", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("scratch dir");
+
+        let _guard = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = std::env::var_os("XDG_STATE_HOME");
+        std::env::set_var("XDG_STATE_HOME", &root);
+
+        let config = AppConfig {
+            session_store: SessionStoreKind::File,
+            ..AppConfig::default()
+        };
+        let started = bootstrap_with_config(&config);
+        let sessions = state_sessions_dir();
+
+        match previous {
+            Some(value) => std::env::set_var("XDG_STATE_HOME", value),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+
+        started.expect("bootstrap succeeds");
+        let sessions = sessions.expect("the state dir resolves");
+        // Construct → register does no file-system work: the `0700` directory is created on the
+        // first append (see the store's own laziness test), never during boot.
+        assert!(
+            !sessions.exists(),
+            "boot must not create the state directory ({} exists)",
+            sessions.display()
         );
     }
 

@@ -164,7 +164,7 @@ describe("file sessions (R26)", () => {
     });
   });
 
-  it("serves with the null store when the state dir cannot be made private (R21/D17)", async () => {
+  it("never writes through a state dir it cannot make private (R21)", async () => {
     await withTestEnv(async (env) => {
       const config = await writeConfig(env.dir, 'session_store = "file"\n');
       const elsewhere = join(env.dir, "elsewhere");
@@ -172,22 +172,31 @@ describe("file sessions (R26)", () => {
       await mkdir(elsewhere, { recursive: true });
       await symlink(elsewhere, sessionsDir(env));
 
-      // D17: a module that cannot be constructed is reported, not fatal. The daemon serves;
-      // `session_store` is its null object and `runtime.status` says so.
+      // Construction is side-effect free (boot does no I/O), so the store registers and the
+      // `0700`/symlink check runs on the first append, before a record is opened. The daemon
+      // serves; the refusal is reported instead of written through.
       const daemon = await startDaemon(env.env, { config });
       try {
         const status = runCli(["status", "--json"], { env: daemon.env });
         expect(status.status).toBe(0);
         const envelope = JSON.parse(status.stdout.trim());
         const modules = envelope.result.modules as Array<{ name: string; healthy: boolean }>;
-        expect(modules.find((module) => module.name === "session_store")?.healthy).toBe(false);
+        expect(modules.find((module) => module.name === "session_store")?.healthy).toBe(true);
 
-        // The other capabilities are unaffected: tools list, and an empty sessions listing.
+        // A run is served end to end; its log is refused, so nothing is recorded: the listing
+        // holds only the live run the daemon knows, with no `storage: "file"` row.
+        expect(runCli(["run", "TEXT unrecorded"], { env: daemon.env }).status).toBe(0);
         expect(runCli(["tools"], { env: daemon.env }).status).toBe(0);
-        expect(sessions(runCli(["sessions", "--json"], { env: daemon.env }).stdout)).toHaveLength(0);
+        const listed = sessions(runCli(["sessions", "--json"], { env: daemon.env }).stdout);
+        expect(listed.filter((row) => row.storage === "file")).toHaveLength(0);
 
-        // The operator was told, on stderr, without a panic (101).
-        expect(daemon.stderr()).toContain("session_store");
+        // The operator is told, on stderr, without a panic (101). The child's stderr is a pipe,
+        // so the line may arrive just after the run returns: poll briefly before asserting.
+        const deadline = Date.now() + 2_000;
+        while (!daemon.stderr().includes("cannot record session") && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        expect(daemon.stderr()).toContain("cannot record session");
         expect(daemon.stderr()).not.toContain("panicked");
       } finally {
         await stopDaemon(daemon);
