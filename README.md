@@ -5,7 +5,8 @@ registry: the host registers what exists, the host owns the policy for what is a
 tool call is validated, authorised, executed with the least authority available, transformed and
 audited before the model sees a result.
 
-> *Private project — the design is not yet for public release.*
+> *Early work — 0.1.0, pre-release API. Published as a readable reference implementation;
+> the design may still change.*
 
 ## Requirements
 
