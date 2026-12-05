@@ -3,8 +3,9 @@
 A Rust library + single binary that gives a Rust application its **own** LLM agent loop — model
 calls, thinking, tool calls, approvals and audited run events — over the host's **own** capability
 registry. It exists so a Rust engine or backend (an embedded/Tauri surface, a daemon, a CLI) can do
-agentic operations **in-process**: previously that meant shelling out to an external agent harness
-on the side, which owned the loop and the policy. Here the host registers what exists, the host owns
+agentic operations **in-process**. Doing that today means driving a third-party agent harness from
+the side — **pi.dev, over its `--rpc` interface** — so the loop, the thinking and the policy belong
+to the harness rather than to the application. Here the host registers what exists, the host owns
 the policy for what is allowed, and every tool call is validated, authorised, executed with the
 least authority available, transformed and audited before the model sees a result.
 
@@ -53,32 +54,9 @@ innervate replay <run_id>  # re-emit a recorded run's session entries, in order 
 innervate stop             # shut the runtime down
 ```
 
-The real **`genai` adapter** is available behind `--features provider-genai` and selected in config
-(`provider = "genai"` + `provider_model_id = "…"` + `INNERVATE_PROVIDER_KEY`); it also accepts a
-per-request model selection for the reasoning-only expert seam (D10/R31). The demo tool catalogue
-(`echo`, `secret`, `slow`, `spawn`) stays registered as the provider-free ground truth for tests and
-`replay`. The first real capability family is the narrow **`fs.*`** set (`fs.list`, `fs.stat`,
-`fs.read`, `fs.write`, `fs.write_tmp`), executed through the `Fs` contract behind a dirfd-relative
-facade; the run's policy profile decides its roots, byte/entry caps and symlink behaviour. The
-process-backed pair `process.run` (argv only, never a shell) and `git.read` (closed verb set) runs
-through the `Process` supervisor: executable allow-list, scrubbed environment, capped streams, a
-deadline, and process-group termination on cancel so a grandchild never outlives the call.
-`http.get` runs through the `Network` facade, which decides egress at connect time (resolve, refuse
-any non-public answer, pin the approved address), never follows redirects, ignores proxy variables
-and caps the body. Configured **`expert.<name>`** tools (D10/R31) are reasoning-only: each is one
-provider request with an empty tool catalogue on the profile's cheaper model — no tools, no
-recursion, no state carried between calls, and the parent authorises the call by name like any
-other. A call the policy gates is decided by the attached client: `run` asks on the
-terminal (`y` / `a` for the rest of the run / `n`), fails closed with exit 6 when it cannot ask
-(`--json`, a pipe, `--non-interactive`), and `--auto-approve` is an explicit host opt-in whose
-answer (`auto_approved`) is recorded in the session log (D13).
-Sessions are memory-only by default; `session_store = "file"` (R26) writes one append-only NDJSON
-audit log per run under `$XDG_STATE_HOME/innervate/sessions/` (`0600` in a `0700` directory), which
-survives a restart and can be replayed deterministically — replay reproduces the recorded event
-order, not the original timing or races.
-Configuration lives in `$XDG_CONFIG_HOME/innervate/config.toml`; credentials are read from the
-environment (`INNERVATE_PROVIDER_KEY`), never from the file. Every dependency is justified in
-`docs/reference.md` (R10).
+The provider, the tool surface, the approval gate and the session store are configured in
+`$XDG_CONFIG_HOME/innervate/config.toml`; credentials come from the environment
+(`INNERVATE_PROVIDER_KEY`), never from the file. The exact surface is in `docs/reference.md`.
 
 ## Where to read next
 
