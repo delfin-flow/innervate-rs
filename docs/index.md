@@ -47,6 +47,8 @@ that amends any of them.
 | D15 | bounded parallel fan-out: pure wave planner, atomic batch admission, declared-order commit, `max_outstanding_calls` |
 | D16 | a tool's out-of-band accounting rides a reserved `$meta` envelope, lifted into `ToolResult.meta`; the model never sees it |
 | D17 | a module failure degrades the app, never ends it: no panic as control flow, guarded module boundaries, degraded modules retired, startup reports and continues |
+| D18 | a budget overrun is exit 9, not "internal" |
+| D19 | the runtime directory is the instance identity; clients announce it, the daemon logs requests |
 
 ## reference.md
 
