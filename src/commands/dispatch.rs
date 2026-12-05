@@ -110,6 +110,7 @@ async fn run_prompt(json_mode: bool, args: RunArgs) -> Result<Exit, CliError> {
     let prompt = resolve_prompt(&args)?;
     let mode = ApprovalMode::requested(json_mode, args.non_interactive, args.auto_approve);
     let mut client = Client::connect().await?;
+    announce_target(&client);
     client
         .run(&prompt, json_mode, mode)
         .await
@@ -134,6 +135,20 @@ impl Render {
     }
 }
 
+/// Name the runtime a client is talking to, on stderr (D19: two instances must never be
+/// ambiguous). stderr, so `--json` and piped output keep a clean result stream (R1).
+fn announce_target(client: &Client) {
+    let instance = if client.instance_id().is_empty() {
+        "unknown"
+    } else {
+        client.instance_id()
+    };
+    eprintln!(
+        "innervate: target instance {instance} at {}",
+        client.socket_path().display()
+    );
+}
+
 /// Write one line to stdout, treating a closed pipe as a normal end of output.
 ///
 /// `println!` panics on `EPIPE`, so `innervate replay … | head` would abort the process (D17:
@@ -152,6 +167,7 @@ fn out(line: impl AsRef<str>) -> Result<(), CliError> {
 
 async fn run_control(json_mode: bool, method: &str, params: Option<Value>) -> Result<(), CliError> {
     let mut client = Client::connect().await?;
+    announce_target(&client);
     let result = client.request(method, params).await?;
     if json_mode {
         out(serde_json::to_string(&json!({
@@ -293,6 +309,10 @@ fn render_result(method: &str, result: &Value) -> Result<(), CliError> {
             sink.line(format_args!(
                 "instance: {}",
                 result["instance_id"].as_str().unwrap_or("?")
+            ));
+            sink.line(format_args!(
+                "socket: {}",
+                result["socket_path"].as_str().unwrap_or("?")
             ));
             sink.line(format_args!(
                 "protocol: v{}",

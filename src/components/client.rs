@@ -133,6 +133,10 @@ fn protocol_error_exit(protocol: &ProtocolError) -> Exit {
 pub struct Client {
     transport: Arc<UnixSocketTransport>,
     next_id: u64,
+    /// The instance this client is talking to, and where: a client that does not say which
+    /// runtime it reached is a client you cannot aim (D19).
+    instance_id: String,
+    socket_path: std::path::PathBuf,
 }
 
 impl Client {
@@ -143,12 +147,23 @@ impl Client {
             .await
             .map_err(|_| ClientError::NotRunning)?;
         let transport = Arc::new(UnixSocketTransport::new(stream, DEFAULT_MAX_FRAME));
-        let client = Client {
+        let mut client = Client {
             transport,
             next_id: 0,
+            instance_id: String::new(),
+            socket_path,
         };
-        client.handshake().await?;
+        client.instance_id = client.handshake().await?;
         Ok(client)
+    }
+
+    /// The daemon this client is bound to (from its handshake), and its socket path.
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    pub fn socket_path(&self) -> &std::path::Path {
+        &self.socket_path
     }
 
     fn next_id(&mut self) -> u64 {
@@ -175,7 +190,8 @@ impl Client {
         serde_json::from_slice(&bytes).map_err(|e| ClientError::Malformed(e.to_string()))
     }
 
-    async fn handshake(&self) -> Result<(), ClientError> {
+    /// Handshake, returning the daemon's instance id (R3: the instance ID is negotiated).
+    async fn handshake(&self) -> Result<String, ClientError> {
         self.send(Envelope::hello(Hello {
             protocol_version: PROTOCOL_VERSION,
             instance_id: None,
@@ -193,7 +209,7 @@ impl Client {
                         ),
                     )));
                 }
-                Ok(())
+                Ok(hello.instance_id.unwrap_or_default())
             }
             EnvelopePayload::Error { error, .. } => Err(ClientError::Protocol(Box::new(error))),
             other => Err(ClientError::Malformed(format!(

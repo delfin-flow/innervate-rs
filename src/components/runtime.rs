@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use crate::components::containment::ModuleStatus;
 use crate::contracts::approval::ApprovalRegistry;
 use crate::contracts::confinement::Confinement;
+use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::SessionStore;
 use crate::contracts::transport::Transport;
@@ -48,26 +49,33 @@ pub struct Runtime {
     confinement: Arc<dyn Confinement>,
     sessions: Arc<dyn SessionStore>,
     modules: Arc<ModuleStatus>,
+    diagnostics: Arc<dyn Diagnostics>,
+}
+
+/// Everything the runtime is wired with, constructed once in `boot` (JigsawFlow §0): a
+/// parameter object so the constructor stays readable as the daemon grows.
+pub struct RuntimeWiring {
+    pub run_service: Arc<dyn RunService>,
+    pub approvals: Arc<dyn ApprovalRegistry>,
+    pub tools: ToolCatalog,
+    pub instance_id: String,
+    pub confinement: Arc<dyn Confinement>,
+    pub sessions: Arc<dyn SessionStore>,
+    pub modules: Arc<ModuleStatus>,
+    pub diagnostics: Arc<dyn Diagnostics>,
 }
 
 impl Runtime {
-    pub fn new(
-        run_service: Arc<dyn RunService>,
-        approvals: Arc<dyn ApprovalRegistry>,
-        tools: ToolCatalog,
-        instance_id: String,
-        confinement: Arc<dyn Confinement>,
-        sessions: Arc<dyn SessionStore>,
-        modules: Arc<ModuleStatus>,
-    ) -> Self {
+    pub fn new(wiring: RuntimeWiring) -> Self {
         Self {
-            run_service,
-            approvals,
-            tools,
-            instance_id,
-            confinement,
-            sessions,
-            modules,
+            run_service: wiring.run_service,
+            approvals: wiring.approvals,
+            tools: wiring.tools,
+            instance_id: wiring.instance_id,
+            confinement: wiring.confinement,
+            sessions: wiring.sessions,
+            modules: wiring.modules,
+            diagnostics: wiring.diagnostics,
         }
     }
 
@@ -89,8 +97,10 @@ impl Runtime {
             confinement: self.confinement.clone(),
             sessions: self.sessions.clone(),
             modules: self.modules.clone(),
+            diagnostics: self.diagnostics.clone(),
             runs: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(0),
+            socket_path: socket_path.clone(),
             shutdown: CancellationToken::new(),
             started: Instant::now(),
         });
@@ -157,6 +167,7 @@ impl Runtime {
 
 /// The per-daemon state shared by the accept loop and every connection.
 struct RuntimeState {
+    diagnostics: Arc<dyn Diagnostics>,
     run_service: Arc<dyn RunService>,
     approvals: Arc<dyn ApprovalRegistry>,
     tools: ToolCatalog,
@@ -168,6 +179,7 @@ struct RuntimeState {
     modules: Arc<ModuleStatus>,
     runs: Mutex<HashMap<String, Arc<RunRecord>>>,
     next_id: AtomicU64,
+    socket_path: PathBuf,
     shutdown: CancellationToken,
     started: Instant,
 }
@@ -385,6 +397,10 @@ impl RuntimeState {
     ) -> Result<(), Error> {
         let id = request.id;
         let params = request.params.unwrap_or_else(|| json!({}));
+        self.diagnostics.report(Diagnostic::info(
+            "runtime",
+            format!("request #{id} {}", request.method),
+        ));
         match request.method.as_str() {
             "runs.start" => self.handle_start(transport, id, params, started).await,
             "runs.attach" => self.handle_attach(transport, id, params).await,
@@ -454,11 +470,22 @@ impl RuntimeState {
         let run_service = self.run_service.clone();
         let approvals = self.approvals.clone();
         let run_id_clone = run_id.clone();
+        let diagnostics = Arc::clone(&self.diagnostics);
+        self.diagnostics
+            .report(Diagnostic::info("runtime", format!("run {run_id} started")));
+        let terminal_id = run_id.clone();
         let task = tokio::spawn(async move {
             let mut stream = run_service.run(request, driver_record.cancel.clone());
             while let Some(event) = stream.next().await {
                 if let RunEventKind::ApprovalRequired { request } = &event.kind {
                     approvals.bind(&run_id_clone, &request.token);
+                }
+                // One operator line per run terminal, never the prompt or the tool payload (R21).
+                if is_terminal(&event.kind) {
+                    diagnostics.report(Diagnostic::info(
+                        "runtime",
+                        format!("run {terminal_id} {}", terminal_label(&event.kind)),
+                    ));
                 }
                 driver_record.push(event);
             }
@@ -592,6 +619,7 @@ impl RuntimeState {
                 id,
                 json!({
                     "instance_id": self.instance_id,
+                    "socket_path": self.socket_path,
                     "protocol_version": PROTOCOL_VERSION,
                     "uptime_ms": self.started.elapsed().as_millis() as u64,
                     // R15: the host must be able to see whether the kernel is confining this
@@ -766,6 +794,16 @@ impl RuntimeState {
             .collect();
         out.sort_by(|a, b| a["run_id"].as_str().cmp(&b["run_id"].as_str()));
         out
+    }
+}
+
+/// The one-word outcome of a terminal event, for the operator log.
+fn terminal_label(kind: &RunEventKind) -> &'static str {
+    match kind {
+        RunEventKind::RunFinished { .. } => "finished",
+        RunEventKind::RunFailed { .. } => "failed",
+        RunEventKind::RunCancelled => "cancelled",
+        _ => "terminal",
     }
 }
 

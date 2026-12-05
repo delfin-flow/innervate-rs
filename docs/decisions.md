@@ -5,6 +5,30 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D19 — The runtime directory is the instance identity; clients announce it and the daemon logs
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** single-instance (D1) is scoped to the **runtime directory**, and that scope is now
+  visible instead of implicit:
+  - a client reports the daemon it reached — `target instance <id> at <socket>` on stderr, and
+    `socket:` in `status` — so two runtimes can never be confused silently (R1: stderr carries
+    operator messages, stdout stays the result);
+  - the daemon logs one line per request and per run terminal (`request #N runs.start`,
+    `run <id> started|finished|failed|cancelled`) through the diagnostics contract. Never the
+    prompt, never a tool payload (R21).
+- **Why:** the failure mode reported in practice was not "two instances must be impossible" but "I
+  cannot tell which one I am talking to, and the daemon looks dead". Making the boundary legible is
+  cheaper and more honest than removing the capability.
+- **What stays, deliberately:** two runtimes *can* coexist under different `XDG_RUNTIME_DIR` values.
+  That is the isolation seam the whole black-box suite depends on (every test gets its own runtime
+  directory and socket), and the seam an embedder will need. Removing it would mean a global
+  per-user lock plus a test-only override — more machinery for a property v1 never used.
+- **What it forecloses:** instance *discovery* or named instances (still D1): no registry of daemons,
+  no `--instance` selector, no cross-directory routing. A future multi-instance feature is a new
+  decision, not a change to this one.
+
+---
+
 ## D18 — A budget overrun is exit 9, not "internal"
 
 - **Date:** 2026-12-01 · **Status:** accepted

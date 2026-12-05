@@ -10,9 +10,10 @@ use tokio::net::UnixListener;
 
 use innervate_rs::components::approval_bridge::ApprovalBridge;
 use innervate_rs::components::run_loop::RunLoop;
-use innervate_rs::components::runtime::Runtime;
+use innervate_rs::components::runtime::{Runtime, RuntimeWiring};
 use innervate_rs::components::session::MemorySession;
 use innervate_rs::contracts::approval::ApprovalRegistry;
+use innervate_rs::contracts::diagnostics::Diagnostics;
 use innervate_rs::contracts::run_service::RunService;
 use innervate_rs::contracts::transport::Transport;
 use innervate_rs::domain::approval::ApprovalOutcome;
@@ -22,6 +23,7 @@ use innervate_rs::domain::policy::PolicySnapshot;
 use innervate_rs::domain::protocol::{
     is_terminal, Envelope, EnvelopePayload, Hello, DEFAULT_MAX_FRAME, PROTOCOL_VERSION,
 };
+use innervate_rs::facades::diagnostics::NullDiagnostics;
 use innervate_rs::facades::socket::UnixSocketTransport;
 use innervate_rs::testsupport::*;
 
@@ -105,15 +107,16 @@ async fn socket_path_replays_the_in_process_suite() {
     );
 
     let approvals = Arc::new(ApprovalBridge::new());
-    let runtime = Arc::new(Runtime::new(
-        Arc::new(run_loop) as Arc<dyn RunService>,
-        approvals as Arc<dyn ApprovalRegistry>,
-        catalog(vec![FakeTool::new("echo")]),
-        "test-instance".to_string(),
-        Arc::new(FakeConfinement::new(Default::default())),
-        Arc::new(MemorySession::default()),
-        Arc::new(innervate_rs::components::containment::ModuleStatus::new()),
-    ));
+    let runtime = Arc::new(Runtime::new(RuntimeWiring {
+        run_service: Arc::new(run_loop) as Arc<dyn RunService>,
+        approvals: approvals as Arc<dyn ApprovalRegistry>,
+        tools: catalog(vec![FakeTool::new("echo")]),
+        instance_id: "test-instance".to_string(),
+        confinement: Arc::new(FakeConfinement::new(Default::default())),
+        sessions: Arc::new(MemorySession::default()),
+        modules: Arc::new(innervate_rs::components::containment::ModuleStatus::new()),
+        diagnostics: Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
+    }));
 
     let listener = UnixListener::bind(&socket_path).expect("bind");
     let runtime_for_serve = runtime.clone();

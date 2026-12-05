@@ -21,7 +21,7 @@ use innervate_rs::components::guarded::{
 };
 use innervate_rs::components::null::{NullProcess, NullProvider, NullSessionStore};
 use innervate_rs::components::run_loop::RunLoop;
-use innervate_rs::components::runtime::Runtime;
+use innervate_rs::components::runtime::{Runtime, RuntimeWiring};
 use innervate_rs::components::session::MemorySession;
 use innervate_rs::components::tools::process_catalog;
 use innervate_rs::contracts::approval::ApprovalRegistry;
@@ -569,17 +569,18 @@ async fn runtime_status_reports_the_module_roster() {
     )) as Arc<dyn RunService>;
 
     let approvals = Arc::new(innervate_rs::components::approval_bridge::ApprovalBridge::new());
-    let runtime = Arc::new(Runtime::new(
+    let runtime = Arc::new(Runtime::new(RuntimeWiring {
         run_service,
-        approvals as Arc<dyn ApprovalRegistry>,
-        catalog(vec![FakeTool::new("echo")]),
-        "test-instance".to_string(),
-        Arc::new(innervate_rs::testsupport::FakeConfinement::new(
+        approvals: approvals as Arc<dyn ApprovalRegistry>,
+        tools: catalog(vec![FakeTool::new("echo")]),
+        instance_id: "test-instance".to_string(),
+        confinement: Arc::new(innervate_rs::testsupport::FakeConfinement::new(
             Default::default(),
         )),
-        store,
-        status,
-    ));
+        sessions: store,
+        modules: status,
+        diagnostics: Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
+    }));
 
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind");
     let serving = runtime.clone();

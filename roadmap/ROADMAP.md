@@ -156,6 +156,15 @@ Findings from writing that suite, all fixed in the same change:
   a config error (exit 3).
 - **`replay … | head` panicked on EPIPE** — stdout rendering now handles a closed pipe (D17).
 
+## Observability (D19)
+
+A client now names the runtime it reached — `target instance <id> at <socket>` on stderr, plus
+`socket:` in `status` — and the daemon logs one operator line per request and per run terminal
+through the diagnostics contract. Single-instance remains scoped to the runtime directory (D1/R4):
+two runtimes under different `XDG_RUNTIME_DIR` values are still possible, and that is the seam the
+black-box suite and embedders use. Discovery/named instances remain foreclosed; a future
+multi-instance feature is its own decision.
+
 ## Known issues
 
 - `tests/process_tools.rs::cancelling_a_run_reaps_the_grandchild` is timing-sensitive: it polls up to

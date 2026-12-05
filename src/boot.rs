@@ -40,7 +40,7 @@ use crate::components::null::{
 };
 use crate::components::provider_map::ProviderMap;
 use crate::components::run_loop::RunLoop;
-use crate::components::runtime::Runtime;
+use crate::components::runtime::{Runtime, RuntimeWiring};
 use crate::components::session::MemorySession;
 use crate::components::tools::expert::expert_tools;
 use crate::components::tools::fs::fs_tools;
@@ -133,7 +133,7 @@ pub fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
     app::register(Arc::clone(&diagnostics));
     let status = Arc::new(ModuleStatus::new());
     app::register(Arc::clone(&status));
-    let wiring = Wiring::new(diagnostics, Arc::clone(&status));
+    let wiring = Wiring::new(Arc::clone(&diagnostics), Arc::clone(&status));
 
     // --- the modules -------------------------------------------------------
     //
@@ -274,15 +274,16 @@ pub fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
         tools = tools.with(tool);
     }
 
-    let runtime = Runtime::new(
-        Arc::clone(&run_service),
-        Arc::clone(&approvals),
+    let runtime = Runtime::new(RuntimeWiring {
+        run_service: Arc::clone(&run_service),
+        approvals: Arc::clone(&approvals),
         tools,
-        crate::facades::random::hex(8),
-        Arc::clone(&confinement),
-        Arc::clone(&session_store),
-        Arc::clone(&status),
-    );
+        instance_id: crate::facades::random::hex(8),
+        confinement: Arc::clone(&confinement),
+        sessions: Arc::clone(&session_store),
+        modules: Arc::clone(&status),
+        diagnostics: Arc::clone(&diagnostics),
+    });
     app::register(runtime);
 
     // The construction record, for the daemon's start to log. `runtime.status` reports the live

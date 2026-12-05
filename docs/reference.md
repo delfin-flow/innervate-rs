@@ -15,7 +15,7 @@ work; every action is reachable from the CLI.
 | `innervate start` (`-s`, `--start`) | Run the runtime in the foreground (the daemon). Canonical spelling is `start`; `--start` is a hidden alias. |
 | `innervate stop` | Shut the runtime down, cancelling in-flight runs. |
 | `innervate cancel <run_id>` | Cancel one run (distinct from `stop`: same event outcome, smaller blast radius). |
-| `innervate status` | Show the runtime status (instance id, protocol version, runs, and the module roster with each module's health). |
+| `innervate status` | Show the runtime status: instance id, **socket path**, protocol version, confinement, module roster, runs. A client also prints `target instance <id> at <socket>` on stderr before its result (D19) — two runtimes are never ambiguous. |
 | `innervate tools [--policy-profile <path>]` | List the tool catalogue: the full registered set, or — with a profile — exactly the tools that profile's `allowed_tools` would let a run use (R12/R13). An unreadable profile is a typed error, never a silent full catalogue. |
 | `innervate sessions` | List the runs the daemon knows, plus the runs its session store recorded (with `session_store = "file"` they survive a restart). |
 | `innervate replay <run_id>` | Re-emit a recorded run's session entries as events, in the order they were appended — no provider, no tools, no clock (R26). |
