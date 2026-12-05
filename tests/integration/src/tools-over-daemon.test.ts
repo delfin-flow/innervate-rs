@@ -46,7 +46,8 @@ describe("tools through the daemon (R12–R18)", () => {
         const git = (args: string[]) =>
           execFileSync("git", args, { cwd: repo, env: gitEnv, encoding: "utf8" });
 
-        git(["init"]);
+        // Pin the branch name: without it git prints the 'master' default-branch hint.
+        git(["-c", "init.defaultBranch=main", "init"]);
         git(["config", "user.name", "Integration Test"]);
         git(["config", "user.email", "integration@example.invalid"]);
         await writeFile(path.join(repo, "README.md"), "fixture\n");
