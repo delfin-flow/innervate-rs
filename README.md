@@ -1,9 +1,12 @@
 # innervate-rs
 
-A Rust library + single binary that attaches an LLM to an application's **own** capability
-registry: the host registers what exists, the host owns the policy for what is allowed, and every
-tool call is validated, authorised, executed with the least authority available, transformed and
-audited before the model sees a result.
+A Rust library + single binary that gives a Rust application its **own** LLM agent loop — model
+calls, thinking, tool calls, approvals and audited run events — over the host's **own** capability
+registry. It exists so a Rust engine or backend (an embedded/Tauri surface, a daemon, a CLI) can do
+agentic operations **in-process**: previously that meant shelling out to an external agent harness
+on the side, which owned the loop and the policy. Here the host registers what exists, the host owns
+the policy for what is allowed, and every tool call is validated, authorised, executed with the
+least authority available, transformed and audited before the model sees a result.
 
 > *Early work — 0.1.0, pre-release API. Published as a readable reference implementation;
 > the design may still change.*
@@ -16,13 +19,11 @@ audited before the model sees a result.
 - **Node.js ≥ 20 + pnpm** (for `just integration`; the TypeScript suite installs into
   `tests/integration/node_modules`, which is gitignored).
 
-## What it is / is not
+## What it is
 
-`innervate-rs` is a low-ceremony boundary that accepts a host's typed capabilities and policy, then
-runs a provider-neutral model/tool loop without taking over the application's architecture. It is
-not an agent framework (no planning, memory product, or workflow engine), not a second service
-locator (it adapts the host's registry), and not a security product (in-process policy does not
-replace OS isolation). The crate grants no capability the host has not registered.
+`innervate-rs` is the model/tool loop as a dependency: it accepts a host's typed capabilities and
+policy, then runs a provider-neutral run loop without taking over the application's architecture.
+The crate grants no capability the host has not registered.
 
 **v1 is Linux/Unix-only** — the Unix-socket transport is the only `Transport` implementation.
 
@@ -52,13 +53,11 @@ innervate replay <run_id>  # re-emit a recorded run's session entries, in order 
 innervate stop             # shut the runtime down
 ```
 
-The shipped default is a deterministic **demo provider** (`TEXT <s>` / `TOOL <name> <json>` /
-`TOOLS [{"name": … , "arguments": …}, …]` for a multi-call turn), selected by
-`provider = "demo"`. The real **`genai` adapter** is available behind
-`--features provider-genai` and selected in config (`provider = "genai"` +
-`provider_model_id = "…"` + `INNERVATE_PROVIDER_KEY`); it also accepts a per-request model
-selection for the reasoning-only expert seam (D10/R31). The demo tool catalogue (`echo`,
-`secret`, `slow`, `spawn`) stays registered as the provider-free ground truth. The first real capability family is the narrow **`fs.*`** set (`fs.list`, `fs.stat`,
+The real **`genai` adapter** is available behind `--features provider-genai` and selected in config
+(`provider = "genai"` + `provider_model_id = "…"` + `INNERVATE_PROVIDER_KEY`); it also accepts a
+per-request model selection for the reasoning-only expert seam (D10/R31). The demo tool catalogue
+(`echo`, `secret`, `slow`, `spawn`) stays registered as the provider-free ground truth for tests and
+`replay`. The first real capability family is the narrow **`fs.*`** set (`fs.list`, `fs.stat`,
 `fs.read`, `fs.write`, `fs.write_tmp`), executed through the `Fs` contract behind a dirfd-relative
 facade; the run's policy profile decides its roots, byte/entry caps and symlink behaviour. The
 process-backed pair `process.run` (argv only, never a shell) and `git.read` (closed verb set) runs
