@@ -165,9 +165,27 @@ pub async fn serve(setup: DaemonSetup) -> Result<(), CliError> {
         }
     };
 
-    // 5. Serve until `stop` or a signal; `serve` unlinks the socket on exit.
-    runtime
-        .serve(listener, policy, config.limits, socket_path)
+    // 5. Announce readiness, then serve until `stop` or a signal (the socket is unlinked on
+    //    exit). The operator sees the instance id and the exact socket a client must reach
+    //    (D19); `INNERVATE_LOG=off` silences it.
+    let diagnostics = app::get::<Arc<dyn crate::contracts::diagnostics::Diagnostics>>()
+        .map_err(|e| CliError::internal(format!("diagnostics not registered: {e}")))?;
+    diagnostics.report(crate::contracts::diagnostics::Diagnostic::info(
+        "start",
+        format!(
+            "listening on {} (instance {}, protocol v{})",
+            socket_path.display(),
+            runtime.instance_id(),
+            crate::domain::protocol::PROTOCOL_VERSION
+        ),
+    ));
+    let served = runtime
+        .serve(listener, policy, config.limits, socket_path.clone())
         .await
-        .map_err(|e| CliError::internal(human_message(&e)))
+        .map_err(|e| CliError::internal(human_message(&e)));
+    diagnostics.report(crate::contracts::diagnostics::Diagnostic::info(
+        "start",
+        format!("stopped serving {}", socket_path.display()),
+    ));
+    served
 }

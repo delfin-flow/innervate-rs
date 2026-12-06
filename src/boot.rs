@@ -50,7 +50,7 @@ use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
 use crate::contracts::config::Config;
 use crate::contracts::confinement::Confinement;
-use crate::contracts::diagnostics::Diagnostics;
+use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::contracts::fs::Fs;
 use crate::contracts::network::Network;
 use crate::contracts::policy::Policy;
@@ -129,11 +129,35 @@ pub fn bootstrap_with_config_path(config_path: Option<PathBuf>) -> Result<(), Er
 /// what it needs in memory, and the side-effecting preparation happens on the component's first
 /// access.
 pub fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
-    let diagnostics: Arc<dyn Diagnostics> = Arc::new(StderrDiagnostics);
+    let diagnostics: Arc<dyn Diagnostics> = Arc::new(StderrDiagnostics::from_env());
     app::register(Arc::clone(&diagnostics));
     let status = Arc::new(ModuleStatus::new());
     app::register(Arc::clone(&status));
     let wiring = Wiring::new(Arc::clone(&diagnostics), Arc::clone(&status));
+
+    // D19: the registry's optional trace callback (its own hook, no wrapper). `get`/`register`
+    // become `trace` lines — off unless `INNERVATE_LOG=trace`. The callback never touches the
+    // registry itself (that deadlocks: JigsawFlow §3.8).
+    let registry_log = Arc::clone(&diagnostics);
+    app::set_trace_callback(move |event| {
+        let line = match event {
+            singleton_registry::RegistryEvent::Register { type_name } => {
+                Diagnostic::trace("registry", format!("register {type_name}"))
+            }
+            singleton_registry::RegistryEvent::RegisterCompleted { type_name } => {
+                Diagnostic::trace("registry", format!("registered {type_name}"))
+            }
+            singleton_registry::RegistryEvent::Get { type_name, found } => {
+                Diagnostic::trace("registry", format!("get {type_name} (found={found})"))
+            }
+            singleton_registry::RegistryEvent::Contains { type_name, found } => {
+                Diagnostic::trace("registry", format!("contains {type_name} (found={found})"))
+            }
+            _ => return,
+        };
+        registry_log.report(line);
+    });
+    diagnostics.report(Diagnostic::info("boot", "wiring modules"));
 
     // --- the modules -------------------------------------------------------
     //

@@ -498,6 +498,27 @@ roadmap/               ROADMAP.md + handoffs/
 | `landlock` | the safe front end to the Landlock LSM (R15/D12): `restrict_self`, path-beneath rules and an honest compatibility report, with no `unsafe` in our code. The syscall fallback would need `unsafe`, which the crate denies |
 | `assert_cmd` + `predicates` (dev) | the Rust binary surface lock (R29) |
 
+## Diagnostics (D19)
+
+Operator messages go to **stderr** (R1: stdout is the result stream), one line per event:
+
+```
+innervate: info: boot: registered fs
+innervate: info: start: listening on /run/user/1000/innervate/v1/control.sock (instance ab12…, protocol v1)
+innervate: info: runtime: request #0 runs.start
+innervate: info: runtime: run ab12…-0 finished
+innervate: warn: fs: degraded
+```
+
+| Variable | Values | Meaning |
+|---|---|---|
+| `INNERVATE_LOG` | `trace`, `info` (default), `warn`, `error`, `off` | Minimum level. `trace` adds one line per registry access (`register`, `get`, `contains`) with the type name. `off` silences the sink. |
+| `INNERVATE_COLOR` | `auto` (default), `always`, `never` | `auto` colours only a TTY with `NO_COLOR` unset and `TERM != dumb`. `always` is for `less -R`. Colour is presentation only — every line is parseable plain. |
+
+What is logged, and what never is: module registration and boot outcome, readiness and shutdown,
+each request (method + id), each run's lifecycle (started / finished / failed / cancelled), and
+module retirement. Never the prompt, a tool payload, or a credential (R21).
+
 ## Exit codes (R1)
 
 | Code | Meaning |

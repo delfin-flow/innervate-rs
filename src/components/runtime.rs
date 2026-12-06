@@ -79,6 +79,11 @@ impl Runtime {
         }
     }
 
+    /// The daemon's instance id (the handshake value and the `status` field, D19).
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
     /// Serve the control socket until `stop`/signal. `socket_path` is unlinked on exit (R4).
     pub async fn serve(
         &self,

@@ -92,8 +92,16 @@ where
     let null: Arc<C> = N::null();
     app::register(Arc::clone(&null));
     let guard = build_guard(module, built, null, &wiring.diagnostics, &wiring.status);
+    let retired = guard.is_retired();
     let live: Arc<C> = A::wrap(guard);
     app::register(Arc::clone(&live));
+    // One lifecycle line per module: the operator sees what boot actually registered and in
+    // which order (a failed module already reported itself in `build_guard`).
+    if !retired {
+        wiring
+            .diagnostics
+            .report(Diagnostic::info("boot", format!("registered {module}")));
+    }
     live
 }
 

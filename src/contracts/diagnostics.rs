@@ -11,14 +11,27 @@
 use serde::Serialize;
 use serde_json::Value;
 
-/// How loud one event is. Three levels, no more: a singleton panic is `Error`, a degraded
-/// capability is `Warn`, and everything else is `Info`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// How loud one event is: a singleton panic is `Error`, a degraded capability is `Warn`,
+/// lifecycle steps are `Info`, and per-lookup detail (registry access) is `Trace`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
-    Error,
-    Warn,
+    Trace,
     Info,
+    Warn,
+    Error,
+}
+
+impl Level {
+    /// The name an operator types in `INNERVATE_LOG`. One token, no aliases.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Trace => "trace",
+            Level::Info => "info",
+            Level::Warn => "warn",
+            Level::Error => "error",
+        }
+    }
 }
 
 /// One reportable event, attributed to the module that produced it.
@@ -47,6 +60,15 @@ impl Diagnostic {
     pub fn warn(module: &'static str, message: impl Into<String>) -> Self {
         Self {
             level: Level::Warn,
+            module,
+            message: message.into(),
+            detail: None,
+        }
+    }
+
+    pub fn trace(module: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            level: Level::Trace,
             module,
             message: message.into(),
             detail: None,

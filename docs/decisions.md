@@ -23,6 +23,14 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
   That is the isolation seam the whole black-box suite depends on (every test gets its own runtime
   directory and socket), and the seam an embedder will need. Removing it would mean a global
   per-user lock plus a test-only override — more machinery for a property v1 never used.
+- **Volume and colour:** `INNERVATE_LOG=trace|info|warn|error|off` (default `info`) and
+  `INNERVATE_COLOR=auto|always|never` (default `auto`: a TTY and no `NO_COLOR`). `trace` adds one
+  line per registry `register`/`get`/`contains` through the registry's own trace hook — the
+  diagnostic names the type, so "what was registered when" and "who resolved what" are answerable
+  from the terminal. Boot logs one line per module (`registered <name>`) and the readiness line
+  (`listening on <socket> (instance …, protocol v1)`), so the process timeline is visible without a
+  debugger. Colour is presentation only: a non-TTY or `NO_COLOR` gets plain lines, and nothing
+  parses the coloured form.
 - **What it forecloses:** instance *discovery* or named instances (still D1): no registry of daemons,
   no `--instance` selector, no cross-directory routing. A future multi-instance feature is a new
   decision, not a change to this one.
