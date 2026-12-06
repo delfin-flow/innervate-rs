@@ -167,7 +167,15 @@ pub async fn serve(setup: DaemonSetup) -> Result<(), CliError> {
 
     // 5. Announce readiness, then serve until `stop` or a signal (the socket is unlinked on
     //    exit). The operator sees the instance id and the exact socket a client must reach
-    //    (D19); `INNERVATE_LOG=off` silences it.
+    //    (D19); `INNERVATE_LOG=off` silences it. The banner is a terminal affordance
+    //    (`INNERVATE_BANNER`), so a piped or supervised start stays plain log lines.
+    if crate::commands::banner::requested() {
+        crate::commands::banner::print(
+            runtime.instance_id(),
+            env!("CARGO_PKG_VERSION"),
+            crate::facades::diagnostics::colour_requested(),
+        );
+    }
     let diagnostics = app::get::<Arc<dyn crate::contracts::diagnostics::Diagnostics>>()
         .map_err(|e| CliError::internal(format!("diagnostics not registered: {e}")))?;
     diagnostics.report(crate::contracts::diagnostics::Diagnostic::info(

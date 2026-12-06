@@ -514,6 +514,20 @@ innervate: warn: fs: degraded
 |---|---|---|
 | `INNERVATE_LOG` | `trace`, `info` (default), `warn`, `error`, `off` | Minimum level. `trace` adds one line per registry access (`register`, `get`, `contains`) with the type name. `off` silences the sink. |
 | `INNERVATE_COLOR` | `auto` (default), `always`, `never` | `auto` colours only a TTY with `NO_COLOR` unset and `TERM != dumb`. `always` is for `less -R`. Colour is presentation only — every line is parseable plain. |
+| `INNERVATE_BANNER` | `auto` (default), `always`, `never` | `auto` prints the five-row wordmark only when stderr is a TTY. It is a terminal affordance: a piped or supervised start stays plain log lines. |
+
+The start banner names the build and the instance:
+
+```text
+##### #...# #...# ##### ####. #...# .###. ##### #####
+..#.. ##..# ##..# #.... #...# #...# #...# ..#.. #....
+..#.. #.#.# #.#.# ####. ####. #...# ##### ..#.. #....
+..#.. #..## #..## #.... #..#. .#.#. #...# ..#.. #....
+##### #...# #...# ##### #...# ..#.. #...# ..#.. #####
+
+        innervate 0.1.0 - capability runtime
+       instance 26af9cf43475eb3c - protocol v1
+```
 
 What is logged, and what never is: module registration and boot outcome, readiness and shutdown,
 each request (method + id), each run's lifecycle (started / finished / failed / cancelled), and

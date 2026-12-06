@@ -30,7 +30,9 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
   from the terminal. Boot logs one line per module (`registered <name>`) and the readiness line
   (`listening on <socket> (instance …, protocol v1)`), so the process timeline is visible without a
   debugger. Colour is presentation only: a non-TTY or `NO_COLOR` gets plain lines, and nothing
-  parses the coloured form.
+  parses the coloured form. A five-row ASCII wordmark is printed on `start` when stderr is a
+  terminal (`INNERVATE_BANNER=auto|always|never`), so a foreground daemon is recognisable at a
+  glance while a supervised or piped start stays plain lines.
 - **What it forecloses:** instance *discovery* or named instances (still D1): no registry of daemons,
   no `--instance` selector, no cross-directory routing. A future multi-instance feature is a new
   decision, not a change to this one.

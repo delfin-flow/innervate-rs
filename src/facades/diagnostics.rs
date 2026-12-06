@@ -130,7 +130,7 @@ fn module_colour(module: &str) -> &'static str {
     PALETTE[(seed as usize) % PALETTE.len()]
 }
 
-fn colour_requested() -> bool {
+pub fn colour_requested() -> bool {
     match std::env::var("INNERVATE_COLOR").as_deref() {
         Ok("always") => true,
         Ok("never") => false,

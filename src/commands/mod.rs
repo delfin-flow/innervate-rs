@@ -4,6 +4,7 @@
 //! either serves the runtime (start) or connects as a client. No socket calls happen from
 //! argument parsing.
 
+pub mod banner;
 pub mod dispatch;
 pub mod error;
 pub mod start;
