@@ -78,11 +78,41 @@ fn format_plain(event: &Diagnostic) -> String {
         .map(|detail| format!(" {detail}"))
         .unwrap_or_default();
     format!(
-        "innervate: {}: {}: {}{detail}",
+        "{} {:<5} {:<14} {}{detail}",
+        timestamp(),
         event.level.as_str(),
         event.module,
         event.message
     )
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` in UTC, from the system clock. No dependency, no locale: a log line
+/// that sorts lexicographically is worth more than a pretty one.
+fn timestamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    utc_stamp(secs)
+}
+
+/// Civil date from a Unix timestamp (days-from-epoch to y/m/d, after Hinnant's algorithm).
+fn utc_stamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (hour, minute, second) = (rem / 3_600, (rem % 3_600) / 60, rem % 60);
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 /// `<dim>innervate</dim> <level-colour>level</level-colour> <module-colour>module</module> message`
@@ -93,7 +123,8 @@ fn format_coloured(event: &Diagnostic) -> String {
         .map(|detail| format!(" {detail}"))
         .unwrap_or_default();
     format!(
-        "{DIM}innervate{RESET} {}{:<5}{RESET} {}{:<14}{RESET} {}{detail}",
+        "{DIM}{}{RESET} {}{:<5}{RESET} {}{:<14}{RESET} {}{detail}",
+        timestamp(),
         level_colour(event.level),
         event.level.as_str(),
         module_colour(event.module),
@@ -179,9 +210,30 @@ mod tests {
     }
 
     #[test]
-    fn the_plain_line_names_level_module_and_message() {
+    fn the_plain_line_is_timestamp_level_module_message() {
         let line = format_plain(&Diagnostic::info("boot", "registered fs"));
-        assert_eq!(line, "innervate: info: boot: registered fs");
+        // `2026-12-02T11:22:33Z info  boot           registered fs`
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(parts[0].len(), 20, "timestamp: {}", parts[0]);
+        assert!(parts[0].ends_with('Z'));
+        assert_eq!(parts[1], "info");
+        assert_eq!(parts[2], "boot");
+        assert_eq!(parts[3..].join(" "), "registered fs");
+        assert!(
+            !line.contains("innervate:"),
+            "the banner and the log already say who is talking: {line}"
+        );
+    }
+
+    #[test]
+    fn utc_stamps_are_civil_and_lexicographic() {
+        assert_eq!(utc_stamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_stamp(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(
+            utc_stamp(1_709_164_800),
+            "2024-02-29T00:00:00Z",
+            "a leap day"
+        );
     }
 
     #[test]

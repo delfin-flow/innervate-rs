@@ -31,8 +31,10 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
   (`listening on <socket> (instance …, protocol v1)`), so the process timeline is visible without a
   debugger. Colour is presentation only: a non-TTY or `NO_COLOR` gets plain lines, and nothing
   parses the coloured form. A five-row ASCII wordmark is printed on `start` when stderr is a
-  terminal (`INNERVATE_BANNER=auto|always|never`), so a foreground daemon is recognisable at a
-  glance while a supervised or piped start stays plain lines.
+  terminal (`INNERVATE_BANNER=auto|always|never`), after one blank line, so a foreground daemon is
+  recognisable at a glance while a supervised or piped start stays plain lines. Every log row is
+  `timestamp level module message` with a UTC `YYYY-MM-DDTHH:MM:SSZ` stamp and no repeated product
+  name: the banner names the process, the timestamp makes the timeline sortable.
 - **What it forecloses:** instance *discovery* or named instances (still D1): no registry of daemons,
   no `--instance` selector, no cross-directory routing. A future multi-instance feature is a new
   decision, not a change to this one.

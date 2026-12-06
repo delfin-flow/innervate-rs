@@ -503,12 +503,15 @@ roadmap/               ROADMAP.md + handoffs/
 Operator messages go to **stderr** (R1: stdout is the result stream), one line per event:
 
 ```
-innervate: info: boot: registered fs
-innervate: info: start: listening on /run/user/1000/innervate/v1/control.sock (instance ab12…, protocol v1)
-innervate: info: runtime: request #0 runs.start
-innervate: info: runtime: run ab12…-0 finished
-innervate: warn: fs: degraded
+2026-12-02T11:22:33Z info  boot           registered fs
+2026-12-02T11:22:33Z info  start          listening on /run/user/1000/innervate/v1/control.sock (instance ab12…, protocol v1)
+2026-12-02T11:22:34Z info  runtime        request #0 runs.start
+2026-12-02T11:22:34Z info  runtime        run ab12…-0 finished
+2026-12-02T11:22:35Z warn  fs             degraded
 ```
+
+The leading field is a **UTC** timestamp (`YYYY-MM-DDTHH:MM:SSZ`), so lines grep and sort without a
+locale; the product name is not repeated on every row — the start banner says who is talking.
 
 | Variable | Values | Meaning |
 |---|---|---|

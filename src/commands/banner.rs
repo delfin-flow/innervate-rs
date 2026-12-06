@@ -55,7 +55,8 @@ pub fn print(instance: &str, version: &str, colour: bool) {
     let text = banner(instance, version);
     let rendered = if colour { colourise(&text) } else { text };
     let mut stderr = std::io::stderr();
-    let _ = writeln!(stderr, "{rendered}");
+    // One blank line before the art: it separates the wordmark from the boot lines above it.
+    let _ = writeln!(stderr, "\n{rendered}");
 }
 
 /// Cyan wordmark, dimmed caption: enough to read as a brand, not enough to compete with logs.
