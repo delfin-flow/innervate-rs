@@ -459,9 +459,23 @@ async fn a_process_panic_still_reaps_the_process_group() {
         .collect()
         .await;
 
-    let (code, detail) = failure(&events);
-    assert_eq!(code, "internal", "the tool fails closed: {events:?}");
-    assert_eq!(detail["module"], "process");
+    // R20 amended (D22): a contained tool panic is that call's result, and the run continues.
+    let refusal = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            RunEventKind::ToolFinished { result, .. } => result.output.get("error"),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the panicking call produced no result: {events:?}"));
+    assert_eq!(
+        refusal["code"], "internal",
+        "the tool fails closed: {events:?}"
+    );
+    assert_eq!(refusal["detail"]["module"], "process");
+    assert!(
+        matches!(terminal(&events), RunEventKind::RunFinished { .. }),
+        "the run survives a contained tool panic: {events:?}"
+    );
 
     let grandchild = read_pid(&pid_file).expect("the fixture published its grandchild");
     // D9's drop guard runs during unwinding: the group is killed as the panicking future is

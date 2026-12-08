@@ -5,6 +5,29 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D22 — A refused call is a result the model sees; budgets and cancellation stay terminal
+
+- **Date:** 2026-12-01 · **Status:** accepted (amends the *reading* of R20, not its intent)
+- **Decision:** a call refused at admission (unresolvable resource, policy denial, denied/expired
+  approval) or failing in execution (tool error, refused transform) is committed as **that call's
+  typed result** — a `tool_finished` whose output is `{ "error": { code, message, detail } }` — and
+  the run continues. The refused call never executes and never "starts" (`tool_started` is not
+  emitted). Cancellation and the host's budgets (`max_turns`, `max_tool_calls`, the run's wall
+  deadline) stay **run-level terminals**; a tool's own deadline is the tool's result.
+- **Why:** this is what an agentic loop requires and what every comparable assistant does — the
+  model must see `policy_denied`/`tool_failed` to adapt, and R20's own clause says a no-op teaches
+  it to invent success. The old behaviour collapsed "distinct error code" and "run dies" into one,
+  which R20 never asked for; the run-fatal reading was an implementation choice. A non-interactive
+  client now answers **no** explicitly instead of dropping the connection, so the refusal is
+  immediate rather than a bounded wait.
+- **What it forecloses:** aborting a run on the first recoverable tool error; reporting a call as
+  "started" when it was refused; a `no-op` success for anything the host refused.
+- **Consequences:** the exit code reports the **run**, not the refusal (a run that absorbed a
+  `policy_denied` and answered exits 0; the code is in the stream and the session log). A refusal is
+  bounded by the same turn/tool budgets as any other call, so probing is not unbounded.
+
+---
+
 ## D21 — A failed run is recorded, and a provider failure is `internal`
 
 - **Date:** 2026-12-01 · **Status:** accepted

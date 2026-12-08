@@ -246,8 +246,24 @@ async fn multi_call_messages_dispatch_in_declared_order() {
     );
 }
 
+/// The refusal a call produced, as the model sees it: `(call_id, code)` from its tool result.
+fn refusals(events: &[crate::domain::event::RunEvent]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            RunEventKind::ToolFinished { result, .. } => result
+                .output
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(|code| code.as_str())
+                .map(|code| (result.call_id.as_str().to_string(), code.to_string())),
+            _ => None,
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn policy_denial_never_executes() {
+async fn policy_denial_is_a_result_and_never_executes() {
     let recorder: Recorder = Arc::new(std::sync::Mutex::new(vec![]));
     let provider = FakeProvider::new().turn(vec![
         FakeProvider::ev_ready("c1", "tool", json!({})),
@@ -270,10 +286,16 @@ async fn policy_denial_never_executes() {
         .collect::<Vec<_>>()
         .await;
 
-    assert!(events.iter().any(|e| matches!(
-        &e.kind,
-        RunEventKind::RunFailed { error } if error.code() == ErrorCode::PolicyDenied
-    )));
+    // R20 amended (D22): the refusal is the call's result, the run continues.
+    assert_eq!(
+        refusals(&events),
+        vec![("c1".to_string(), "policy_denied".to_string())],
+        "the model sees the denial: {events:?}"
+    );
+    assert!(matches!(
+        events.last().map(|event| &event.kind),
+        Some(RunEventKind::RunFinished { .. })
+    ));
     assert!(
         recorder.lock().unwrap().is_empty(),
         "a denied tool must never execute"
@@ -305,10 +327,12 @@ async fn transform_refusal_never_leaks_raw_output() {
         .collect::<Vec<_>>()
         .await;
 
-    assert!(events.iter().any(|e| matches!(
-        &e.kind,
-        RunEventKind::RunFailed { error } if error.code() == ErrorCode::ToolFailed
-    )));
+    // A refused transform is this call's result; the raw value is still never published.
+    assert_eq!(
+        refusals(&events),
+        vec![("c1".to_string(), "tool_failed".to_string())],
+        "the refusal is reported as a tool failure result: {events:?}"
+    );
     let events_json = serde_json::to_string(&events).expect("serialise events");
     assert!(
         !events_json.contains(secret),
@@ -357,10 +381,11 @@ async fn approval_timeout_fails_closed() {
             ..
         }
     )));
-    assert!(events.iter().any(|e| matches!(
-        &e.kind,
-        RunEventKind::RunFailed { error } if error.code() == ErrorCode::ApprovalRequired
-    )));
+    assert_eq!(
+        refusals(&events),
+        vec![("c1".to_string(), "approval_required".to_string())],
+        "a timeout is a refusal the model sees, never an implicit yes: {events:?}"
+    );
     assert!(
         recorder.lock().unwrap().is_empty(),
         "timeout must not execute the tool"
@@ -450,10 +475,11 @@ async fn a_denied_approval_is_audited_and_never_executes() {
         .collect::<Vec<_>>()
         .await;
 
-    assert!(events.iter().any(|e| matches!(
-        e.kind,
-        RunEventKind::RunFailed { ref error } if error.code() == ErrorCode::PolicyDenied
-    )));
+    assert_eq!(
+        refusals(&events),
+        vec![("c1".to_string(), "policy_denied".to_string())],
+        "a denied approval is a policy denial result: {events:?}"
+    );
     let entries = session.entries();
     assert!(entries.iter().any(|entry| matches!(
         &entry.kind,
@@ -749,18 +775,21 @@ async fn one_outstanding_call_serialises_the_same_script() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
+    assert!(
+        entries.iter().all(|entry| entry.in_flight == 1),
+        "a serial cap never puts two calls in flight: {entries:?}"
+    );
     assert_eq!(
         entries.len(),
-        1,
-        "a serial run never pairs the witness: {events:?}"
+        2,
+        "both calls still run (a timeout is now a result, not the run's end): {events:?}"
     );
-    assert_eq!(entries[0].in_flight, 1, "{entries:?}");
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            RunEventKind::RunFailed { error } if error.code() == ErrorCode::ToolFailed
-        )),
-        "the bounded barrier wait fails the serial run: {events:?}"
+    // The first call times out waiting for its partner (a result, not the run's end); the
+    // second then runs alone and succeeds.
+    assert_eq!(
+        refusals(&events),
+        vec![("c1".to_string(), "tool_failed".to_string())],
+        "the serial cap never lets the pair meet: {events:?}"
     );
 }
 
@@ -793,29 +822,30 @@ async fn admission_denies_a_later_call_before_any_execution() {
         .collect::<Vec<_>>()
         .await;
 
-    assert!(
-        recorder.lock().unwrap().is_empty(),
-        "the whole batch is admitted before anything executes: {events:?}"
+    // Admission still decides the whole batch first; only the denied call is refused, and the
+    // allowed read executes (R20 amended / D22).
+    assert_eq!(
+        recorder.lock().unwrap().as_slice(),
+        ["reader".to_string()],
+        "only the allowed call executes: {events:?}"
     );
-    assert!(
-        !started_ids(&events).iter().any(|id| id == "c1"),
-        "{events:?}"
-    );
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            RunEventKind::RunFailed { error } if error.code() == ErrorCode::PolicyDenied
-        )),
-        "{events:?}"
+    assert_eq!(
+        refusals(&events),
+        vec![("c2".to_string(), "policy_denied".to_string())],
+        "the denied call is reported to the model: {events:?}"
     );
 
     let entries = session.entries();
     assert_eq!(
         policy_decision_count(&entries),
         2,
-        "both decisions are recorded before the failure"
+        "both decisions are recorded"
     );
-    assert_eq!(tool_result_count(&entries), 0, "nothing was committed");
+    assert_eq!(
+        tool_result_count(&entries),
+        2,
+        "one executed result and one refusal are committed"
+    );
 }
 
 #[tokio::test]
@@ -849,15 +879,14 @@ async fn an_error_in_a_read_wave_never_reaches_a_later_write() {
         .collect::<Vec<_>>()
         .await;
 
+    // The failed read is a result of its own; the later write still runs (R20 amended/D22).
     assert!(
-        !recorder.lock().unwrap().iter().any(|name| name == "writer"),
-        "the failed read wave drops the later write before it runs: {events:?}"
+        recorder.lock().unwrap().iter().any(|name| name == "writer"),
+        "a failed read no longer cancels the batch: {events:?}"
     );
-    assert!(
-        events.iter().any(|event| matches!(
-            &event.kind,
-            RunEventKind::RunFailed { error } if error.code() == ErrorCode::ToolFailed
-        )),
+    assert_eq!(
+        refusals(&events),
+        vec![("c1".to_string(), "tool_failed".to_string())],
         "{events:?}"
     );
 }
@@ -1104,23 +1133,22 @@ async fn an_expert_outside_the_allow_list_is_policy_denied() {
         .collect::<Vec<_>>()
         .await;
 
-    match events.last().map(|event| &event.kind) {
-        Some(RunEventKind::RunFailed { error }) => {
-            assert_eq!(
-                error.code(),
-                ErrorCode::PolicyDenied,
-                "registered but not allowed is a distinguishable state (R5)"
-            );
-        }
-        other => panic!("expected a policy denial, got {other:?}"),
-    }
-    assert!(
-        !session
-            .entries()
-            .iter()
-            .any(|entry| matches!(entry.kind, SessionEntryKind::ToolResult(_))),
-        "a denied expert never executes, so no result is recorded"
+    assert_eq!(
+        refusals(&events),
+        vec![("c1".to_string(), "policy_denied".to_string())],
+        "registered but not allowed stays a distinguishable state (R5)"
     );
+    assert!(
+        matches!(
+            events.last().map(|event| &event.kind),
+            Some(RunEventKind::RunFinished { .. })
+        ),
+        "the run continues after the refusal: {events:?}"
+    );
+    assert!(session
+        .entries()
+        .iter()
+        .any(|entry| matches!(entry.kind, SessionEntryKind::ToolResult(_))));
 }
 
 #[tokio::test]

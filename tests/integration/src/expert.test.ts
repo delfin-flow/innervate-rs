@@ -108,7 +108,7 @@ describe("integration: expert tools", () => {
   });
 
   // R7: an expert tool excluded by allowed_tools is denied by policy before execution.
-  it("denies an expert tool omitted from allowed_tools", async () => {
+  it("denies an expert tool omitted from allowed_tools (refusal result)", async () => {
     await withTestEnv(async (env) => {
       const policy = await writePolicy(env.dir, 'allowed_tools = ["echo"]\n');
       const config = await writeConfig(
@@ -132,12 +132,11 @@ describe("integration: expert tools", () => {
       const daemon = await startDaemon(env.env, { config });
       try {
         const result = runCli(["--json", "run", 'TOOL expert.review {"task":"x"}'], { env: env.env });
+        // R20 amended (D22): the refusal is the call's result; the run completes.
+        expect(result.status, "R7: a denied expert no longer fails the run").toBe(0);
         expect(
-          result.status,
-          "R7: expert.review denied by allowed_tools exits with policy denial",
-        ).toBe(5);
-        expect(
-          terminal(result.stdout)?.error?.code,
+          runEvents(result.stdout).find((event) => event.kind === "tool_finished")?.result?.output
+            ?.error?.code,
           "R7: excluded expert tool returns policy_denied",
         ).toBe("policy_denied");
       } finally {
@@ -147,7 +146,7 @@ describe("integration: expert tools", () => {
   });
 
   // R8: expert material is size-checked before the expert provider is invoked.
-  it("rejects expert material above max_material_bytes before execution", async () => {
+  it("rejects expert material above max_material_bytes as a tool_invalid_input result", async () => {
     await withTestEnv(async (env) => {
       const config = await writeConfig(
         env.dir,
@@ -173,15 +172,12 @@ describe("integration: expert tools", () => {
           ["--json", "run", `TOOL expert.review ${JSON.stringify({ task: "x", material })}`],
           { env: env.env },
         );
-        expect(result.status, "R8: over-limit expert material exits with tool failure").toBe(7);
+        expect(result.status, "R8: an over-limit request no longer fails the run").toBe(0);
         expect(
-          terminal(result.stdout)?.error?.code,
+          runEvents(result.stdout).find((event) => event.kind === "tool_finished")?.result?.output
+            ?.error?.code,
           "R8: over-limit expert material returns tool_invalid_input",
         ).toBe("tool_invalid_input");
-        expect(
-          runEvents(result.stdout).filter((event) => event.kind === "tool_finished"),
-          "R8: nothing executed, so no tool result exists",
-        ).toEqual([]);
       } finally {
         await stopDaemon(daemon);
       }

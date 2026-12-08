@@ -97,16 +97,12 @@ describe("tools through the daemon (R12–R18)", () => {
           { env: env.env },
         );
 
-        expect(result.status, "R16: a refused executable exits 5").toBe(5);
-        expect(terminal(result.stdout)?.error?.code, "R16: the refusal is policy_denied").toBe(
+        // R20 amended (D22): the refusal is the call's result and the run completes.
+        expect(result.status, "R16: a refused executable no longer fails the run").toBe(0);
+        const refusal = events(result.stdout).find((event) => event.kind === "tool_finished");
+        expect(refusal?.result?.output?.error?.code, "R16: the refusal is policy_denied").toBe(
           "policy_denied",
         );
-        // The executable rule lives inside the tool (the policy engine sees a resource, not an
-        // argv), so the call is started and refuses before anything is spawned: no output.
-        expect(
-          events(result.stdout).filter((event) => event.kind === "tool_finished"),
-          "R16: nothing executed, so no tool result exists",
-        ).toEqual([]);
       } finally {
         await stopDaemon(daemon);
       }
@@ -135,9 +131,11 @@ describe("tools through the daemon (R12–R18)", () => {
           { env: env.env },
         );
 
-        expect(result.status, "R18: refused egress exits 5").toBe(5);
+        // R20 amended (D22): refused egress is the call's result; the run completes.
+        expect(result.status, "R18: refused egress no longer fails the run").toBe(0);
+        const refusal = events(result.stdout).find((event) => event.kind === "tool_finished");
         expect(
-          terminal(result.stdout)?.error?.code,
+          refusal?.result?.output?.error?.code,
           "R18: a non-public address is policy_denied at connect time",
         ).toBe("policy_denied");
       } finally {
@@ -170,10 +168,13 @@ describe("tools through the daemon (R12–R18)", () => {
           ["--json", "run", `TOOL fs.write ${JSON.stringify({ path: outside, contents: "x" })}`],
           { env: env.env },
         );
-        expect(denied.status, "R15: a write outside the roots exits 5").toBe(5);
-        expect(terminal(denied.stdout)?.error?.code, "R15: the refusal is policy_denied").toBe(
-          "policy_denied",
-        );
+        // R20 amended (D22): a refused write is the call's result; the run completes.
+        expect(denied.status, "R15: a refused write no longer fails the run").toBe(0);
+        expect(
+          events(denied.stdout).find((event) => event.kind === "tool_finished")?.result?.output
+            ?.error?.code,
+          "R15: the refusal is policy_denied",
+        ).toBe("policy_denied");
 
         const allowed = runCli(
           ["--json", "run", `TOOL fs.write ${JSON.stringify({ path: inside, contents: "inside-bytes" })}`],

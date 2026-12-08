@@ -146,7 +146,7 @@ describe("budgets and deadlines (R23/R25)", () => {
     });
   });
 
-  it("classifies a per-tool deadline as tool_failed, not as a budget", async () => {
+  it("classifies a per-tool deadline as a tool_failed result, not as a budget", async () => {
     await withTestEnv(async (env) => {
       const policy = await writePolicy(env.dir, `allowed_tools = ["slow"]\n`);
       const config = await writeConfig(
@@ -162,9 +162,11 @@ describe("budgets and deadlines (R23/R25)", () => {
       try {
         const result = runCli(["--json", "run", 'TOOL slow {"ms": 5000}'], { env: env.env });
 
-        expect(result.status, "R23: a tool past its own deadline exits 7").toBe(7);
+        // A tool deadline is the tool's failure, reported as its result (D22); the run goes on.
+        expect(result.status, "R23: a tool past its own deadline no longer fails the run").toBe(0);
+        const refusal = events(result.stdout).find((event) => event.kind === "tool_finished");
         expect(
-          terminal(result.stdout)?.error?.code,
+          refusal?.result?.output?.error?.code,
           "R23: a per-tool deadline is tool_failed, not budget_exceeded",
         ).toBe("tool_failed");
       } finally {

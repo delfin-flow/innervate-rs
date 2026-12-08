@@ -52,6 +52,7 @@ that amends any of them.
 | D19 | the runtime directory is the instance identity; clients announce it, the daemon logs requests |
 | D20 | `provider_base_url` is a product setting: local model servers are first-class |
 | D21 | a failed run records a terminal outcome; a provider transport failure is `internal` |
+| D22 | a refused call is a typed result the model sees; cancellation and budgets stay terminal |
 
 ## reference.md
 

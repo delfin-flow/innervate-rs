@@ -89,17 +89,30 @@ async fn run_call(
         .await
 }
 
-fn failure(events: &[RunEvent]) -> (String, Value) {
-    events
-        .iter()
-        .find_map(|event| match &event.kind {
-            RunEventKind::RunFailed { error } => Some((
-                error.code_str().to_string(),
-                error.detail().cloned().unwrap_or(Value::Null),
-            )),
-            _ => None,
+/// The code and detail of a refused call: the model-visible `tool_finished` result (R20 amended,
+/// D22), or a run-level failure when the refusal was terminal (budget, cancellation).
+fn refusal(events: &[RunEvent]) -> (String, Value) {
+    let from_result = events.iter().find_map(|event| match &event.kind {
+        RunEventKind::ToolFinished { result, .. } => {
+            let error = result.output.get("error")?;
+            Some((
+                error.get("code")?.as_str()?.to_string(),
+                error.get("detail").cloned().unwrap_or(Value::Null),
+            ))
+        }
+        _ => None,
+    });
+    from_result
+        .or_else(|| {
+            events.iter().find_map(|event| match &event.kind {
+                RunEventKind::RunFailed { error } => Some((
+                    error.code_str().to_string(),
+                    error.detail().cloned().unwrap_or(Value::Null),
+                )),
+                _ => None,
+            })
         })
-        .unwrap_or_else(|| panic!("expected a terminal failure, got {events:?}"))
+        .unwrap_or_else(|| panic!("expected a refusal or a terminal failure, got {events:?}"))
 }
 
 fn tool_output(events: &[RunEvent]) -> Value {
@@ -196,7 +209,7 @@ async fn a_non_allow_listed_executable_is_policy_denied_before_execution() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert_eq!(detail["kind"], "executable_not_allowed");
 }
@@ -212,7 +225,7 @@ async fn a_shell_is_refused_even_when_allow_listed() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "tool_invalid_input");
     assert_eq!(detail["reason"], "shell_refused");
 }
@@ -233,7 +246,7 @@ async fn a_cwd_outside_the_allowed_roots_is_policy_denied() {
     )
     .await;
 
-    let (code, _detail) = failure(&events);
+    let (code, _detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert!(!started(&events), "the cwd rule decides before execution");
 }
@@ -252,7 +265,7 @@ async fn read_only_mode_denies_process_execution() {
     )
     .await;
 
-    assert_eq!(failure(&events).0, "policy_denied");
+    assert_eq!(refusal(&events).0, "policy_denied");
     assert!(!started(&events));
 }
 
@@ -289,7 +302,7 @@ async fn a_deadline_is_a_typed_tool_failure() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "tool_failed");
     assert_eq!(detail["kind"], "process_timeout");
 }
@@ -459,7 +472,7 @@ async fn git_read_requires_the_executable_allow_list() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert_eq!(detail["kind"], "executable_not_allowed");
 }

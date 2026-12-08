@@ -80,14 +80,15 @@ describe("run command (R24/R29)", () => {
     });
   });
 
-  it("a tool excluded by policy is policy_denied (exit 5), distinct from missing", async () => {
+  it("a tool excluded by policy is a policy_denied result, distinct from missing", async () => {
     await withTestEnv(async ({ env, dir }) => {
       const policy = await writePolicy(dir, 'allowed_tools = ["secret"]\n');
       const config = await writeConfig(dir, `policy_profile_path = "${policy}"\n`);
       const daemon = await startDaemon(env, { config });
       try {
         const result = runCli(["--json", "run", 'TOOL echo {"msg":"hi"}'], { env });
-        expect(result.status).toBe(5);
+        // R20 amended (D22): the refusal is the call's result, so the run completes.
+        expect(result.status).toBe(0);
         expect(result.stdout).toContain("policy_denied");
         expect(result.stdout).not.toContain("capability_missing");
       } finally {
@@ -96,14 +97,15 @@ describe("run command (R24/R29)", () => {
     });
   });
 
-  it("approval required + non-interactive stdin returns approval_required (exit 6)", async () => {
+  it("approval required + non-interactive stdin reports approval_required in the result", async () => {
     await withTestEnv(async ({ env, dir }) => {
       const policy = await writePolicy(dir, "require_approval = true\n");
       const config = await writeConfig(dir, `policy_profile_path = "${policy}"\n`);
       const daemon = await startDaemon(env, { config });
       try {
         const result = runCli(["--json", "run", 'TOOL echo {"msg":"hi"}'], { env, stdin: "" });
-        expect(result.status).toBe(6);
+        // The refusal is the call's result (D22); the run itself completes.
+        expect(result.status).toBe(0);
         expect(result.stdout).toContain("approval_required");
       } finally {
         daemon.kill();

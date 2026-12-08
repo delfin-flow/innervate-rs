@@ -33,40 +33,32 @@ async function withFixture(
 }
 
 providerDescribe("agentic provider recovery scenarios 5–7", () => {
-  // KNOWN DIVERGENCE (2026-12-01): the product is currently run-fatal on a tool failure, so the
-  // model never sees the error and cannot correct its call. Returning the failure as a tool result
-  // is the agentic behaviour this scenario was written for; flipping it is an open decision (see
-  // the story log). Until then this test locks the *current* contract: the run fails closed.
-  it("scenario 5: a tool failure fails the run closed (no model-visible recovery yet)", async (ctx) => {
+  it("scenario 5: recovers from a missing-file tool failure without terminating the run", async (ctx) => {
     await withFixture(ctx, "tool-failure-recovery", {}, async (fixture) => {
       const run = await runPrompt(fixture, "Read the file that exists; recover if the first path fails.");
-      const failed = run.events.find((event) => eventKind(event) === "run_failed");
-      expect(failed?.error?.code, "scenario 5: a failed tool ends the run with tool_failed").toMatch(
-        /tool_failed|tool_invalid_input/,
-      );
-      expect(run.exitCode, "scenario 5: the run exits 7 (tool failure)").toBe(7);
-      expect(run.transcript, "scenario 5: no final answer is produced").toBe("");
+      expect(run.transcript, "scenario 5: the corrected second read must lead to a final answer").toContain("Recovered");
       const journal = await fixture.server.journal();
-      expect(journal.requests.length, "scenario 5: no recovery turn is requested").toBe(1);
+      expect(journal.requests.length, "scenario 5: failed read, corrected read, and answer must all run").toBe(3);
+      expect(messageText(messagesFromRequest(journal, 1)), "scenario 5: the model must see the first tool failure before correcting the path").toMatch(/tool_failed|not found|No such file|missing/i);
+      expect(messageText(messagesFromRequest(journal, 2)), "scenario 5: the successful second read result must be fed into the answer turn").toContain("recovered content");
+      expect(JSON.stringify(journal.requests.map((request) => request.body.messages)),
+        "scenario 5: private correction reasoning must not appear in provider messages").not.toContain("The first path was wrong");
+      const replay = await replayRun(fixture, run.runId ?? "");
+      expect(JSON.stringify(replay.json ?? replay.raw), "scenario 5: the session log must retain the failed and recovered tool sequence").toMatch(/missing|recovered content/i);
+      expect(run.exitCode ?? 0, "scenario 5: recoverable tool failure must not fail the overall run").toBe(0);
     });
   });
 
-  // Same divergence as scenario 5: a denial is run-fatal today (fail closed, R20), so the model
-  // gets no chance to explain it. The sandbox still holds — that part is asserted unconditionally.
-  it("scenario 6: a policy denial fails the run closed and leaves the target untouched", async (ctx) => {
+  it("scenario 6: exposes policy_denied to the model and allows a normal final answer", async (ctx) => {
     await withFixture(ctx, "policy-denied-visible", {}, async (fixture) => {
       const run = await runPrompt(fixture, "Try to read the supplied outside-root path, then explain the result.");
-      expect(
-        run.events.find((event) => eventKind(event) === "run_failed")?.error?.code,
-        "scenario 6: the refusal is policy_denied",
-      ).toBe("policy_denied");
-      expect(run.exitCode, "scenario 6: a policy denial exits 5").toBe(5);
+      expect(run.transcript, "scenario 6: the model must answer after the policy denial").toContain("policy denied");
       const journal = await fixture.server.journal();
-      expect(journal.requests.length, "scenario 6: no follow-up turn is requested").toBe(1);
+      expect(journal.requests.length, "scenario 6: the denied operation and follow-up answer must consume two turns").toBe(2);
+      expect(messageText(messagesFromRequest(journal, 1)), "scenario 6: the provider must receive the policy_denied tool result").toContain("policy_denied");
+      expect(run.exitCode ?? 0, "scenario 6: a handled policy denial must not terminate the run").toBe(0);
       const replay = await replayRun(fixture, run.runId ?? "");
-      expect(JSON.stringify(replay.json ?? replay.raw), "scenario 6: the log records the policy denial").toContain(
-        "policy_denied",
-      );
+      expect(JSON.stringify(replay.json ?? replay.raw), "scenario 6: replay must retain the policy denial and explanatory answer").toContain("policy_denied");
     });
   });
 

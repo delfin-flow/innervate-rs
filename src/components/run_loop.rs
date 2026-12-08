@@ -123,6 +123,10 @@ struct AdmittedCall {
     tool: Arc<dyn Tool>,
     effect: Effect,
     resource: Option<String>,
+    /// A refusal decided during admission (unresolvable resource, policy denial, denied or
+    /// expired approval). It is committed in declared order as a typed tool result, not as a
+    /// run failure (R20 amended / D22): the model must see why, and the call never executes.
+    refusal: Option<Error>,
 }
 
 /// The per-run event emitter: assigns the strictly increasing `seq` (R24).
@@ -430,6 +434,7 @@ impl Driver {
                 // authorised as the model spelled it. The tool declares which argument names its
                 // resource (`path` for the file and git families, `cwd` for `process.run`).
                 let resource_field = tool.resource_field();
+                let mut refusal = None;
                 let resource = match canonical_resource(
                     self.fs.as_ref(),
                     call,
@@ -441,17 +446,24 @@ impl Driver {
                     Ok(resource) => resource,
                     Err(error) => {
                         // A resource that cannot be resolved is a typed refusal: never a
-                        // fall-through to execution (R20).
-                        self.emitter.emit(RunEventKind::RunFailed { error });
-                        return;
+                        // fall-through to execution, and never a silent success (R20).
+                        refusal = Some(error);
+                        None
                     }
                 };
                 let effect = tool.effect();
 
-                // Authorise.
-                let decision =
-                    self.policy
-                        .authorize(call, effect, resource.as_deref(), &request.policy);
+                // Authorise. A refused resource is already decided; it is still recorded so the
+                // log shows the call was seen (R26).
+                let decision = match &refusal {
+                    Some(_) => PolicyDecision::Deny {
+                        reason: "the resource could not be resolved".to_string(),
+                    },
+                    None => {
+                        self.policy
+                            .authorize(call, effect, resource.as_deref(), &request.policy)
+                    }
+                };
                 self.session.append(SessionEntry {
                     timestamp_ms: now_ms(self.clock.as_ref()),
                     kind: SessionEntryKind::PolicyDecision {
@@ -462,11 +474,10 @@ impl Driver {
                 match decision {
                     PolicyDecision::Allow => {}
                     PolicyDecision::Deny { .. } => {
-                        // Never execute (R20: a policy denial is distinct from a tool failure).
-                        self.emitter.emit(RunEventKind::RunFailed {
-                            error: Error::new(ErrorCode::PolicyDenied),
-                        });
-                        return;
+                        // Never execute; the refusal is the call's result (R20/D22). A refusal
+                        // decided earlier (an unresolvable resource) keeps its own detail and
+                        // code — the policy's generic reason would erase it.
+                        refusal.get_or_insert_with(|| Error::new(ErrorCode::PolicyDenied));
                     }
                     PolicyDecision::RequireApproval { reason } => {
                         let outcome = self
@@ -489,16 +500,13 @@ impl Driver {
                             },
                         });
                         if !outcome.allows() {
+                            // Fail closed: timeout or client loss → approval_required, never an
+                            // implicit yes (R20). The model sees the refusal, not a silent no.
                             let code = match outcome {
                                 ApprovalOutcome::Denied => ErrorCode::PolicyDenied,
-                                // Fail closed: timeout or client loss → approval_required,
-                                // never an implicit yes (R20).
                                 _ => ErrorCode::ApprovalRequired,
                             };
-                            self.emitter.emit(RunEventKind::RunFailed {
-                                error: Error::new(code),
-                            });
-                            return;
+                            refusal = Some(Error::new(code));
                         }
                     }
                 }
@@ -509,6 +517,7 @@ impl Driver {
                     tool,
                     effect,
                     resource,
+                    refusal,
                 });
             }
 
@@ -520,9 +529,14 @@ impl Driver {
                 .iter()
                 .map(|admitted| PlannedCall {
                     index: admitted.index,
-                    effect: admitted.effect,
+                    // A refusal executes nothing, so it never needs a barrier of its own.
+                    effect: if admitted.refusal.is_some() {
+                        Effect::read_only()
+                    } else {
+                        admitted.effect
+                    },
                     resource: admitted.resource.clone(),
-                    idempotent: admitted.effect.idempotent,
+                    idempotent: admitted.refusal.is_some() || admitted.effect.idempotent,
                 })
                 .collect();
             let semaphore = Arc::new(Semaphore::new(max_outstanding_calls));
@@ -537,9 +551,21 @@ impl Driver {
                     Wave::Solo(index) => vec![index],
                 };
 
-                let mut outstanding = FuturesOrdered::new();
+                // One future per call in the wave: the tool's outcome, or its admission refusal.
+                type CallOutcome = (usize, Result<serde_json::Value, Error>);
+                let mut outstanding = FuturesOrdered::<
+                    std::pin::Pin<Box<dyn std::future::Future<Output = CallOutcome> + Send>>,
+                >::new();
                 for index in indices {
                     let admitted = &admitted[index];
+
+                    if let Some(refusal) = admitted.refusal.clone() {
+                        // Refused at admission: nothing runs and nothing "starts", but the
+                        // call still commits a typed result the model sees (R20/D22).
+                        outstanding.push_back(Box::pin(async move { (index, Err(refusal)) }));
+                        continue;
+                    }
+
                     self.emitter.emit(RunEventKind::ToolStarted {
                         call_id: admitted.call.id.clone(),
                         tool_name: admitted.call.name.clone(),
@@ -553,7 +579,7 @@ impl Driver {
                     let deadline = tool_deadline(request.limits.tool_deadline_ms, run_deadline);
                     let cancel = cancel.clone();
                     let semaphore = Arc::clone(&semaphore);
-                    outstanding.push_back(async move {
+                    outstanding.push_back(Box::pin(async move {
                         let permit = tokio::select! {
                             permit = semaphore.acquire_owned() => permit,
                             // A wait for a permit is still cancellable: the run never hangs on
@@ -572,7 +598,7 @@ impl Driver {
                             execute_with_deadline(tool.as_ref(), &call, deadline, &limits, cancel)
                                 .await;
                         (index, outcome)
-                    });
+                    }));
                 }
 
                 while let Some((index, outcome)) = outstanding.next().await {
@@ -581,26 +607,35 @@ impl Driver {
                         self.emitter.emit(RunEventKind::RunCancelled);
                         return;
                     }
+                    // Cancellation stays run-level: it is the host's decision, not the model's
+                    // to absorb. Everything else becomes this call's typed result (R20/D22).
                     let raw = match outcome {
                         Ok(value) => value,
-                        Err(error) => {
-                            // A tool that reports cancellation cancels the run (exit 8), not
-                            // a tool failure (exit 7).
-                            if error.code() == ErrorCode::Cancelled {
-                                self.emitter.emit(RunEventKind::RunCancelled);
-                            } else {
-                                self.emitter.emit(RunEventKind::RunFailed { error });
-                            }
+                        Err(error) if error.code() == ErrorCode::Cancelled => {
+                            self.emitter.emit(RunEventKind::RunCancelled);
                             return;
+                        }
+                        // A host budget (the run's wall clock, the batch cap) is the host's
+                        // decision: it ends the run, it is not a result the model absorbs.
+                        Err(error) if error.code() == ErrorCode::BudgetExceeded => {
+                            self.emitter.emit(RunEventKind::RunFailed { error });
+                            return;
+                        }
+                        Err(error) => {
+                            self.commit_refusal(admitted, error, &mut messages);
+                            total_tool_calls = total_tool_calls.saturating_add(1);
+                            continue;
                         }
                     };
 
-                    // Transform. A refusal never leaks raw output (R20).
+                    // Transform. A refusal never leaks raw output (R20): the refusal itself is
+                    // the call's result, and the untransformed value is dropped here.
                     let output = match self.transform.transform(&raw, &admitted.call) {
                         Ok(value) => value,
                         Err(error) => {
-                            self.emitter.emit(RunEventKind::RunFailed { error });
-                            return;
+                            self.commit_refusal(admitted, error, &mut messages);
+                            total_tool_calls = total_tool_calls.saturating_add(1);
+                            continue;
                         }
                     };
 
@@ -640,6 +675,41 @@ impl Driver {
 
             turns = turns.saturating_add(1);
         }
+    }
+
+    /// Commit one refused call: a typed error result the model sees, an audited session entry,
+    /// and the same `ToolFinished` shape an executed call produces (R20/D22).
+    ///
+    /// The error's code is preserved, so `policy_denied`, `approval_required`,
+    /// `capability_missing`, `tool_invalid_input` and `tool_failed` stay distinguishable to the
+    /// model and in the log (R5).
+    fn commit_refusal(
+        &mut self,
+        admitted: &AdmittedCall,
+        error: Error,
+        messages: &mut Vec<Message>,
+    ) {
+        let result = ToolResult {
+            call_id: admitted.call.id.clone(),
+            output: json!({
+                "error": {
+                    "code": error.code().code(),
+                    "message": error.message(),
+                    "detail": error.detail(),
+                }
+            }),
+            meta: None,
+        };
+        self.session.append(SessionEntry {
+            timestamp_ms: now_ms(self.clock.as_ref()),
+            kind: SessionEntryKind::ToolResult(result.clone()),
+        });
+        messages.push(Message::tool_result(result.clone()));
+        self.emitter.emit(RunEventKind::ToolFinished {
+            call_id: admitted.call.id.clone(),
+            tool_name: admitted.call.name.clone(),
+            result,
+        });
     }
 
     /// Authorise with a bounded wait (R20). Returns `Expired` on timeout — fail closed.

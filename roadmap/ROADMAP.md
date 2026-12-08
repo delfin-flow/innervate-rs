@@ -179,11 +179,9 @@ fragments split one streamed call into two buffers (introduced a slot-id map); a
 no terminal outcome (D21); a provider transport failure was classified `tool_failed` instead of
 `internal` (D21).
 
-**Open decision (not a defect to fix unilaterally):** a tool failure or a policy denial currently
-ends the run **closed**, so the model never sees the error and cannot correct itself. Scenarios 5, 6
-and 12 assert that current contract. Returning those errors as model-visible tool results (the
-agentic behaviour, and what those scenarios were written for) is a change to R20's reading and needs
-a decision.
+**R20 amended (D22):** a refused call is now a typed result the model sees (`tool_finished` whose
+output carries `{ error: { code, … } }`) and the run continues; cancellation and the host's budgets
+stay run-level terminals. Scenarios 5, 6 and 12 assert the agentic behaviour as originally written.
 
 ## Known issues
 

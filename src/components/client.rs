@@ -280,15 +280,17 @@ impl Client {
                     if let RunEventKind::ApprovalRequired { request } = &event.event {
                         let outcome = match mode {
                             ApprovalMode::NonInteractive => {
-                                // Never an implicit yes, and never a prompt into machine
-                                // output or a pipe: the run fails closed (R1/R20).
+                                // Never an implicit yes, and never a prompt into machine output
+                                // or a pipe. Answer explicitly "no" so the daemon resolves the
+                                // call at once: the model sees the refusal as its result and the
+                                // run continues (R20 amended / D22).
                                 eprintln!(
                                     "innervate: `{}` requires approval; this client is \
                                      non-interactive (no terminal, --json or --non-interactive), \
-                                     so the run fails closed",
+                                     so the call is denied",
                                     request.tool_call.name
                                 );
-                                return Ok(Exit::ApprovalRequired);
+                                ApprovalOutcome::Denied
                             }
                             ApprovalMode::AutoApprove => {
                                 eprintln!(

@@ -96,17 +96,30 @@ async fn run_call(
         .await
 }
 
-fn failure(events: &[RunEvent]) -> (String, Value) {
-    events
-        .iter()
-        .find_map(|event| match &event.kind {
-            RunEventKind::RunFailed { error } => Some((
-                error.code_str().to_string(),
-                error.detail().cloned().unwrap_or(Value::Null),
-            )),
-            _ => None,
+/// The code and detail of a refused call: the model-visible `tool_finished` result (R20 amended,
+/// D22), or a run-level failure when the refusal was terminal (budget, cancellation).
+fn refusal(events: &[RunEvent]) -> (String, Value) {
+    let from_result = events.iter().find_map(|event| match &event.kind {
+        RunEventKind::ToolFinished { result, .. } => {
+            let error = result.output.get("error")?;
+            Some((
+                error.get("code")?.as_str()?.to_string(),
+                error.get("detail").cloned().unwrap_or(Value::Null),
+            ))
+        }
+        _ => None,
+    });
+    from_result
+        .or_else(|| {
+            events.iter().find_map(|event| match &event.kind {
+                RunEventKind::RunFailed { error } => Some((
+                    error.code_str().to_string(),
+                    error.detail().cloned().unwrap_or(Value::Null),
+                )),
+                _ => None,
+            })
         })
-        .unwrap_or_else(|| panic!("expected a terminal failure, got {events:?}"))
+        .unwrap_or_else(|| panic!("expected a refusal or a terminal failure, got {events:?}"))
 }
 
 fn tool_output(events: &[RunEvent]) -> Value {
@@ -168,7 +181,7 @@ async fn a_read_outside_the_allowed_roots_is_policy_denied() {
     )
     .await;
 
-    let (code, _detail) = failure(&events);
+    let (code, _detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert!(
         !events
@@ -196,7 +209,7 @@ async fn a_dotdot_traversal_out_of_the_base_is_refused() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert_eq!(detail["kind"], "path_escape");
 }
@@ -222,7 +235,7 @@ async fn a_symlink_escape_is_refused_by_default() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert_eq!(detail["kind"], "symlink_refused");
 
@@ -238,7 +251,7 @@ async fn a_symlink_escape_is_refused_by_default() {
         json!({ "path": "link.txt" }),
     )
     .await;
-    assert_eq!(failure(&events).0, "policy_denied");
+    assert_eq!(refusal(&events).0, "policy_denied");
 }
 
 #[tokio::test]
@@ -261,7 +274,7 @@ async fn a_write_outside_the_allowed_roots_is_policy_denied() {
     )
     .await;
 
-    assert_eq!(failure(&events).0, "policy_denied");
+    assert_eq!(refusal(&events).0, "policy_denied");
     assert!(!target.exists(), "a denied write touches nothing");
 }
 
@@ -282,7 +295,7 @@ async fn read_only_mode_denies_the_write_tool() {
     )
     .await;
 
-    assert_eq!(failure(&events).0, "policy_denied");
+    assert_eq!(refusal(&events).0, "policy_denied");
     assert!(!root.join("x.txt").exists());
 }
 
@@ -304,7 +317,7 @@ async fn an_oversize_read_is_capped_and_never_published() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "tool_failed");
     assert_eq!(detail["kind"], "read_cap_exceeded");
     assert_eq!(detail["cap"], 16);
@@ -330,7 +343,7 @@ async fn an_oversize_listing_is_capped() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "tool_failed");
     assert_eq!(detail["kind"], "list_cap_exceeded");
 }
@@ -511,15 +524,15 @@ async fn a_loopback_target_is_denied_at_connect_time() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert_eq!(detail["kind"], "egress_denied");
     assert_eq!(detail["address"], "127.0.0.1");
+    // The call reports the refusal as its result (R20/D22); it must carry no body.
+    let output = tool_output(&events);
     assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e.kind, RunEventKind::ToolFinished { .. })),
-        "a denied egress never returns a body (R20)"
+        output.get("error").is_some() && output.get("body").is_none(),
+        "a denied egress never returns a body (R20): {output:?}"
     );
 }
 
@@ -537,7 +550,7 @@ async fn an_ipv6_local_range_is_denied() {
             json!({ "url": url }),
         )
         .await;
-        let (code, detail) = failure(&events);
+        let (code, detail) = refusal(&events);
         assert_eq!(code, "policy_denied", "{url}");
         assert_eq!(detail["kind"], "egress_denied", "{url}");
     }
@@ -552,7 +565,7 @@ async fn a_cloud_metadata_endpoint_is_denied() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert_eq!(detail["kind"], "egress_denied");
     assert_eq!(detail["address"], "169.254.169.254");
@@ -569,7 +582,7 @@ async fn a_public_name_that_resolves_to_loopback_is_denied() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert_eq!(detail["kind"], "egress_denied");
     assert_eq!(detail["host"], "docs.public-looking.example");
@@ -586,7 +599,7 @@ async fn a_mixed_dns_answer_is_denied_as_a_whole() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert_eq!(detail["address"], "10.0.0.9");
 }
@@ -612,7 +625,7 @@ async fn a_private_ip_redirect_is_refused_and_never_followed() {
     )
     .await;
 
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "tool_failed");
     assert_eq!(detail["kind"], "redirect_refused");
     assert_eq!(detail["status"], 302);
@@ -671,7 +684,7 @@ async fn the_host_allow_list_and_the_cleartext_rule_are_policy_denials() {
         json!({ "url": "https://example.com/x" }),
     )
     .await;
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert_eq!(detail["kind"], "host_not_allowed");
 
@@ -681,7 +694,7 @@ async fn the_host_allow_list_and_the_cleartext_rule_are_policy_denials() {
         json!({ "url": "http://example.com/x" }),
     )
     .await;
-    let (code, detail) = failure(&events);
+    let (code, detail) = refusal(&events);
     assert_eq!(code, "policy_denied");
     assert_eq!(detail["kind"], "scheme_not_allowed");
 }

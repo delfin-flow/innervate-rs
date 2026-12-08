@@ -72,10 +72,14 @@ describe("fs.* tools through the daemon (R12–R15)", () => {
       try {
         const prompt = `TOOL fs.read ${JSON.stringify({ path: secret })}`;
         const run = jsonRun(prompt, env);
-        expect(run.terminal.event.kind).toBe("run_failed");
-        expect(run.terminal.event.error?.code).toBe("policy_denied");
-        expect(run.results).toHaveLength(0);
-        expect(run.status).toBe(5);
+        // R20 amended (D22): the refusal is the call's result, and the run completes.
+        expect(run.terminal.event.kind).toBe("run_finished");
+        expect(run.status).toBe(0);
+        expect(run.results).toHaveLength(1);
+        const refusal = run.results[0].result as unknown as {
+          output: { error: { code: string } };
+        };
+        expect(refusal.output.error.code).toBe("policy_denied");
       } finally {
         daemon.kill();
       }
@@ -97,15 +101,21 @@ describe("fs.* tools through the daemon (R12–R15)", () => {
       const config = await writeConfig(dir, `policy_profile_path = "${policy}"\n`);
       const daemon = await startDaemon(env, { config });
       try {
+        // R20 amended (D22): each refusal is its call's result; the run completes.
+        const refusalOf = (run: ReturnType<typeof jsonRun>) =>
+          run.results[0].result as unknown as {
+            output: { error: { code: string; detail?: { kind?: string } } };
+          };
+
         const linkRun = jsonRun(`TOOL fs.read ${JSON.stringify({ path: join(root, "link.txt") })}`, env);
-        expect(linkRun.terminal.event.kind).toBe("run_failed");
-        expect(linkRun.terminal.event.error?.code).toBe("policy_denied");
-        expect(linkRun.terminal.event.error?.detail?.kind).toBe("symlink_refused");
+        expect(linkRun.terminal.event.kind).toBe("run_finished");
+        expect(refusalOf(linkRun).output.error.code).toBe("policy_denied");
+        expect(refusalOf(linkRun).output.error.detail?.kind).toBe("symlink_refused");
 
         const bigRun = jsonRun(`TOOL fs.read ${JSON.stringify({ path: join(root, "big.txt") })}`, env);
-        expect(bigRun.terminal.event.kind).toBe("run_failed");
-        expect(bigRun.terminal.event.error?.code).toBe("tool_failed");
-        expect(bigRun.terminal.event.error?.detail?.kind).toBe("read_cap_exceeded");
+        expect(bigRun.terminal.event.kind).toBe("run_finished");
+        expect(refusalOf(bigRun).output.error.code).toBe("tool_failed");
+        expect(refusalOf(bigRun).output.error.detail?.kind).toBe("read_cap_exceeded");
       } finally {
         daemon.kill();
       }

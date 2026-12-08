@@ -200,11 +200,16 @@ describe("integration: cancellation", () => {
           if (run.child.exitCode === null && run.child.signalCode === null) run.child.kill("SIGTERM");
         }
         const closed = await run.closed;
+        // R20 amended (D22): the non-interactive client denies the call, so the run completes;
+        // a cancellation that wins the race still ends as 8. Never a silent success with no result.
         expect(
-          [6, 8],
-          "R21: approval wait ends only with approval-required exit 6 or cancellation exit 8",
+          [0, 8],
+          "R21: an approval wait ends as a completed run or a cancellation, never a crash",
         ).toContain(closed.code);
-        expect(closed.code, "R21: approval/cancellation race must never report successful completion").not.toBe(0);
+        expect(
+          run.getStdout().includes("policy_denied") || closed.code === 8,
+          "R21: the approval outcome is present in the stream",
+        ).toBe(true);
         if (approvalWasObserved) {
           expect(
             run.getStdout().length > 0,

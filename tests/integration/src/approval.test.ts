@@ -69,6 +69,17 @@ async function approvalDaemon(
   return startDaemon(env, { config });
 }
 
+/** The error code of the last tool result: a refusal is a result now, not the run's end. */
+function refusalCode(events: Array<Record<string, any>>): string | undefined {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index].event as Record<string, any>;
+    if (event?.kind === "tool_finished") {
+      return event?.result?.output?.error?.code as string | undefined;
+    }
+  }
+  return undefined;
+}
+
 describe("approvals (R20)", () => {
   it("an approved tool executes and the run finishes", async () => {
     await withTestEnv(async ({ env, dir }) => {
@@ -106,7 +117,7 @@ describe("approvals (R20)", () => {
     });
   });
 
-  it("a denied tool never executes — run fails with policy_denied", async () => {
+  it("a denied tool never executes — the denial is the call's result", async () => {
     await withTestEnv(async ({ env, dir }) => {
       const daemon = await approvalDaemon(env, dir, "");
       try {
@@ -134,9 +145,8 @@ describe("approvals (R20)", () => {
         });
         const events = await collect(sock);
         expect(events.map(eventKind)).not.toContain("tool_started");
-        expect(eventKind(events[events.length - 1])).toBe("run_failed");
-        const terminal = events[events.length - 1];
-        expect((terminal.event as { error: { code: string } }).error.code).toBe("policy_denied");
+        expect(refusalCode(events)).toBe("policy_denied");
+        expect(eventKind(events[events.length - 1])).toBe("run_finished");
         sock.close();
       } finally {
         daemon.kill();
@@ -158,13 +168,10 @@ describe("approvals (R20)", () => {
           params: { prompt: 'TOOL echo {"msg":"hi"}' },
         });
         await readApproval(sock);
-        // Do not respond: the bounded wait elapses and the run fails closed.
+        // Do not respond: the bounded wait elapses; the refusal is the call's result.
         const events = await collect(sock);
-        expect(eventKind(events[events.length - 1])).toBe("run_failed");
-        const terminal = events[events.length - 1];
-        expect((terminal.event as { error: { code: string } }).error.code).toBe(
-          "approval_required",
-        );
+        expect(refusalCode(events)).toBe("approval_required");
+        expect(eventKind(events[events.length - 1])).toBe("run_finished");
         sock.close();
       } finally {
         daemon.kill();
@@ -199,11 +206,8 @@ describe("approvals (R20)", () => {
           params: { run_id: approval.runId, from_seq: 0 },
         });
         const events = await collect(second);
-        expect(eventKind(events[events.length - 1])).toBe("run_failed");
-        const terminal = events[events.length - 1];
-        expect((terminal.event as { error: { code: string } }).error.code).toBe(
-          "approval_required",
-        );
+        expect(refusalCode(events)).toBe("approval_required");
+        expect(eventKind(events[events.length - 1])).toBe("run_finished");
         second.close();
       } finally {
         daemon.kill();
@@ -213,30 +217,32 @@ describe("approvals (R20)", () => {
 });
 
 describe("approval CLI (R1/R20)", () => {
-  it("a non-interactive run fails closed with exit 6 and never prompts", async () => {
+  it("a non-interactive run denies the call, never prompts, and completes", async () => {
     await withTestEnv(async ({ env, dir }) => {
       const daemon = await approvalDaemon(env, dir, "");
       try {
         // spawnSync gives the child a pipe, not a terminal: the client must not prompt.
-        const run = runCli(["run", 'TOOL echo {"msg":"hi"}'], { env });
-        expect(run.status).toBe(6);
+        const run = runCli(["--json", "run", 'TOOL echo {"msg":"hi"}'], { env });
+        // R20 amended (D22): the client answers "no", the refusal is the call's result.
+        expect(run.status).toBe(0);
         expect(run.stderr).toContain("requires approval");
         expect(run.stderr).not.toContain("[y]es");
-        expect(run.stdout).not.toContain("done");
+        expect(run.stdout).toContain("policy_denied");
       } finally {
         daemon.kill();
       }
     });
   });
 
-  it("--non-interactive is the same explicit fail-closed choice", async () => {
+  it("--non-interactive is the same explicit denial", async () => {
     await withTestEnv(async ({ env, dir }) => {
       const daemon = await approvalDaemon(env, dir, "");
       try {
         const run = runCli(["run", "--non-interactive", 'TOOL echo {"msg":"hi"}'], {
           env,
         });
-        expect(run.status).toBe(6);
+        // A completed run: the denial is the call's result (R20 amended / D22).
+        expect(run.status).toBe(0);
         expect(run.stderr).toContain("non-interactive");
       } finally {
         daemon.kill();
@@ -244,12 +250,13 @@ describe("approval CLI (R1/R20)", () => {
     });
   });
 
-  it("--json never prompts and fails closed with exit 6", async () => {
+  it("--json never prompts and reports the denial", async () => {
     await withTestEnv(async ({ env, dir }) => {
       const daemon = await approvalDaemon(env, dir, "");
       try {
         const run = runCli(["run", "--json", 'TOOL echo {"msg":"hi"}'], { env });
-        expect(run.status).toBe(6);
+        expect(run.status).toBe(0);
+        expect(run.stdout).toContain("policy_denied");
         expect(run.stderr).not.toContain("[y]es");
         // NDJSON stays machine-readable: every line is one JSON envelope.
         for (const line of run.stdout.split("\n").filter(Boolean)) {
@@ -307,15 +314,13 @@ describe("approval CLI (R1/R20)", () => {
     });
   });
 
-  it.skipIf(noPty)("an interactive `n` ends the run as policy_denied (exit 5)", async () => {
+  it.skipIf(noPty)("an interactive `n` denies the call and the run still completes", async () => {
     await withTestEnv(async ({ env, dir }) => {
       const daemon = await approvalDaemon(env, dir, "");
       try {
         const run = runCliInPty(["run", 'TOOL echo {"msg":"hi"}'], "n\n", { env });
-        expect(run.status).toBe(5);
+        expect(run.status).toBe(0);
         expect(run.stdout).toContain("approval denied");
-        expect(run.stdout).toContain("policy_denied");
-        expect(run.stdout).not.toContain("done");
       } finally {
         daemon.kill();
       }
@@ -329,7 +334,8 @@ describe("approval CLI (R1/R20)", () => {
         const run = runCliInPty(["run", 'TOOL echo {"msg":"hi"}'], "maybe\nstill-no\n", {
           env,
         });
-        expect(run.status).toBe(5);
+        // The denial is the call's result; the run completes (R20 amended / D22).
+        expect(run.status).toBe(0);
         expect(run.stdout).toContain("answer `y`, `a` or `n`");
         expect(run.stdout).toContain("no valid answer");
       } finally {
