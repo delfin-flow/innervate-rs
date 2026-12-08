@@ -357,7 +357,9 @@ fn genai_provider(config: &AppConfig) -> Result<Option<Arc<dyn Provider>>, Error
     // A selected real provider that cannot be constructed must not silently degrade to the
     // demo provider: that would run the wrong model (R20).
     let adapter = Arc::new(crate::facades::provider_genai::GenaiProvider::new(
-        key, model,
+        key,
+        model,
+        config.provider_base_url.clone(),
     )?) as Arc<dyn Provider>;
     Ok(Some(Arc::new(
         ProviderMap::new(adapter.clone()).with(adapter),

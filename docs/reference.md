@@ -99,6 +99,7 @@ the component that needs it.
 # innervate/config.toml — all fields optional
 provider = "demo"                    # "demo" (default) or "genai" (needs the feature, see below)
 provider_model_id = "claude-sonnet"  # a real model id requires INNERVATE_PROVIDER_KEY in the env
+provider_base_url = "http://127.0.0.1:11434/v1"  # a local model server; INNERVATE_PROVIDER_BASE_URL overrides
 policy_profile_path = "/path/to/policy.toml"
 session_store = "memory"             # "memory" (default) or "file" — see Session storage (R26)
 confinement = "off"                  # "off" (default) or "landlock"; INNERVATE_CONFINEMENT overrides
@@ -119,6 +120,11 @@ idempotent calls may overlap up to the cap, while a write or destructive call al
 Results are committed in the declared order whatever the completion order, so the event and
 session sequences do not depend on the cap. The default is `4`; `1` keeps execution serial; `0`
 is a configuration error, never a silent choice.
+
+`provider_base_url` points the `genai` adapter at a non-default endpoint — Ollama, llama.cpp,
+vLLM or LM Studio speaking the OpenAI-compatible protocol — while auth and model resolution keep
+their normal behaviour (D20). It is a product setting, not a test hook; the agentic-loop suite in
+`tests/integration` uses it to drive the real adapter against a scripted local server.
 
 ### Experts (`[[expert]]`, D10/R31)
 

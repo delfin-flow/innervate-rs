@@ -67,6 +67,10 @@ impl Default for Limits {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub provider_model_id: Option<String>,
+    /// The provider's base URL when it is not the vendor default (a local model server:
+    /// Ollama, llama.cpp, vLLM, LM Studio). Honoured by the `genai` adapter; `None` = the
+    /// adapter's own default endpoint.
+    pub provider_base_url: Option<String>,
     pub provider: ProviderSelection,
     pub policy_profile_path: Option<String>,
     pub session_store: SessionStoreKind,
@@ -86,6 +90,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             provider_model_id: None,
+            provider_base_url: None,
             provider: ProviderSelection::Demo,
             policy_profile_path: None,
             session_store: SessionStoreKind::Memory,
@@ -110,6 +115,7 @@ pub enum ConfigLayer {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfigOverrides {
     pub provider_model_id: Option<String>,
+    pub provider_base_url: Option<String>,
     pub provider: Option<ProviderSelection>,
     pub policy_profile_path: Option<String>,
     pub session_store: Option<SessionStoreKind>,
@@ -135,6 +141,7 @@ impl AppConfig {
         ordered.sort_by_key(|(layer, _)| *layer);
 
         let mut provider_model_id = None;
+        let mut provider_base_url = None;
         let mut provider = None;
         let mut policy_profile_path = None;
         let mut session_store = None;
@@ -150,6 +157,9 @@ impl AppConfig {
         for (_, overrides) in ordered {
             if provider_model_id.is_none() {
                 provider_model_id = overrides.provider_model_id.clone();
+            }
+            if provider_base_url.is_none() {
+                provider_base_url = overrides.provider_base_url.clone();
             }
             if provider.is_none() {
                 provider = overrides.provider;
@@ -189,6 +199,7 @@ impl AppConfig {
         let defaults = Limits::default();
         AppConfig {
             provider_model_id,
+            provider_base_url,
             provider: provider.unwrap_or_default(),
             policy_profile_path,
             session_store: session_store.unwrap_or_default(),
@@ -246,6 +257,29 @@ mod tests {
             "default when no layer sets it"
         );
         assert_eq!(cfg.session_store, SessionStoreKind::Memory);
+    }
+
+    #[test]
+    fn the_provider_base_url_follows_the_same_precedence() {
+        let env = ConfigOverrides {
+            provider_base_url: Some("http://127.0.0.1:11434/v1".into()),
+            ..ConfigOverrides::default()
+        };
+        let file = ConfigOverrides {
+            provider_base_url: Some("http://file.example/v1".into()),
+            ..ConfigOverrides::default()
+        };
+        let cfg = AppConfig::resolve(&[(ConfigLayer::File, file), (ConfigLayer::Env, env)]);
+        assert_eq!(
+            cfg.provider_base_url.as_deref(),
+            Some("http://127.0.0.1:11434/v1"),
+            "a local model server configured in the environment outranks the file"
+        );
+        assert_eq!(
+            AppConfig::resolve(&[]).provider_base_url,
+            None,
+            "no endpoint override by default"
+        );
     }
 
     #[test]

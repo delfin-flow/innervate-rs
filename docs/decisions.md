@@ -5,6 +5,30 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D20 — `provider_base_url` is a product setting: local model servers are first-class
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** the configuration accepts `provider_base_url` (env `INNERVATE_PROVIDER_BASE_URL`,
+  which outranks the file like every other environment layer). The `genai` adapter, when the value
+  is present, replaces only the **endpoint** through genai's own `ServiceTargetResolver`; auth and
+  model resolution are untouched, so a per-request model selection still cannot fall back to
+  another provider's credential.
+- **Why:** the stack was chosen for provider neutrality (D6), and the common local runtimes —
+  Ollama, llama.cpp, vLLM, LM Studio — all expose the OpenAI-compatible protocol on a
+  configurable base URL. Treating that as a test-only hook would mean shipping a test seam users
+  would want, and then hiding it. It is also what makes an honest end-to-end suite possible: the
+  black-box tests drive the **real** adapter against a scripted local server instead of a
+  test-only provider.
+- **What it forecloses:** a separate "local provider" adapter (genai already normalises the
+  protocol), and any notion that the base-URL override weakens credential handling — it changes the
+  endpoint only.
+- **Safety note (owner, 2026-12-01):** the agentic-loop suite must stay inside its sandbox — every
+  such test sets `allowed_roots` to its own temp dir, runs with `confinement = "landlock"`,
+  denies network and process execution, and asserts the daemon reports `confined`. A product bug
+  must fail the test, not touch the host.
+
+---
+
 ## D19 — The runtime directory is the instance identity; clients announce it and the daemon logs
 
 - **Date:** 2026-12-01 · **Status:** accepted

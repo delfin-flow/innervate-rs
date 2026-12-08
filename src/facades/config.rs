@@ -23,6 +23,11 @@ use crate::domain::request::ModelSelection;
 /// demo provider needs none; configuring `provider_model_id` without it is a config error.
 pub const PROVIDER_KEY_ENV: &str = "INNERVATE_PROVIDER_KEY";
 
+/// The environment layer for a provider base URL: a local model server (Ollama, llama.cpp,
+/// vLLM, LM Studio) instead of the vendor default. Outranks the config file like every other
+/// environment setting.
+pub const PROVIDER_BASE_URL_ENV: &str = "INNERVATE_PROVIDER_BASE_URL";
+
 /// The environment layer for the confinement backend (R15): `off` (default) or `landlock`. It
 /// outranks the config file, matching the project-wide `flag > env > file > default` order; there
 /// is no CLI flag for it yet.
@@ -74,6 +79,7 @@ impl Config for FileConfig {
                 let experts = parse_experts(&raw.expert)?;
                 let overrides = ConfigOverrides {
                     provider_model_id: raw.provider_model_id,
+                    provider_base_url: raw.provider_base_url,
                     provider: raw.provider,
                     policy_profile_path: raw.policy_profile_path,
                     session_store: raw.session_store,
@@ -143,7 +149,18 @@ fn env_overrides() -> Result<ConfigOverrides, Error> {
             )))
         }
     };
+    let provider_base_url = match std::env::var(PROVIDER_BASE_URL_ENV) {
+        Ok(value) if value.trim().is_empty() => None,
+        Ok(value) => Some(value.trim().to_string()),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => {
+            return Err(config_error(format!(
+                "{PROVIDER_BASE_URL_ENV} is not valid unicode"
+            )))
+        }
+    };
     Ok(ConfigOverrides {
+        provider_base_url,
         confinement,
         ..ConfigOverrides::default()
     })
@@ -161,6 +178,8 @@ fn config_error(message: String) -> Error {
 #[derive(Debug, Default, Deserialize)]
 struct RawConfig {
     provider_model_id: Option<String>,
+    /// A local model server instead of the vendor default (`genai` honours it).
+    provider_base_url: Option<String>,
     provider: Option<ProviderSelection>,
     policy_profile_path: Option<String>,
     session_store: Option<SessionStoreKind>,

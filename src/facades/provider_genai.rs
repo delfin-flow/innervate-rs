@@ -53,25 +53,43 @@ pub struct GenaiProvider {
 impl GenaiProvider {
     /// Build the adapter from a credential and the boot-time model id.
     ///
+    /// `base_url` points the client at a non-default endpoint — a local model server (Ollama,
+    /// llama.cpp, vLLM, LM Studio). It only replaces the endpoint; auth and model resolution keep
+    /// genai's behaviour, so a per-request selection still cannot fall back to another provider's
+    /// credential.
+    ///
     /// The credential resolver answers for every model, so a per-request selection cannot
     /// silently fall back to another provider's environment variable.
-    pub fn new(api_key: impl Into<String>, model: impl Into<String>) -> Result<Self, Error> {
+    pub fn new(
+        api_key: impl Into<String>,
+        model: impl Into<String>,
+        base_url: Option<String>,
+    ) -> Result<Self, Error> {
         let key = api_key.into();
         let auth_resolver = AuthResolver::from_resolver_fn(
             move |_model_iden: ModelIden| -> Result<Option<AuthData>, genai::resolver::Error> {
                 Ok(Some(AuthData::from_single(key.clone())))
             },
         );
-        let client = Client::builder()
-            .with_auth_resolver(auth_resolver)
-            .build()
-            .map_err(|error| {
-                // The message is genai's own text; the key is never interpolated into it.
-                Error::with_detail(
-                    ErrorCode::Internal,
-                    json!({ "reason": "provider_client", "message": error.to_string() }),
-                )
-            })?;
+        let mut builder = Client::builder().with_auth_resolver(auth_resolver);
+        if let Some(base_url) = base_url.filter(|url| !url.trim().is_empty()) {
+            // genai's own resolver hook: keep the model and auth, swap only the endpoint.
+            builder =
+                builder.with_service_target_resolver_fn(move |target: genai::ServiceTarget| {
+                    Ok(genai::ServiceTarget {
+                        endpoint: genai::resolver::Endpoint::from_owned(base_url.clone()),
+                        auth: target.auth,
+                        model: target.model,
+                    })
+                });
+        }
+        let client = builder.build().map_err(|error| {
+            // The message is genai's own text; the key is never interpolated into it.
+            Error::with_detail(
+                ErrorCode::Internal,
+                json!({ "reason": "provider_client", "message": error.to_string() }),
+            )
+        })?;
         Ok(Self {
             client,
             model: model.into(),
@@ -700,7 +718,7 @@ mod tests {
         const SECRET: &str = "sk-innervate-test-key-do-not-log";
         // Constructing the adapter moves the key into the resolver; no public output
         // reproduces it.
-        let _provider = GenaiProvider::new(SECRET, "test-model").expect("client builds");
+        let _provider = GenaiProvider::new(SECRET, "test-model", None).expect("client builds");
 
         let request = request_with(ToolCatalog::new(), None);
         let serialised_request =
@@ -733,7 +751,7 @@ mod tests {
     async fn a_cancelled_turn_ends_as_cancelled_not_as_a_failure() {
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let provider = GenaiProvider::new("test-key", "test-model").expect("client builds");
+        let provider = GenaiProvider::new("test-key", "test-model", None).expect("client builds");
         let request = request_with(ToolCatalog::new(), None);
         let mut stream = provider
             .stream(&request, cancel)
@@ -814,7 +832,7 @@ mod tests {
     async fn real_provider_smoke() {
         let key = std::env::var("INNERVATE_PROVIDER_KEY").expect("INNERVATE_PROVIDER_KEY");
         let model = std::env::var("INNERVATE_PROVIDER_MODEL").expect("INNERVATE_PROVIDER_MODEL");
-        let provider = GenaiProvider::new(key, model).expect("client builds");
+        let provider = GenaiProvider::new(key, model, None).expect("client builds");
         let mut request = request_with(ToolCatalog::new(), None);
         request.messages = vec![Message::user("Reply with the single word: pong")];
 

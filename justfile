@@ -63,3 +63,13 @@ build:
 # First run only: pnpm --dir tests/integration install
 integration: build
     INNERVATE_BIN="$(pwd)/target/debug/innervate" pnpm --dir tests/integration test
+
+# The agentic-loop suite: the same black-box tests plus the ones that drive the REAL provider
+# adapter against a scripted local OpenAI-compatible server (tests/integration/server).
+# Provider suites skip themselves when INNERVATE_PROVIDER_BIN is unset, so `just test` never
+# needs the feature or a network stack.
+integration-llm:
+    cargo build --locked --features provider-genai
+    INNERVATE_BIN="$(pwd)/target/debug/innervate" \
+    INNERVATE_PROVIDER_BIN="$(pwd)/target/debug/innervate" \
+    pnpm --dir tests/integration test
