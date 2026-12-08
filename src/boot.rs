@@ -129,7 +129,7 @@ pub fn bootstrap_with_config_path(config_path: Option<PathBuf>) -> Result<(), Er
 /// what it needs in memory, and the side-effecting preparation happens on the component's first
 /// access.
 pub fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
-    let diagnostics: Arc<dyn Diagnostics> = Arc::new(StderrDiagnostics::from_env());
+    let diagnostics: Arc<dyn Diagnostics> = Arc::new(StderrDiagnostics::for_process());
     app::register(Arc::clone(&diagnostics));
     let status = Arc::new(ModuleStatus::new());
     app::register(Arc::clone(&status));

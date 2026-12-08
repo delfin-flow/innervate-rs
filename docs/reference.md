@@ -521,7 +521,7 @@ locale; the product name is not repeated on every row — the start banner says 
 
 | Variable | Values | Meaning |
 |---|---|---|
-| `INNERVATE_LOG` | `trace`, `info` (default), `warn`, `error`, `off` | Minimum level. `trace` adds one line per registry access (`register`, `get`, `contains`) with the type name. `off` silences the sink. |
+| `INNERVATE_LOG` | `trace`, `info` (default), `warn`, `error`, `off` | Minimum level. `trace` adds one line per registry access (`register`, `get`, `contains`) with the type name. `off` silences the sink. Under `cargo test` the sink is silent unless this variable is set explicitly — the gate's output stays readable. |
 | `INNERVATE_COLOR` | `auto` (default), `always`, `never` | `auto` colours only a TTY with `NO_COLOR` unset and `TERM != dumb`. `always` is for `less -R`. Colour is presentation only — every line is parseable plain. |
 | `INNERVATE_BANNER` | `auto` (default), `always`, `never` | `auto` prints the five-row wordmark only when stderr is a TTY. It is a terminal affordance: a piped or supervised start stays plain log lines. |
 

@@ -149,11 +149,13 @@ const daemons: Daemon[] = [];
 
 export async function startDaemon(
   env: Record<string, string>,
-  opts: { config?: string; cwd?: string } = {},
+  opts: { config?: string; cwd?: string; bin?: string } = {},
 ): Promise<Daemon> {
   const args = ["start"];
   if (opts.config) args.push("--config", opts.config);
-  const child = spawn(innervateBin(), args, {
+  // `bin` lets a suite run a differently-built binary (the provider feature build) without
+  // changing the global `INNERVATE_BIN` other suites rely on.
+  const child = spawn(opts.bin ?? innervateBin(), args, {
     env: { ...process.env, ...env },
     // A sandboxed daemon resolves relative tool paths against its own working directory.
     cwd: opts.cwd,

@@ -59,17 +59,20 @@ build:
 
 # --- integration -------------------------------------------------------------
 
-# Build once, then run the TypeScript black-box suite against the built binary (R28).
+# The whole black-box suite (R28). Two binaries are built because the agentic-loop tests drive the
+# REAL provider adapter: the default build (demo provider) and a feature build in its own target
+# directory, so neither overwrites the other. Nothing is skipped: every suite in the package runs.
 # First run only: pnpm --dir tests/integration install
 integration: build
-    INNERVATE_BIN="$(pwd)/target/debug/innervate" pnpm --dir tests/integration test
-
-# The agentic-loop suite: the same black-box tests plus the ones that drive the REAL provider
-# adapter against a scripted local OpenAI-compatible server (tests/integration/server).
-# Provider suites skip themselves when INNERVATE_PROVIDER_BIN is unset, so `just test` never
-# needs the feature or a network stack.
-integration-llm:
-    cargo build --locked --features provider-genai
+    cargo build --locked --features provider-genai --target-dir target/genai
     INNERVATE_BIN="$(pwd)/target/debug/innervate" \
-    INNERVATE_PROVIDER_BIN="$(pwd)/target/debug/innervate" \
+    INNERVATE_PROVIDER_BIN="$(pwd)/target/genai/debug/innervate" \
     pnpm --dir tests/integration test
+
+# The focused agentic-loop run: only the suites that drive the scripted local model server
+# (tests/integration/{server,scenarios,src/provider}). Use it while working on that seam; the
+# full gate above already includes them.
+integration-llm: integration
+    INNERVATE_BIN="$(pwd)/target/debug/innervate" \
+    INNERVATE_PROVIDER_BIN="$(pwd)/target/genai/debug/innervate" \
+    pnpm --dir tests/integration vitest run src/provider

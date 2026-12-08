@@ -26,7 +26,7 @@ pub struct StderrDiagnostics {
 
 impl Default for StderrDiagnostics {
     fn default() -> Self {
-        Self::from_env()
+        Self::for_process()
     }
 }
 
@@ -45,6 +45,23 @@ impl StderrDiagnostics {
             colour: colour_requested(),
             enabled,
         }
+    }
+
+    /// The sink a **process** should use: the environment's settings, except that a test build
+    /// stays silent unless `INNERVATE_LOG` is set explicitly.
+    ///
+    /// A unit test drives `boot`, and boot logs; the test harness captures `println!` but not a
+    /// direct write to the stderr handle, so an unsilenced sink turns a green `cargo test` into a
+    /// wall of lifecycle lines. Naming the environment variable is the way to opt back in.
+    pub fn for_process() -> Self {
+        if cfg!(test) && std::env::var_os("INNERVATE_LOG").is_none() {
+            return Self {
+                threshold: Level::Error,
+                colour: false,
+                enabled: false,
+            };
+        }
+        Self::from_env()
     }
 
     /// An explicit sink for embedders and tests: a level, and whether to colour.

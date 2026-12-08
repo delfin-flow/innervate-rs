@@ -24,6 +24,16 @@ import { startScriptedServer, type Journal, type ScriptedServer } from "../../se
 export { withTestEnv, startScriptedServer };
 export type { Journal, Scenario, ScriptedServer };
 
+/**
+ * The binary these suites drive: the provider-feature build when the gate supplies it (it must
+ * include `genai`, otherwise the daemon silently falls back to the demo provider), else the
+ * ordinary binary.
+ */
+function providerBin(): string {
+  const bin = process.env.INNERVATE_PROVIDER_BIN?.trim();
+  return bin && bin.length > 0 ? bin : innervateBin();
+}
+
 const SENTINEL = Buffer.from("INNERVATE-SANDBOX-SENTINEL\u0000v1\n", "utf8");
 const OUTSIDE_SUFFIX = "-outside.txt";
 
@@ -237,7 +247,7 @@ export async function startProviderScenario(
     server,
     async () => {
       const { configPath, policyPath } = await writeScenarioConfig(dir, server.port, options);
-      const started = await startDaemon(env, { config: configPath, cwd: dir });
+      const started = await startDaemon(env, { config: configPath, cwd: dir, bin: providerBin() });
       return { started, configPath, policyPath };
     },
   );
@@ -325,7 +335,7 @@ function runCliAsync(
   options: { env: Record<string, string>; timeoutMs?: number; cwd?: string },
 ): Promise<CliResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(innervateBin(), args, {
+    const child = spawn(providerBin(), args, {
       env: { ...process.env, ...options.env },
       cwd: options.cwd,
       stdio: ["ignore", "pipe", "pipe"],

@@ -515,9 +515,16 @@ async fn a_session_store_that_cannot_resolve_its_directory_does_not_stop_boot() 
     let _guard = ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let previous_state = std::env::var_os("XDG_STATE_HOME");
     let previous_home = std::env::var_os("HOME");
+    let previous_log = std::env::var_os("INNERVATE_LOG");
     std::env::remove_var("XDG_STATE_HOME");
     std::env::remove_var("HOME");
+    // Boot logs one line per module; the gate's output stays readable.
+    std::env::set_var("INNERVATE_LOG", "off");
     let started = innervate_rs::boot::bootstrap_with_config_path(Some(config));
+    match previous_log {
+        Some(value) => std::env::set_var("INNERVATE_LOG", value),
+        None => std::env::remove_var("INNERVATE_LOG"),
+    }
     match previous_state {
         Some(value) => std::env::set_var("XDG_STATE_HOME", value),
         None => std::env::remove_var("XDG_STATE_HOME"),

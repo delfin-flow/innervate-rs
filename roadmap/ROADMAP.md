@@ -170,7 +170,8 @@ multi-instance feature is its own decision.
 `tests/integration/{server,scenarios,src/provider}` — a scripted OpenAI-compatible server (SSE with
 fragmented tool-call arguments, reasoning deltas, usage, injected failures) driving the **real**
 `genai` adapter over `provider_base_url`. Twelve scenarios, four suites, 13 tests; run with
-`just integration-llm` (they skip under the ordinary `just integration`). Each fixture is
+run by `just integration` (which builds the feature binary in its own target dir, so nothing is
+skipped); `just integration-llm` is the focused loop over that seam. Each fixture is
 sandboxed — `allowed_roots` pinned, `confinement = "landlock"` asserted `confined`, network and exec
 denied — and scenario 12 proves the sandbox by attempting an escape.
 
