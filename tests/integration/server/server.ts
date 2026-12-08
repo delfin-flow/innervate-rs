@@ -246,9 +246,6 @@ export async function startScriptedServer(initialScenario: Scenario): Promise<Sc
     });
   });
   const port = (server.address() as AddressInfo).port;
-  // The line is also emitted for a separately launched server; the in-process harness
-  // observes the listen event directly and therefore never polls or sleeps.
-  process.stdout.write(`LISTENING ${port}\n`);
 
   return {
     port,
@@ -269,10 +266,13 @@ export async function startScriptedServer(initialScenario: Scenario): Promise<Sc
   };
 }
 
-// Optional standalone entry point: `node server.js '<scenario-json>'`.
+// Optional standalone entry point: `node server.js '<scenario-json>'`. Only this mode announces
+// the port: an in-process server (the test harness) returns it, and printing would pollute the
+// gate's output.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const raw = process.argv[2];
   if (!raw) throw new Error("Pass a scenario JSON string as the first argument");
   const scenario = JSON.parse(raw) as Scenario;
-  await startScriptedServer(scenario);
+  const running = await startScriptedServer(scenario);
+  process.stdout.write(`LISTENING ${running.port}\n`);
 }
