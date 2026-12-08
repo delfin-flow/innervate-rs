@@ -1,0 +1,12 @@
+{
+  "name": "parallel-reads",
+  "files": { "first.txt": "FIRST_RESULT", "second.txt": "SECOND_RESULT" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "tool_calls": [
+      { "id": "call_parallel_1", "name": "fs.read", "arguments": { "path": "first.txt" } },
+      { "id": "call_parallel_2", "name": "fs.read", "arguments": { "path": "second.txt" } }
+    ] },
+    { "text": "Both reads completed in declared order." }
+  ]
+}

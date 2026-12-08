@@ -129,8 +129,11 @@ impl Provider for GenaiProvider {
                 .exec_chat_stream(model.as_str(), chat_request, Some(&options))
                 .await
                 .map_err(|error| {
+                    // A provider connection failure is neither a policy denial nor a tool
+                    // failure: it is `internal` (exit 1), the code R5 keeps for "our side
+                    // broke / the dependency did" (R20).
                     Error::with_detail(
-                        ErrorCode::ToolFailed,
+                        ErrorCode::Internal,
                         json!({ "reason": "provider_connect", "message": error.to_string() }),
                     )
                 })?;
@@ -238,6 +241,11 @@ struct Mapper {
     /// Some providers send the call id only on the first fragment; remember it so the
     /// following parameter-only fragments land in the same buffer.
     last_call_id: String,
+    /// genai synthesises `call_{index}` for a fragment that omits its id (its OpenAI streamer
+    /// does exactly that for continuation frames). That synthetic name is not an identity, so
+    /// each slot's real id is remembered here and the synthetic one is mapped back to it —
+    /// otherwise a streamed call would be split into two buffers and never parse.
+    slot_ids: std::collections::BTreeMap<u32, String>,
 }
 
 impl Mapper {
@@ -245,7 +253,49 @@ impl Mapper {
         Self {
             accumulator: Accumulator::new(),
             last_call_id: String::new(),
+            slot_ids: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// The stable id for one fragment: the provider's real id when it sent one, the remembered
+    /// id for the same slot when it sent genai's `call_{index}` placeholder, else the
+    /// placeholder itself (a stream that never names its calls still accumulates).
+    fn resolve_call_id(&mut self, call_id: &str, name: &str) -> String {
+        let slot = call_id
+            .strip_prefix("call_")
+            .filter(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|suffix| suffix.parse::<u32>().ok());
+
+        let Some(slot) = slot else {
+            // A real id: remember it for the slot it will occupy (first seen wins per name).
+            if !name.is_empty() {
+                let next = self
+                    .slot_ids
+                    .keys()
+                    .next_back()
+                    .map_or(0, |index| index + 1);
+                self.slot_ids
+                    .entry(next)
+                    .or_insert_with(|| call_id.to_string());
+            }
+            self.last_call_id = call_id.to_string();
+            return call_id.to_string();
+        };
+
+        if name.is_empty() {
+            if let Some(real) = self.slot_ids.get(&slot) {
+                return real.clone();
+            }
+        } else {
+            // A named frame on a synthetic id: adopt it as this slot's provisional identity.
+            self.slot_ids
+                .entry(slot)
+                .or_insert_with(|| call_id.to_string());
+        }
+        self.slot_ids
+            .get(&slot)
+            .cloned()
+            .unwrap_or_else(|| call_id.to_string())
     }
 
     /// Translate one provider event. The returned events are safe to emit: a tool call only
@@ -269,7 +319,7 @@ impl Mapper {
                 let id = if call.call_id.is_empty() {
                     self.last_call_id.clone()
                 } else {
-                    call.call_id.clone()
+                    self.resolve_call_id(&call.call_id, &call.fn_name)
                 };
                 if !id.is_empty() {
                     self.last_call_id = id.clone();
@@ -403,7 +453,9 @@ async fn pump<S>(
                     Ok(event) => event,
                     Err(error) => {
                         let _ = tx.send(provider_failure(
-                            ErrorCode::ToolFailed,
+                            // Same classification mid-stream: a broken provider stream is an
+                            // internal failure, not a tool failure (R20/D21).
+                            ErrorCode::Internal,
                             json!({ "reason": "provider_stream", "message": error.to_string() }),
                         ));
                         return;
@@ -509,6 +561,43 @@ mod tests {
             mapped.extend(mapper.on_event(event)?);
         }
         Ok(mapped)
+    }
+
+    #[test]
+    fn genai_synthetic_ids_do_not_split_a_streamed_call() {
+        // genai's OpenAI streamer replaces a missing fragment id with `call_{index}`; a
+        // continuation frame therefore arrives as `call_0`. It must land in the buffer of the
+        // real id, not start a second call that never parses.
+        let mapped = map_all(vec![
+            ChatStreamEvent::Start,
+            tool_chunk("real_call", "fs.read", "{\"pa"),
+            tool_chunk("call_0", "", "th\": \"/tmp/x\"}"),
+            end(),
+        ])
+        .expect("one call assembles");
+
+        let ready: Vec<_> = mapped
+            .iter()
+            .filter(|event| matches!(event, ProviderEvent::ToolCallReady { .. }))
+            .collect();
+        assert_eq!(ready.len(), 1, "exactly one dispatchable call");
+        match ready[0] {
+            ProviderEvent::ToolCallReady {
+                call_id, arguments, ..
+            } => {
+                assert_eq!(call_id.as_str(), "real_call", "the real id survives");
+                assert_eq!(arguments["path"], "/tmp/x", "the fragments concatenate");
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+        assert_eq!(
+            mapped
+                .iter()
+                .filter(|event| matches!(event, ProviderEvent::ToolCallStarted { .. }))
+                .count(),
+            1,
+            "the synthetic continuation never announces a second call"
+        );
     }
 
     #[test]

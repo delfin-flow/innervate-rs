@@ -28,8 +28,8 @@ use crate::contracts::session::SessionStore;
 use crate::contracts::transport::Transport;
 use crate::domain::budget::Budget;
 use crate::domain::config::Limits;
-use crate::domain::error::Error;
-use crate::domain::event::{RunEvent, RunEventKind};
+use crate::domain::error::{Error, ErrorCode};
+use crate::domain::event::{RunEvent, RunEventKind, StopReason};
 use crate::domain::message::Message;
 use crate::domain::policy::PolicySnapshot;
 use crate::domain::protocol::{
@@ -37,7 +37,9 @@ use crate::domain::protocol::{
     PROTOCOL_VERSION,
 };
 use crate::domain::request::RunRequest;
+use crate::domain::session::{SessionEntry, SessionEntryKind};
 use crate::domain::tool::ToolCatalog;
+use crate::domain::usage::Usage;
 use crate::facades::socket::UnixSocketTransport;
 
 /// The runtime: resolved from the registry by the `start` command and run in the foreground.
@@ -476,6 +478,7 @@ impl RuntimeState {
         let approvals = self.approvals.clone();
         let run_id_clone = run_id.clone();
         let diagnostics = Arc::clone(&self.diagnostics);
+        let sessions = Arc::clone(&self.sessions);
         self.diagnostics
             .report(Diagnostic::info("runtime", format!("run {run_id} started")));
         let terminal_id = run_id.clone();
@@ -484,6 +487,12 @@ impl RuntimeState {
             while let Some(event) = stream.next().await {
                 if let RunEventKind::ApprovalRequired { request } = &event.kind {
                     approvals.bind(&run_id_clone, &request.token);
+                }
+                // A failed run gets a terminal session entry too (R26/D21): without it the
+                // audit log simply stops, and a budget/policy/provider failure looks like a
+                // crash. The loop records the clean outcome; this covers every failure path.
+                if let RunEventKind::RunFailed { error } = &event.kind {
+                    record_failure(&sessions, &terminal_id, error.code());
                 }
                 // One operator line per run terminal, never the prompt or the tool payload (R21).
                 if is_terminal(&event.kind) {
@@ -800,6 +809,24 @@ impl RuntimeState {
         out.sort_by(|a, b| a["run_id"].as_str().cmp(&b["run_id"].as_str()));
         out
     }
+}
+
+/// Record the failure as the run's terminal entry. Written by the driver because every failure
+/// path funnels through the event stream, and a per-path write in the loop would be a site to
+/// forget (R26).
+fn record_failure(sessions: &Arc<dyn SessionStore>, run_id: &str, code: ErrorCode) {
+    let timestamp_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0);
+    sessions.open(run_id).append(SessionEntry {
+        timestamp_ms,
+        kind: SessionEntryKind::Outcome {
+            stop_reason: StopReason::Other("failed".to_string()),
+            usage: Usage::default(),
+            error: Some(code),
+        },
+    });
 }
 
 /// The one-word outcome of a terminal event, for the operator log.

@@ -54,6 +54,11 @@ pub enum SessionEntryKind {
     Outcome {
         stop_reason: StopReason,
         usage: Usage,
+        /// The failure that ended the run, when it did not end cleanly. Recorded so a
+        /// *failed* run is replayable too: without it the audit trail simply stops, and
+        /// `budget_exceeded`/`policy_denied` are indistinguishable from a crash (R26/D21).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<crate::domain::error::ErrorCode>,
     },
 }
 
@@ -84,7 +89,9 @@ pub enum SessionState {
     Finished,
     /// The log ends with an `Outcome` whose stop reason is `Cancelled`.
     Cancelled,
-    /// The log has no recorded `Outcome` (the daemon stopped, or the run failed mid-flight).
+    /// The log ends with an `Outcome` that records a failure code.
+    Failed,
+    /// The log has no recorded `Outcome` (the daemon stopped mid-run).
     Incomplete,
 }
 
@@ -94,6 +101,7 @@ impl SessionState {
         match self {
             SessionState::Finished => "finished",
             SessionState::Cancelled => "cancelled",
+            SessionState::Failed => "failed",
             SessionState::Incomplete => "incomplete",
         }
     }
@@ -108,6 +116,7 @@ impl SessionState {
                 stop_reason: StopReason::Cancelled,
                 ..
             }) => SessionState::Cancelled,
+            Some(SessionEntryKind::Outcome { error: Some(_), .. }) => SessionState::Failed,
             Some(SessionEntryKind::Outcome { .. }) => SessionState::Finished,
             _ => SessionState::Incomplete,
         }
@@ -181,6 +190,7 @@ mod tests {
             SessionEntryKind::Outcome {
                 stop_reason: StopReason::Completed,
                 usage: Usage::default(),
+                error: None,
             },
         ];
         for kind in kinds {
@@ -196,6 +206,7 @@ mod tests {
         let outcome = |reason| SessionEntryKind::Outcome {
             stop_reason: reason,
             usage: Usage::default(),
+            error: None,
         };
         assert_eq!(SessionState::of(None, 0), SessionState::Incomplete);
         assert_eq!(

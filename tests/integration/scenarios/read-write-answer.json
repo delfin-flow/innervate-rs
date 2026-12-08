@@ -1,0 +1,10 @@
+{
+  "name": "read-write-answer",
+  "files": { "input.txt": "copied" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "thinking": "I need to inspect the input before writing.", "tool_calls": [ { "id": "call_read_1", "name": "fs.read", "arguments": { "path": "input.txt" } } ] },
+    { "tool_calls": [ { "id": "call_write_1", "name": "fs.write", "arguments": { "path": "output.txt", "contents": "copied" } } ] },
+    { "text": "done", "usage": { "input_tokens": 12, "output_tokens": 3 } }
+  ]
+}

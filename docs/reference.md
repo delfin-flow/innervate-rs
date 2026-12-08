@@ -542,6 +542,10 @@ What is logged, and what never is: module registration and boot outcome, readine
 each request (method + id), each run's lifecycle (started / finished / failed / cancelled), and
 module retirement. Never the prompt, a tool payload, or a credential (R21).
 
+A **failed** run records a terminal session entry (`outcome` with an `error` code), so `replay`
+shows *how* it failed — `budget_exceeded`, `policy_denied`, `internal` — instead of a log that stops
+(D21). A provider transport failure is `internal` (exit 1), never `tool_failed`.
+
 ## Exit codes (R1)
 
 | Code | Meaning |
@@ -553,6 +557,6 @@ module retirement. Never the prompt, a tool payload, or a credential (R21).
 | 4 | runtime not running |
 | 5 | policy denied (also: a human denied an approval) |
 | 6 | approval required (the client could not ask, or nobody answered in time) |
-| 7 | tool failure |
+| 7 | tool failure (a tool refused or failed; the call itself was valid) |
 | 8 | cancelled |
 | 9 | budget exceeded (an operational limit: turns, tool calls, wall time) |

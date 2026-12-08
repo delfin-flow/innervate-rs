@@ -1,0 +1,7 @@
+{
+  "name": "provider-failure",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "fail": "http_429" }
+  ]
+}

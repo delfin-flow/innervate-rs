@@ -283,10 +283,17 @@ fn summarise(entry: &SessionEntry) -> String {
                     .unwrap_or(0)
             )
         }
-        SessionEntryKind::Outcome { stop_reason, usage } => format!(
-            "{stop_reason:?} (in {:?}, out {:?})",
-            usage.input_tokens, usage.output_tokens
-        ),
+        SessionEntryKind::Outcome {
+            stop_reason,
+            usage,
+            error,
+        } => match error {
+            Some(code) => format!("failed: {}", code.code()),
+            None => format!(
+                "{stop_reason:?} (in {:?}, out {:?})",
+                usage.input_tokens, usage.output_tokens
+            ),
+        },
     }
 }
 

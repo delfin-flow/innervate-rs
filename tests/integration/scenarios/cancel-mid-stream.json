@@ -1,0 +1,7 @@
+{
+  "name": "cancel-mid-stream",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "delay_ms": 5000, "text": "This response is deliberately delayed and should be cancelled." }
+  ]
+}

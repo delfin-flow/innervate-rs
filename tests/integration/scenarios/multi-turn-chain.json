@@ -1,0 +1,11 @@
+{
+  "name": "multi-turn-chain",
+  "files": { "chain-input.txt": "chain payload" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "thinking": "Read the input first.", "tool_calls": [ { "id": "call_chain_read", "name": "fs.read", "arguments": { "path": "chain-input.txt" } } ] },
+    { "tool_calls": [ { "id": "call_chain_stat", "name": "fs.stat", "arguments": { "path": "chain-input.txt" } } ] },
+    { "tool_calls": [ { "id": "call_chain_write", "name": "fs.write", "arguments": { "path": "chain-output.txt", "contents": "chain payload" } } ] },
+    { "text": "The four-turn chain completed." }
+  ]
+}

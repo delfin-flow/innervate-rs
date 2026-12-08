@@ -1,0 +1,10 @@
+{
+  "name": "tool-failure-recovery",
+  "files": { "present.txt": "recovered content" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "tool_calls": [ { "id": "call_missing", "name": "fs.read", "arguments": { "path": "missing.txt" } } ] },
+    { "thinking": "The first path was wrong; use the known file.", "tool_calls": [ { "id": "call_recover", "name": "fs.read", "arguments": { "path": "present.txt" } } ] },
+    { "text": "Recovered after the missing-file error." }
+  ]
+}

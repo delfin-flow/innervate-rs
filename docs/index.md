@@ -20,6 +20,7 @@ that amends any of them.
 | Secondary model queries (R31) | `### Secondary model queries` |
 | Module containment and degradation (R32) | `### Module containment and degradation` |
 | Verification (R27–R30) | `### Verification` |
+| Agentic-loop suite (design) | `docs/research/agentic-loop-e2e/PLAN.md` |
 | Source tree | `## Composition shape (first commit)` |
 | Name + registry state | `## Naming` |
 | Guardian / engineering / platform constraints | `## Constraints and boundaries` |
@@ -49,6 +50,8 @@ that amends any of them.
 | D17 | a module failure degrades the app, never ends it: no panic as control flow, guarded module boundaries, degraded modules retired, startup reports and continues |
 | D18 | a budget overrun is exit 9, not "internal" |
 | D19 | the runtime directory is the instance identity; clients announce it, the daemon logs requests |
+| D20 | `provider_base_url` is a product setting: local model servers are first-class |
+| D21 | a failed run records a terminal outcome; a provider transport failure is `internal` |
 
 ## reference.md
 

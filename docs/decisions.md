@@ -5,6 +5,26 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D21 — A failed run is recorded, and a provider failure is `internal`
+
+- **Date:** 2026-12-01 · **Status:** accepted
+- **Decision:** two corrections found by the agentic-loop suite:
+  1. **A failed run writes a terminal session entry.** `SessionEntryKind::Outcome` gains an optional
+     `error: Option<ErrorCode>`; the daemon's run driver writes it for every `RunFailed` (one place,
+     since every failure funnels through the event stream). `SessionState` gains `failed`. Before
+     this, replaying a failed run showed a log that simply stopped — a budget or policy failure was
+     indistinguishable from a crash.
+  2. **A provider transport failure is `ErrorCode::Internal`** (exit 1), not `ToolFailed` (exit 7).
+     A broken provider stream is not a tool failing: `tool_failed` is a tool's answer, `internal` is
+     "the dependency or our side broke", and R20 requires provider/network failure to stay
+     distinguishable from a policy denial and from tool failure.
+- **Why:** the audit trail must answer "how did this run end" for *every* run, and the exit-code
+  table is a scripting contract: a 429 from a provider is not a tool defect.
+- **What it forecloses:** treating a failed run as "no outcome" in replay, and overloading
+  `tool_failed` for anything that is not a tool.
+
+---
+
 ## D20 — `provider_base_url` is a product setting: local model servers are first-class
 
 - **Date:** 2026-12-01 · **Status:** accepted

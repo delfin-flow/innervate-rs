@@ -165,6 +165,26 @@ two runtimes under different `XDG_RUNTIME_DIR` values are still possible, and th
 black-box suite and embedders use. Discovery/named instances remain foreclosed; a future
 multi-instance feature is its own decision.
 
+## Agentic-loop suite (S7, delivered)
+
+`tests/integration/{server,scenarios,src/provider}` — a scripted OpenAI-compatible server (SSE with
+fragmented tool-call arguments, reasoning deltas, usage, injected failures) driving the **real**
+`genai` adapter over `provider_base_url`. Twelve scenarios, four suites, 13 tests; run with
+`just integration-llm` (they skip under the ordinary `just integration`). Each fixture is
+sandboxed — `allowed_roots` pinned, `confinement = "landlock"` asserted `confined`, network and exec
+denied — and scenario 12 proves the sandbox by attempting an escape.
+
+The suite found three product defects, all fixed: genai's synthetic `call_{index}` for continuation
+fragments split one streamed call into two buffers (introduced a slot-id map); a failed run recorded
+no terminal outcome (D21); a provider transport failure was classified `tool_failed` instead of
+`internal` (D21).
+
+**Open decision (not a defect to fix unilaterally):** a tool failure or a policy denial currently
+ends the run **closed**, so the model never sees the error and cannot correct itself. Scenarios 5, 6
+and 12 assert that current contract. Returning those errors as model-visible tool results (the
+agentic behaviour, and what those scenarios were written for) is a change to R20's reading and needs
+a decision.
+
 ## Known issues
 
 - `tests/process_tools.rs::cancelling_a_run_reaps_the_grandchild` is timing-sensitive: it polls up to

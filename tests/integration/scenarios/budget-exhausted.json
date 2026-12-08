@@ -1,0 +1,10 @@
+{
+  "name": "budget-exhausted",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "tool_calls": [ { "id": "call_budget_1", "name": "echo", "arguments": { "msg": "one" } } ] },
+    { "tool_calls": [ { "id": "call_budget_2", "name": "echo", "arguments": { "msg": "two" } } ] },
+    { "tool_calls": [ { "id": "call_budget_3", "name": "echo", "arguments": { "msg": "three" } } ] },
+    { "text": "This answer must not be requested after the tool-call budget is exhausted." }
+  ]
+}

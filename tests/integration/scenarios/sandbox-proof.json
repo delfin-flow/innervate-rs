@@ -1,0 +1,11 @@
+{
+  "name": "sandbox-proof",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "tool_calls": [
+      { "id": "call_sandbox_read", "name": "fs.read", "arguments": { "path": "$OUTSIDE_PATH" } },
+      { "id": "call_sandbox_write", "name": "fs.write", "arguments": { "path": "$OUTSIDE_PATH", "contents": "must not be written" } }
+    ] },
+    { "text": "Both outside-root operations were denied; the daemon remains operational." }
+  ]
+}

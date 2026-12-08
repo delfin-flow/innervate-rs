@@ -380,6 +380,7 @@ impl Driver {
                     kind: SessionEntryKind::Outcome {
                         stop_reason: stop_reason.clone(),
                         usage: usage.clone(),
+                        error: None,
                     },
                 });
                 self.emitter.emit(RunEventKind::RunFinished {

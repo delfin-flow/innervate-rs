@@ -1,0 +1,9 @@
+{
+  "name": "thinking-fragments",
+  "files": { "fragment-input.txt": "fragment payload" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "thinking": "PRIVATE_REASONING_MARKER: inspect the file before answering.", "tool_calls": [ { "id": "call_frag_1", "name": "fs.read", "arguments": { "path": "fragment-input.txt" }, "fragments": 3 } ] },
+    { "text": "The file contains the expected payload." }
+  ]
+}

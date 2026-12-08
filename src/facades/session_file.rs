@@ -518,6 +518,7 @@ mod tests {
             SessionEntryKind::Outcome {
                 stop_reason: StopReason::Completed,
                 usage: Usage::default(),
+                error: None,
             },
         ]
     }
@@ -648,6 +649,7 @@ mod tests {
             SessionEntryKind::Outcome {
                 stop_reason: StopReason::Completed,
                 usage: Usage::default(),
+                error: None,
             },
         ));
         let cancelled = store.open("run-a");
@@ -657,6 +659,7 @@ mod tests {
             SessionEntryKind::Outcome {
                 stop_reason: StopReason::Cancelled,
                 usage: Usage::default(),
+                error: None,
             },
         ));
         let incomplete = store.open("run-c");

@@ -1,0 +1,9 @@
+{
+  "name": "approval-flow",
+  "files": { "approval-source.txt": "approved write" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "tool_calls": [ { "id": "call_approval_write", "name": "fs.write", "arguments": { "path": "approval-output.txt", "contents": "approved write" } } ] },
+    { "text": "The approved write completed." }
+  ]
+}

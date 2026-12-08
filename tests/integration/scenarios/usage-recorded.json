@@ -1,0 +1,7 @@
+{
+  "name": "usage-recorded",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "text": "Usage was received from the provider.", "usage": { "input_tokens": 21, "output_tokens": 8, "reasoning_tokens": 5 } }
+  ]
+}

@@ -149,12 +149,14 @@ const daemons: Daemon[] = [];
 
 export async function startDaemon(
   env: Record<string, string>,
-  opts: { config?: string } = {},
+  opts: { config?: string; cwd?: string } = {},
 ): Promise<Daemon> {
   const args = ["start"];
   if (opts.config) args.push("--config", opts.config);
   const child = spawn(innervateBin(), args, {
     env: { ...process.env, ...env },
+    // A sandboxed daemon resolves relative tool paths against its own working directory.
+    cwd: opts.cwd,
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stderr = "";

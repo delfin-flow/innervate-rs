@@ -1,0 +1,8 @@
+{
+  "name": "policy-denied-visible",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "tool_calls": [ { "id": "call_outside_read", "name": "fs.read", "arguments": { "path": "$OUTSIDE_PATH" } } ] },
+    { "text": "The policy denied access to the outside path, so I cannot read it." }
+  ]
+}
