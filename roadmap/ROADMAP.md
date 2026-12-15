@@ -97,6 +97,7 @@ hygiene, **198 unit tests** plus every integration crate) and `just integration`
 | ✅ | S6a — No panic points in production paths | crate-level lint gate (`cfg_attr(not(test), deny(unwrap_used, expect_used, panic, todo, unimplemented))`), the remaining production sites, saturating counters | R32; sweep returns zero |
 | ✅ | S6b — Singleton containment | null objects registered first (no presence checks), per-module guard that logs + retires a panicking singleton to its null object, `BootReport`, `runtime.status` module list | R32/D17; app survives a module panic |
 | ✅ | S6c — Boot lifecycle (construct → register → run, lazy init) | minimal construction (no side effects), lazy first-access init, single pre-run confinement step, config read once | JigsawFlow §3.3/§5; side-effect-free construction test |
+| ⬜ | S8 — Provider operational constraints (rate limits, quotas, retry-after) | classify provider-signalled limits (`429`, `402 in_flight_budget_exhausted`, `Retry-After`) as a recoverable provider state, not an `internal` terminal; honour the provider's pacing/retry guidance in the loop | provider limit fixture in the scripted server; no run-fatal termination on a recoverable limit; session log records the wait |
 
 ## Hand-offs
 
@@ -183,6 +184,48 @@ no terminal outcome (D21); a provider transport failure was classified `tool_fai
 **R20 amended (D22):** a refused call is now a typed result the model sees (`tool_finished` whose
 output carries `{ error: { code, … } }`) and the run continues; cancellation and the host's budgets
 stay run-level terminals. Scenarios 5, 6 and 12 assert the agentic behaviour as originally written.
+
+## Provider operational limits (open — S8)
+
+**Observation (2026-12-15).** Running an agent over OpenRouter (model `openai/gpt-6.3-astra`)
+the provider refused a request with HTTP 402:
+
+```json
+{"message":"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.",
+ "code":402,
+ "metadata":{"reason":"in_flight_budget_exhausted","limit_source":"openrouter_in_flight_budget",
+   "remedy_hint":"Retry after your in-flight requests settle (see the Retry-After header). Adding credits raises your in-flight budget, up to a capped ceiling."},
+ "headers":{"Retry-After":"120"}}
+```
+
+Account balance was $20 and unchanged; 42 requests had cost $5.41. The limit is an account
+**in-flight budget** tied to the balance, not the fee — a large max-thinking request reserves a
+large share, and concurrent in-flight requests exhaust it. `Retry-After: 120` is the provider's
+instruction to wait. The client running the agent (pi.dev, whose `retry.maxAgentDelayMs` cap was
+60s) surfaced the error instead of waiting it out.
+
+**Gap.** A provider's own pacing requirement is an operational constraint, not an internal
+fault. Today the adapter has no notion of it: a provider transport failure is classified
+terminal `internal` (D21), and there is no handling of rate limits (`429`), quota/budget
+refusals (`402`), `Retry-After`, or any provider-signalled recoverable state. The runtime treats
+the provider's narrow limits as if they were breakage, so a recoverable pacing signal kills the
+run.
+
+**Card (proposed).** S8 — provider operational constraints:
+
+- classify provider-signalled limits (HTTP 429; 402 with a quota/budget reason such as
+  `in_flight_budget_exhausted`; provider-specific equivalents) as a distinct recoverable
+  provider state — not an `internal` terminal;
+- honour the provider's retry guidance (`Retry-After`, with a bounded, observable wait) in the
+  loop, under a host-configured retry budget/deadline so a limit cannot loop forever;
+- record the limit and the wait in the session log and expose it to the client clearly (why the
+  run paused, how long), keeping the provider's raw metadata opaque;
+- terminate only when the provider says the condition is not recoverable, or the retry budget is
+  spent.
+
+**Acceptance:** a scripted-server fixture returns `429`/`402` + `Retry-After` and the run
+recovers after the wait (not `internal`); an exhausted retry budget terminates cleanly; the
+session log records the limit and the wait; `just check` and `just integration` green.
 
 ## Known issues
 
