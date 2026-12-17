@@ -99,9 +99,9 @@ hygiene, **198 unit tests** plus every integration crate) and `just integration`
 | ✅ | S6c — Boot lifecycle (construct → register → run, lazy init) | minimal construction (no side effects), lazy first-access init, single pre-run confinement step, config read once | JigsawFlow §3.3/§5; side-effect-free construction test |
 | ⬜ | S8 — Provider operational constraints (rate limits, quotas, retry-after) | classify provider-signalled limits (`429`, `402 in_flight_budget_exhausted`, `Retry-After`) as a recoverable provider state, not an `internal` terminal; honour the provider's pacing/retry guidance in the loop | provider limit fixture in the scripted server; no run-fatal termination on a recoverable limit; session log records the wait |
 
-## Hand-offs
+## Follow-ups
 
-Project continuity logs live in `roadmap/handoffs/` (one per completed story). Model hand-off notes
+Project continuity logs live in `roadmap/followups/` (one per completed story). Model handoff notes
 are a separate, private artifact referenced by stem only.
 
 | Log | Story |
