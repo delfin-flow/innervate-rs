@@ -368,30 +368,57 @@ mod tests {
         }
     }
 
-    /// Poll for the fixture to publish the grandchild pid.
+    /// Create the FIFO the fixture publishes its grandchild pid on — a kernel rendezvous, so
+    /// the reader cannot miss the write and nothing has to sleep on a clock.
+    fn fifo(path: &Path) {
+        let status = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("run mkfifo for the fixture");
+        assert!(status.success(), "mkfifo {} failed", path.display());
+    }
+
+    /// Read the published grandchild pid. Blocks until the fixture's writer arrives: opening
+    /// the FIFO for write and for read meet in the kernel, so there is no window to poll.
     fn published_pid(path: &Path) -> i32 {
-        for _ in 0..300 {
-            if let Ok(contents) = std::fs::read_to_string(path) {
-                if let Ok(pid) = contents.trim().parse::<i32>() {
-                    return pid;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        let text = std::fs::read_to_string(path).expect("the fixture publishes the grandchild pid");
+        text.trim()
+            .parse::<i32>()
+            .expect("the fixture publishes a numeric pid")
+    }
+
+    /// Whether `pid` has exited, waiting on a pidfd so readiness is the process's real exit.
+    /// A pid already gone (ESRCH) counts as exited; the bound is a hang guard, not a window.
+    fn wait_exited(pid: i32) -> bool {
+        use rustix::event::{poll, PollFd, PollFlags, Timespec};
+        use rustix::io::Errno;
+        use rustix::process::{pidfd_open, PidfdFlags};
+
+        let Some(pid) = rustix::process::Pid::from_raw(pid) else {
+            return false;
+        };
+        let fd = match pidfd_open(pid, PidfdFlags::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::SRCH) => return true,
+            Err(_) => return false,
+        };
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        let timeout = Timespec {
+            tv_sec: 30,
+            tv_nsec: 0,
+        };
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => false,
+            Ok(_) => fds[0].revents().contains(PollFlags::IN),
+            Err(_) => false,
         }
-        panic!(
-            "the fixture must write the grandchild pid to {}",
-            path.display()
-        );
     }
 
     fn assert_reaped(pid: i32, what: &str) {
-        for _ in 0..300 {
-            if !pid_running(pid) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        panic!("{what}: pid {pid} is still running");
+        assert!(
+            wait_exited(pid),
+            "{what}: pid {pid} is still running after 30 s"
+        );
     }
 
     #[test]
@@ -494,8 +521,9 @@ mod tests {
     #[test]
     fn a_cancel_terminates_the_whole_group_including_a_grandchild() {
         let root = scratch("grandchild");
-        let pid_file = root.join("grandchild.pid");
-        let fixture = format!("sleep 100 & echo $! > {}; wait", pid_file.display());
+        let pid_fifo = root.join("grandchild.fifo");
+        fifo(&pid_fifo);
+        let fixture = format!("sleep 100 & echo $! > {}; wait", pid_fifo.display());
         let process = supervisor();
 
         let cancel = CancellationToken::new();
@@ -505,7 +533,7 @@ mod tests {
         let token = cancel.clone();
         let run = std::thread::spawn(move || blocking(process.run(request, token)));
 
-        let grandchild = published_pid(&pid_file);
+        let grandchild = published_pid(&pid_fifo);
         assert!(
             pid_running(grandchild),
             "the grandchild is alive before cancel"
@@ -520,8 +548,9 @@ mod tests {
     #[test]
     fn dropping_the_call_kills_the_group() {
         let root = scratch("drop");
-        let pid_file = root.join("dropped.pid");
-        let fixture = format!("sleep 100 & echo $! > {}; wait", pid_file.display());
+        let pid_fifo = root.join("dropped.fifo");
+        fifo(&pid_fifo);
+        let fixture = format!("sleep 100 & echo $! > {}; wait", pid_fifo.display());
         let runtime = runtime();
 
         let task = {
@@ -532,10 +561,12 @@ mod tests {
             tokio::spawn(async move { process.run(request, CancellationToken::new()).await })
         };
 
-        let grandchild = published_pid(&pid_file);
+        let grandchild = published_pid(&pid_fifo);
         assert!(pid_running(grandchild));
         task.abort();
-        // Let the abort land and the drop guard fire.
+        // Awaiting the cancelled handle is the synchronisation point: the task's future has
+        // been dropped, so the drop guard has already signalled the group.
+        let _ = runtime.block_on(task);
         assert_reaped(grandchild, "after the call is dropped");
     }
 }

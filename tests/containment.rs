@@ -20,6 +20,8 @@ use innervate_rs::components::guarded::{
     GuardedProcess, GuardedProvider, GuardedRunService, GuardedSessionStore,
 };
 use innervate_rs::components::null::{NullProcess, NullProvider, NullSessionStore};
+
+mod common;
 use innervate_rs::components::run_loop::RunLoop;
 use innervate_rs::components::runtime::{Runtime, RuntimeWiring};
 use innervate_rs::components::session::MemorySession;
@@ -479,17 +481,14 @@ async fn a_process_panic_still_reaps_the_process_group() {
 
     let grandchild = read_pid(&pid_file).expect("the fixture published its grandchild");
     // D9's drop guard runs during unwinding: the group is killed as the panicking future is
-    // dropped, so the grandchild is gone without anyone asking for a second cancel.
-    let mut reaped = false;
-    for _ in 0..100 {
-        if !Path::new(&format!("/proc/{grandchild}")).exists() {
-            reaped = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // dropped, so the grandchild is gone without anyone asking for a second cancel. A pidfd
+    // waits for that exit as an event, not through a polling window.
+    let watched = grandchild;
+    let exited = tokio::task::spawn_blocking(move || common::wait_exited(watched))
+        .await
+        .expect("the exit watcher joins");
     assert!(
-        reaped,
+        exited,
         "the grandchild {grandchild} outlived the contained panic"
     );
 }

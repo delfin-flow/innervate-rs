@@ -57,6 +57,9 @@ genai = { version = "0.7.6", optional = true, default-features = false, features
 # Declared now so note 03's tests/cli.rs binary suite compiles from the start (R29).
 assert_cmd = "2"
 predicates = "3"
+# Test fixtures observe process exit through a pidfd rather than a polling window (the suite's
+# timing-sensitive grandchild test). Already in the lockfile via the dependency tree.
+rustix = { version = "1", features = ["event", "process"] }
 
 # D17/R32: the containment mechanism (``catch_unwind`` in ``components/containment.rs``) needs
 # unwinding to swap a panicking singleton for its null object. ``panic = "abort"`` is a legitimate

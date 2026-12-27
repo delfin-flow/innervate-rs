@@ -9,7 +9,6 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -31,6 +30,8 @@ use innervate_rs::facades::demo::SnapshotPolicy;
 use innervate_rs::facades::fs::RealFs;
 use innervate_rs::facades::process::RealProcess;
 use innervate_rs::testsupport::{FakeApprovalSource, FakeClock, FakeProvider, FakeTransform};
+
+mod common;
 
 /// A per-test fixture root, recreated empty on every run.
 fn scratch(name: &str) -> PathBuf {
@@ -144,12 +145,6 @@ fn pid_running(pid: i32) -> bool {
         )
         .is_ok(),
     }
-}
-
-fn read_pid(path: &Path) -> Option<i32> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|contents| contents.trim().parse::<i32>().ok())
 }
 
 // ---------------------------------------------------------------------------
@@ -312,13 +307,16 @@ async fn a_deadline_is_a_typed_tool_failure() {
 #[tokio::test(flavor = "multi_thread")]
 async fn cancelling_a_run_reaps_the_grandchild() {
     let root = scratch("grandchild");
-    let pid_file = root.join("grandchild.pid");
+    // A FIFO is the publication rendezvous: the fixture's `echo > fifo` and this test's read
+    // meet in the kernel, so no polling window can expire on a loaded machine.
+    let pid_fifo = root.join("grandchild.fifo");
+    common::make_fifo(&pid_fifo);
     let script = root.join("fixture.sh");
     std::fs::write(
         &script,
         format!(
             "#!/bin/sh\nsleep 100 &\necho $! > \"{}\"\nwait\n",
-            pid_file.display()
+            pid_fifo.display()
         ),
     )
     .unwrap();
@@ -357,15 +355,9 @@ async fn cancelling_a_run_reaps_the_grandchild() {
     let cancel = CancellationToken::new();
     let events = tokio::spawn(loop_.run(request, cancel.clone()).collect::<Vec<_>>());
 
-    let mut grandchild = None;
-    for _ in 0..500 {
-        grandchild = read_pid(&pid_file);
-        if grandchild.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let grandchild = grandchild.expect("the fixture publishes the grandchild pid");
+    let grandchild = tokio::task::spawn_blocking(move || common::read_published_pid(&pid_fifo))
+        .await
+        .expect("the fixture reader joins");
     assert!(
         pid_running(grandchild),
         "the grandchild is alive before cancel"
@@ -382,14 +374,12 @@ async fn cancelling_a_run_reaps_the_grandchild() {
         events.last()
     );
 
-    let mut gone = false;
-    for _ in 0..500 {
-        if !pid_running(grandchild) {
-            gone = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // The run's terminal event is the synchronisation point: the supervisor has signalled the
+    // group and reaped the child by the time the run reports `run_cancelled`. A pidfd turns the
+    // remaining kernel-side exit into an event to wait on, not a window to poll.
+    let gone = tokio::task::spawn_blocking(move || common::wait_exited(grandchild))
+        .await
+        .expect("the exit watcher joins");
     assert!(
         gone,
         "the grandchild is reaped with its group, not orphaned"
