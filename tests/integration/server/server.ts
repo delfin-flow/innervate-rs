@@ -50,12 +50,19 @@ function completionChunk(finishReason: "tool_calls" | "stop"): unknown {
 
 function usageChunk(turn: ScenarioTurn): unknown | undefined {
   if (!turn.usage) return undefined;
-  const usage: Record<string, unknown> = {
-    prompt_tokens: turn.usage.input_tokens ?? 0,
-    completion_tokens: turn.usage.output_tokens ?? 0,
-  };
+  // Only reported counters appear on the wire: an absent counter must reach the adapter as
+  // `None` (not reported), never as a synthesized zero (R25).
+  const usage: Record<string, unknown> = {};
+  if (turn.usage.input_tokens !== undefined) usage.prompt_tokens = turn.usage.input_tokens;
+  if (turn.usage.output_tokens !== undefined) usage.completion_tokens = turn.usage.output_tokens;
   if (turn.usage.reasoning_tokens !== undefined) {
     usage.completion_tokens_details = { reasoning_tokens: turn.usage.reasoning_tokens };
+  }
+  if (turn.usage.cache_read_tokens !== undefined || turn.usage.cache_write_tokens !== undefined) {
+    const details: Record<string, unknown> = {};
+    if (turn.usage.cache_read_tokens !== undefined) details.cached_tokens = turn.usage.cache_read_tokens;
+    if (turn.usage.cache_write_tokens !== undefined) details.cache_creation_tokens = turn.usage.cache_write_tokens;
+    usage.prompt_tokens_details = details;
   }
   return { choices: [], usage };
 }

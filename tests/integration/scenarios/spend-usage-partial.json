@@ -1,0 +1,12 @@
+{
+  "name": "spend-usage-partial",
+  "files": { "input.txt": "ok" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    {
+      "tool_calls": [ { "id": "call_partial_read_1", "name": "fs.read", "arguments": { "path": "input.txt" } } ],
+      "usage": { "input_tokens": 10 }
+    },
+    { "text": "This answer must not be requested when usage is incomplete." }
+  ]
+}

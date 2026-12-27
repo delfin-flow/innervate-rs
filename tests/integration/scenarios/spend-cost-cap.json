@@ -1,0 +1,12 @@
+{
+  "name": "spend-cost-cap",
+  "files": { "input.txt": "ok" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    {
+      "tool_calls": [ { "id": "call_cost_read_1", "name": "fs.read", "arguments": { "path": "input.txt" } } ],
+      "usage": { "input_tokens": 30, "output_tokens": 5 }
+    },
+    { "text": "Finished inside the cost cap.", "usage": { "input_tokens": 5, "output_tokens": 2 } }
+  ]
+}

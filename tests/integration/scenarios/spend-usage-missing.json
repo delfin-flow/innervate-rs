@@ -1,0 +1,11 @@
+{
+  "name": "spend-usage-missing",
+  "files": { "input.txt": "ok" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    {
+      "tool_calls": [ { "id": "call_missing_read_1", "name": "fs.read", "arguments": { "path": "input.txt" } } ]
+    },
+    { "text": "This answer must not be requested when usage was not reported." }
+  ]
+}

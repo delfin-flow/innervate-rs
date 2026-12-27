@@ -54,6 +54,7 @@ that amends any of them.
 | D21 | a failed run records a terminal outcome; a provider transport failure is `internal` |
 | D22 | a refused call is a typed result the model sees; cancellation and budgets stay terminal |
 | D23 | a provider limit is a recoverable provider state; waiting is a host budget (`provider_limited`, exit 10) |
+| D24 | host-side spend limits: token and cost caps at the turn boundary, host-owned pricing (`budget_unenforceable`) |
 
 ## reference.md
 

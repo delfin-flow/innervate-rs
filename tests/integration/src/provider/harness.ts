@@ -34,6 +34,11 @@ function providerBin(): string {
   return bin && bin.length > 0 ? bin : innervateBin();
 }
 
+/** The provider-feature binary, exported for suites that spawn `start` directly. */
+export function providerBinary(): string {
+  return providerBin();
+}
+
 const SENTINEL = Buffer.from("INNERVATE-SANDBOX-SENTINEL\u0000v1\n", "utf8");
 const OUTSIDE_SUFFIX = "-outside.txt";
 
@@ -105,11 +110,27 @@ async function writeSandboxFiles(dir: string, scenario: Scenario): Promise<void>
   }
 }
 
+/** One `[pricing.<provider>.<model>]` table: micro-units per million tokens (S9/D24). */
+export interface PricingEntry {
+  provider: string;
+  model: string;
+  input?: number;
+  output?: number;
+  cache_read?: number;
+  cache_write?: number;
+}
+
+export interface ScenarioOptions {
+  limits?: Record<string, number>;
+  requireApproval?: boolean;
+  pricing?: PricingEntry[];
+}
+
 /** Write the config + policy for one scenario and return the config path. */
 async function writeScenarioConfig(
   dir: string,
   port: number,
-  options: { limits?: Record<string, number>; requireApproval?: boolean },
+  options: ScenarioOptions,
 ): Promise<{ configPath: string; policyPath: string }> {
   const limits = {
     max_turns: 12,
@@ -120,6 +141,13 @@ async function writeScenarioConfig(
   };
   const configPath = path.join(dir, "config.toml");
   const policyPath = path.join(dir, "policy.toml");
+
+  const pricing = (options.pricing ?? []).flatMap((entry) => {
+    const rates = (["input", "output", "cache_read", "cache_write"] as const)
+      .filter((key) => entry[key] !== undefined)
+      .map((key) => `${key} = ${entry[key]}`);
+    return ["", `[pricing.${tomlString(entry.provider)}.${tomlString(entry.model)}]`, ...rates];
+  });
 
   const config = [
     'provider = "genai"',
@@ -135,6 +163,7 @@ async function writeScenarioConfig(
     "",
     "[limits]",
     ...Object.entries(limits).map(([key, value]) => `${key} = ${value}`),
+    ...pricing,
     "",
   ].join("\n");
 
@@ -228,7 +257,7 @@ function parseJson(stdout: string): unknown {
 export async function startProviderScenario(
   testEnv: TestEnv,
   scenarioName: string,
-  options: { limits?: Record<string, number>; requireApproval?: boolean } = {},
+  options: ScenarioOptions = {},
 ): Promise<ProviderFixture> {
   const dir = path.resolve(testEnv.dir);
   const scenario = await loadScenario(scenarioName, dir);

@@ -1,0 +1,12 @@
+{
+  "name": "spend-token-cap",
+  "files": { "input.txt": "ok" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    {
+      "tool_calls": [ { "id": "call_spend_read_1", "name": "fs.read", "arguments": { "path": "input.txt" } } ],
+      "usage": { "input_tokens": 60, "output_tokens": 10, "reasoning_tokens": 5 }
+    },
+    { "text": "This answer must not be requested after the token cap is reached." }
+  ]
+}

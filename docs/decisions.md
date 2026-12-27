@@ -5,6 +5,53 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D24 — Host-side spend limits: token and cost caps at the turn boundary, host-owned pricing
+
+- **Date:** 2026-12-18 · **Status:** accepted (test contract; implementation follows)
+- **Decision:**
+  1. **Config.** `[limits] max_total_tokens` (cumulative input + output + reasoning tokens per run)
+     and `[limits] max_cost_micros` (cumulative micro-units per run); both optional (`None` =
+     unbounded). Price table per model: `[pricing."<provider>"."<model>"]` with integer
+     micro-units per million tokens — `input`, `output`, `cache_read`, `cache_write` (omitted =
+     0). `provider` is the provider identity name (`genai`, or an expert's configured `provider`);
+     `model` is the model string as configured (e.g. `openai::test-model`).
+  2. **Metering.** Token total = accumulated `input_tokens + output_tokens + reasoning_tokens`.
+     Cost = Σ over classes of `ceil(tokens_class × rate_class / 1_000_000)`, integer only (u128
+     intermediates, ceiling so spend is never understated, no floats). Reasoning is not priced
+     separately — the protocol counts it inside output tokens.
+  3. **Enforcement point.** At the turn boundary, before issuing the **next** provider request:
+     accumulated tokens ≥ cap or accumulated cost ≥ cap terminates the run. A turn that ends the
+     run with its final answer finishes normally even when its own usage crossed the cap (the cap
+     bounds further requests; there is no further request). A turn in flight may overshoot; never
+     mid-stream. When both caps are exceeded, the token cap is reported first.
+  4. **Terminal shape.** `run_failed` with `budget_exceeded` (exit 9) and detail
+     `{ cap: "max_total_tokens" | "max_cost_micros", limit, used, usage }`, where `usage` is the
+     run's `Usage` totals; the loop appends a `spend_limit` session entry carrying the same
+     `{ cap, limit, used, usage }` before the failure (the daemon's D21 `Outcome` records
+     `error: "budget_exceeded"`).
+  5. **Fail closed on missing usage.** When a cap is set, required counters must be present after
+     every completed turn: `input_tokens` and `output_tokens`; `cache_read_tokens` /
+     `cache_write_tokens` only when their configured rate is non-zero. Missing or incomplete
+     usage terminates as `budget_unenforceable` — new `ErrorCode::BudgetUnenforceable`, wire code
+     `budget_unenforceable`, exit **9** (a host budget that cannot be honoured is a limit, not a
+     fault; R5's code list gains the row) — with detail
+     `{ reason: "usage_unreported", cap, limit }`. Never treated as zero or silently bypassed.
+  6. **Pricing completeness at startup.** When `max_cost_micros` is set, every model the config
+     can call — the boot `provider_model_id` and each `[[expert]]`'s `(provider, model)` — must
+     have a `[pricing]` entry; a missing entry refuses startup as a configuration error (exit 3,
+     diagnostic names the unpriced model).
+  7. **Zombie `Budget` fields removed.** `max_bytes_in`, `max_bytes_out`,
+     `max_subprocess_cpu_ms`, `max_subprocess_memory_bytes` were declared and enforced nowhere;
+     they are deleted (no config surface existed). No declared-but-unenforced limit survives.
+- **Why:** spend is a host control, not a provider courtesy — tokens are provider-reported, price
+  is host-owned. Integer micro-units and a host table keep enforcement deterministic and
+  provider-independent; failing closed on unreported usage prevents an unpriced unlimited run.
+- **What it forecloses:** floats in cost arithmetic; trusting provider-reported cost figures;
+  treating a missing counter as zero; enforcing mid-stream or before the answer turn; running an
+  unpriced model under a cost cap; declared-but-unenforced budget fields.
+
+---
+
 ## D23 — A provider limit is a recoverable provider state; waiting is a host budget
 
 - **Date:** 2026-12-18 · **Status:** accepted (implemented)
