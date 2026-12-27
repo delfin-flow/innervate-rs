@@ -53,6 +53,7 @@ that amends any of them.
 | D20 | `provider_base_url` is a product setting: local model servers are first-class |
 | D21 | a failed run records a terminal outcome; a provider transport failure is `internal` |
 | D22 | a refused call is a typed result the model sees; cancellation and budgets stay terminal |
+| D23 | a provider limit is a recoverable provider state; waiting is a host budget (`provider_limited`, exit 10) |
 
 ## reference.md
 

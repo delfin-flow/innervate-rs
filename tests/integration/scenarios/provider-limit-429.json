@@ -1,0 +1,8 @@
+{
+  "name": "provider-limit-429",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "fail": "http_429", "retry_after": "1" },
+    { "text": "Recovered after the provider limit.", "usage": { "input_tokens": 12, "output_tokens": 6 } }
+  ]
+}

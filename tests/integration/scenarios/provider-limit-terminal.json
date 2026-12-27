@@ -1,0 +1,7 @@
+{
+  "name": "provider-limit-terminal",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "fail": "http_402_insufficient" }
+  ]
+}

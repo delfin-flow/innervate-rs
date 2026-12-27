@@ -203,11 +203,43 @@ export async function startScriptedServer(initialScenario: Scenario): Promise<Sc
 
     if (turn.fail === "http_500" || turn.fail === "http_429") {
       const status = turn.fail === "http_500" ? 500 : 429;
+      if (turn.retry_after !== undefined) res.setHeader("retry-after", turn.retry_after);
+      if (turn.retry_after_ms !== undefined) res.setHeader("retry-after-ms", String(turn.retry_after_ms));
       sendJson(res, status, {
         error: {
           message: turn.fail === "http_429" ? "scripted rate limit" : "scripted provider failure",
           type: turn.fail,
           code: turn.fail,
+        },
+      });
+      return;
+    }
+
+    if (turn.fail === "http_402_in_flight") {
+      // OpenRouter's in-flight budget refusal (the S8 observation): 402 with a recoverable
+      // budget reason and an optional Retry-After header.
+      if (turn.retry_after !== undefined) res.setHeader("retry-after", turn.retry_after);
+      if (turn.retry_after_ms !== undefined) res.setHeader("retry-after-ms", String(turn.retry_after_ms));
+      sendJson(res, 402, {
+        message:
+          "This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.",
+        code: 402,
+        metadata: {
+          reason: "in_flight_budget_exhausted",
+          limit_source: "openrouter_in_flight_budget",
+          remedy_hint: "Retry after your in-flight requests settle (see the Retry-After header).",
+        },
+      });
+      return;
+    }
+
+    if (turn.fail === "http_402_insufficient") {
+      // An unrecoverable 402 (OpenAI-shaped error envelope): no credits left, nothing to wait out.
+      sendJson(res, 402, {
+        error: {
+          message: "Insufficient credits",
+          type: "insufficient_quota",
+          code: "insufficient_credits",
         },
       });
       return;

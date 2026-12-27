@@ -72,14 +72,17 @@ providerDescribe("agentic provider runtime scenarios 8–11", () => {
     });
   });
 
-  it("scenario 10a: classifies an HTTP 429 provider response as a typed provider failure", async (ctx) => {
+  it("scenario 10a: classifies an HTTP 429 as provider_limited, never internal (S8/D23)", async (ctx) => {
     await withFixture(ctx, "provider-failure", {}, async (fixture) => {
       const run = await runPrompt(fixture, "Call the provider and report the answer.");
-      expect(JSON.stringify(run.raw), "scenario 10a: HTTP 429 must be surfaced as a typed provider error").toMatch(/http_429|429|provider/i);
-      expect(run.exitCode ?? run.raw?.exitCode ?? run.raw?.code, "scenario 10a: provider HTTP failure must exit 1").toBe(1);
+      expect(run.exitCode ?? run.raw?.exitCode ?? run.raw?.code,
+        "scenario 10a: a provider limit with no retry budget must exit 10 (provider_limited), not 1 (internal)").toBe(10);
+      expect(JSON.stringify(run.raw), "scenario 10a: HTTP 429 must be surfaced as provider_limited").toContain("provider_limited");
+      expect(JSON.stringify(run.raw), "scenario 10a: a provider limit must never be classified internal").not.toContain('"code":"internal"');
       expect(run.events.filter((event) => eventKind(event) === "tool_call_ready").length,
         "scenario 10a: provider failure before a model turn must not emit tool_call_ready").toBe(0);
-      expect((await fixture.server.journal()).requests.length, "scenario 10a: the failed provider request must be journalled exactly once").toBe(1);
+      expect((await fixture.server.journal()).requests.length,
+        "scenario 10a: with the default retry budget (0) the provider is not called again").toBe(1);
     });
   });
 

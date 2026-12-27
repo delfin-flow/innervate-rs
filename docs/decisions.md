@@ -5,6 +5,39 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D23 — A provider limit is a recoverable provider state; waiting is a host budget
+
+- **Date:** 2026-12-18 · **Status:** accepted (test contract; implementation follows)
+- **Decision:**
+  1. A provider-signalled limit is classified as its own state, never `internal`: HTTP 429 (reason
+     `rate_limited`), and HTTP 402 when the provider body names a pacing/quota condition such as
+     `in_flight_budget_exhausted` (that reason is carried through). Any other HTTP 402 (e.g.
+     `insufficient_credits`) is an **unrecoverable** refusal and is not retried. Every other
+     failure (5xx, transport, mid-stream close) stays `internal` (D21).
+  2. New `ErrorCode::ProviderLimited` (`provider_limited`) and a new exit code **10** — a provider
+     limit is neither an internal fault (1) nor a host budget overrun (9). R5's code list and R1's
+     exit table gain the row. A run that terminates on a provider limit ends as `run_failed` with
+     that code (and, per D21, a session `Outcome` error); the detail carries the reason, the wait
+     the provider required, the budget, and the provider's raw payload kept opaque.
+  3. Waiting is opt-in and bounded by the host: `[limits] provider_retry_budget_ms`, a cumulative
+     wait budget per run, default **0** (a limit is surfaced as `provider_limited`, the run does
+     not sleep unless the host grants wait). When a recoverable limit arrives and the required
+     wait fits the remaining budget, the loop emits a `provider_limited` run event and a
+     `provider_limited` session entry (`{ reason, wait_ms }`), waits, and retries the same turn.
+     `Retry-After` (delta-seconds) and `retry-after-ms` are honoured; neither present (or
+     unparseable) falls back to a fixed 1000 ms wait. A required wait larger than the remaining
+     budget does not sleep and does not emit a pause — it terminates as `provider_limited`.
+  4. The wait is cancellable: `cancel` during a wait ends the run as `run_cancelled` (exit 8)
+     without issuing the retried request.
+- **Why:** the provider's pacing signal is not breakage; whether the host is willing to wait, and
+  for how long in total, is policy. Defaulting the budget to 0 keeps the default fail-closed and
+  silent — no surprise multi-minute sleeps — while making the refusal a typed, scriptable outcome.
+- **What it forecloses:** collapsing a 429/402 into `internal`; retrying forever or retrying
+  against the provider's stated wait; retrying an unrecoverable quota refusal; sleeping through
+  cancellation; reading the provider's raw metadata into new typed fields.
+
+---
+
 ## D22 — A refused call is a result the model sees; budgets and cancellation stay terminal
 
 - **Date:** 2026-12-01 · **Status:** accepted (amends the *reading* of R20, not its intent)

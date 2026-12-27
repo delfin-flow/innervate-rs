@@ -1,0 +1,8 @@
+{
+  "name": "provider-limit-402-in-flight",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "fail": "http_402_in_flight", "retry_after": "1" },
+    { "text": "Recovered after the in-flight budget.", "usage": { "input_tokens": 12, "output_tokens": 7 } }
+  ]
+}

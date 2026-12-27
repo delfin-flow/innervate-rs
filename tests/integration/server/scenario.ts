@@ -15,7 +15,13 @@ export interface ScenarioUsage {
   reasoning_tokens?: number;
 }
 
-export type ScenarioFailure = "http_500" | "http_429" | "close_mid_stream" | "malformed_chunk";
+export type ScenarioFailure =
+  | "http_500"
+  | "http_429"
+  | "http_402_in_flight"
+  | "http_402_insufficient"
+  | "close_mid_stream"
+  | "malformed_chunk";
 
 export interface ScenarioTurn {
   thinking?: string;
@@ -24,6 +30,10 @@ export interface ScenarioTurn {
   tool_calls?: ScenarioToolCall[];
   usage?: ScenarioUsage;
   fail?: ScenarioFailure;
+  /** The provider's `Retry-After` header, verbatim (delta-seconds or HTTP-date). */
+  retry_after?: string;
+  /** The provider's `retry-after-ms` header (milliseconds), verbatim. */
+  retry_after_ms?: number;
   delay_ms?: number;
 }
 
