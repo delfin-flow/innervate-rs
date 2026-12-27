@@ -98,6 +98,7 @@ hygiene, **198 unit tests** plus every integration crate) and `just integration`
 | ✅ | S6b — Singleton containment | null objects registered first (no presence checks), per-module guard that logs + retires a panicking singleton to its null object, `BootReport`, `runtime.status` module list | R32/D17; app survives a module panic |
 | ✅ | S6c — Boot lifecycle (construct → register → run, lazy init) | minimal construction (no side effects), lazy first-access init, single pre-run confinement step, config read once | JigsawFlow §3.3/§5; side-effect-free construction test |
 | ⬜ | S8 — Provider operational constraints (rate limits, quotas, retry-after) | classify provider-signalled limits (`429`, `402 in_flight_budget_exhausted`, `Retry-After`) as a recoverable provider state, not an `internal` terminal; honour the provider's pacing/retry guidance in the loop | provider limit fixture in the scripted server; no run-fatal termination on a recoverable limit; session log records the wait |
+| ⬜ | S9 — Host-side spend limits (token and price budgets) | host-configured `max_total_tokens` and `max_cost_micros` caps enforced against provider-reported usage at the turn boundary, with a host-owned per-model price table (integer micro-units, no floats); a spent cap is a typed terminal, never `internal`; resolve or remove the declared-but-unenforced budget fields | scripted-server usage fixture stops a run mid-cursor on the token cap and on the cost cap; missing usage under a set cap fails closed; session log records totals and the cap; `just check` and `just integration` green |
 
 ## Follow-ups
 
@@ -227,11 +228,55 @@ run.
 recovers after the wait (not `internal`); an exhausted retry budget terminates cleanly; the
 session log records the limit and the wait; `just check` and `just integration` green.
 
+## Host-side spend limits (open — S9)
+
+**Observation.** The `[limits]` block bounds turns, tool calls, fan-out and wall time, but not
+spend. A run's `Usage` totals are collected per turn and rolled up on the run event (R25), yet
+nothing compares them to a ceiling: an agent can run until the wall clock or turn count allows,
+however many tokens that costs. The provider's own refusal (S8) is not a substitute — it arrives
+only after the money is spent, and an in-flight budget or rate limit says nothing about the
+account's remaining balance.
+
+**What the endpoints give us.** The OpenAI-compatible streaming protocol reports token counts in
+the stream's terminal usage chunk (`stream_options.include_usage`), which the `genai` adapter
+already captures (`capture_usage(true)` → the `Usage` on the provider's `End` event: input,
+output, reasoning, cache read/write). OpenRouter additionally reports a cost figure in its usage
+payload; DeepSeek and plain OpenAI do not. So **tokens are provider-reported; price is
+host-owned** — a per-model table in config, not something to trust the provider to hand over.
+
+**Gap.** No token cap and no cost cap exist. Separately, `Budget` declares `max_bytes_in`,
+`max_bytes_out`, `max_subprocess_cpu_ms` and `max_subprocess_memory_bytes` that are referenced
+nowhere in the loop: a limit a host can set and nothing enforces is worse than no field at all.
+
+**Card (proposed).** S9 — host-side spend limits:
+
+- add `max_total_tokens` (input + output + reasoning, cumulative for the run) and
+  `max_cost_micros` to `[limits]`; enforce both at the **turn boundary** against accumulated
+  provider-reported usage — a turn already in flight may overshoot, and the run stops before the
+  next request, never mid-stream;
+- add a host-owned price table, keyed by provider + model (`input`, `output`, `cache_read`,
+  `cache_write` per million tokens, integer micro-units); cost accumulation is integer-only and
+  deterministic; a model named by a run or an `[[expert]]` that has no price entry fails closed
+  when a cost cap is configured;
+- missing usage under a set cap fails closed (`budget_unenforceable` or a typed refusal), never
+  silently bypasses the cap — a provider that reports no usage cannot be trusted with a spend
+  limit;
+- a spent cap terminates the run with a typed budget outcome naming which cap was hit, records
+  the run's usage totals and the cap in the run event and the session log, and keeps the
+  existing R20 fail-closed posture (cancellation and host budgets stay run-level terminals);
+- resolve the zombie `Budget` fields: enforce them (bytes in/out and subprocess CPU/memory are
+  real resource axes) or delete them — no declared-but-unenforced limit survives this card.
+
+**Acceptance:** a scripted-server fixture reports usage over several turns; a run with
+`max_total_tokens` set stops before the request that would exceed it and ends in the typed budget
+terminal (not `internal`); a run with `max_cost_micros` set stops on the host-owned price table;
+a provider that reports no usage under a set cap fails closed; the session log records the usage
+totals, the cap and the terminal; the price arithmetic has a determinism test; `just check` and
+`just integration` green.
+
 ## Known issues
 
-- `tests/process_tools.rs::cancelling_a_run_reaps_the_grandchild` is timing-sensitive: it polls up to
-  5 s for the fixture to publish a pid and panics without reporting the run's events if the machine is
-  loaded. Observed once during `just check` on 2026-12-01; green on every isolated and full-suite
-  re-run (190 Rust tests) and on `just integration` (49 tests). Treat a failure there as "the window
-  expired", not as a reaping regression, until it is made state-based. S6a's lint gate does not fix
-  it (it is a test, and tests are exempt); it is a fixture-quality task for whoever owns it.
+- None open. (`tests/process_tools.rs::cancelling_a_run_reaps_the_grandchild` was made state-based:
+  the fixture publishes its pid over a FIFO rendezvous and the test waits on a pidfd, so neither
+  the publication nor the reaping depends on a polling window. The same treatment applies to the
+  grandchild fixtures in `src/facades/process.rs` and `tests/containment.rs`.)
