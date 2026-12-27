@@ -70,6 +70,12 @@ pub enum RunEventKind {
     UsageUpdated {
         usage: Usage,
     },
+    /// A recoverable provider limit the loop is waiting out (D23/S8): why the run paused and
+    /// for how long. Never emitted when the wait does not fit the host's retry budget.
+    ProviderLimited {
+        reason: String,
+        wait_ms: u64,
+    },
     RunFinished {
         outcome: RunOutcome,
     },

@@ -28,6 +28,9 @@ use crate::contracts::provider::{Provider, ProviderEvent, ProviderIdentity, Prov
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::{StopReason, PROVIDER_ERROR_STOP_REASON};
 use crate::domain::message::{MessageContent, Role};
+use crate::domain::provider_limit::{
+    parse_retry_after_ms, parse_retry_after_seconds, ProviderLimit, DEFAULT_RETRY_WAIT_MS,
+};
 use crate::domain::request::ModelRequest;
 use crate::domain::tool::ToolCatalog;
 use crate::domain::usage::Usage;
@@ -129,17 +132,57 @@ impl Provider for GenaiProvider {
                 .exec_chat_stream(model.as_str(), chat_request, Some(&options))
                 .await
                 .map_err(|error| {
-                    // A provider connection failure is neither a policy denial nor a tool
-                    // failure: it is `internal` (exit 1), the code R5 keeps for "our side
-                    // broke / the dependency did" (R20).
+                    // A provider-signalled limit is its own recoverable state (D23/S8), never
+                    // `internal`. Every other connection failure stays `internal` (exit 1), the
+                    // code R5 keeps for "our side broke / the dependency did" (R20).
+                    if let Some(limit) = classify_provider_error(&error) {
+                        return limit;
+                    }
                     Error::with_detail(
                         ErrorCode::Internal,
                         json!({ "reason": "provider_connect", "message": error.to_string() }),
                     )
                 })?;
 
+            // genai opens the HTTP request lazily, on the first stream poll. Pull the first
+            // genai event here so a pre-stream HTTP refusal (429/402 — D23/S8) is still returned
+            // as `Err` by the contract, before any neutral event is emitted.
+            let mut raw_stream = response.stream;
+            let mut mapper = Mapper::new();
+            let initial = loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return Ok(cancelled_stream()),
+                    next = raw_stream.next() => match next {
+                        None => {
+                            return Err(Error::with_detail(
+                                ErrorCode::Internal,
+                                json!({ "reason": "missing_stream_end" }),
+                            ));
+                        }
+                        Some(Err(error)) => {
+                            if let Some(limit) = classify_provider_error(&error) {
+                                return Err(limit);
+                            }
+                            return Err(Error::with_detail(
+                                ErrorCode::Internal,
+                                json!({ "reason": "provider_stream", "message": error.to_string() }),
+                            ));
+                        }
+                        Some(Ok(event)) => match mapper.on_event(event) {
+                            Ok(events) if events.is_empty() => continue,
+                            Ok(events) => break events,
+                            Err(error) => {
+                                let detail = error.detail().cloned().unwrap_or(Value::Null);
+                                return Err(Error::with_detail(error.code(), detail));
+                            }
+                        },
+                    }
+                }
+            };
+
             let (tx, rx) = mpsc::unbounded_channel();
-            tokio::spawn(pump(response.stream, Mapper::new(), cancel, tx));
+            tokio::spawn(pump(raw_stream, mapper, cancel, tx, initial));
             Ok(Box::pin(EventReceiver { rx }) as ProviderStream)
         })
     }
@@ -150,6 +193,61 @@ impl Provider for GenaiProvider {
             model: self.model.clone(),
         }
     }
+}
+
+/// Classify a `genai` call failure: HTTP 429 and a 402 with a pacing/budget body are a
+/// provider limit; everything else returns `None` and stays `internal`.
+fn classify_provider_error(error: &genai::Error) -> Option<Error> {
+    let target = inner_error(error);
+    let status = target.status()?.as_u16();
+    let body = provider_body(target);
+    let wait_ms = retry_wait_ms(target);
+    ProviderLimit::classify(status, body, wait_ms).map(|limit| limit.to_error())
+}
+
+/// The HTTP error genai's streamer wraps inside `WebStream`; other errors are themselves.
+fn inner_error(error: &genai::Error) -> &genai::Error {
+    match error {
+        genai::Error::WebStream { error: boxed, .. } => {
+            boxed.downcast_ref::<genai::Error>().unwrap_or(error)
+        }
+        other => other,
+    }
+}
+
+/// The raw response body a failed HTTP call carried, when genai kept it.
+fn provider_body(error: &genai::Error) -> &str {
+    match error {
+        genai::Error::HttpError { body, .. } => body.as_str(),
+        genai::Error::WebModelCall { webc_error, .. }
+        | genai::Error::WebAdapterCall { webc_error, .. } => match webc_error {
+            genai::webc::Error::ResponseFailedStatus { body, .. } => body.as_str(),
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+/// Honour `retry-after-ms` then `Retry-After` (delta-seconds); fall back to the fixed wait.
+fn retry_wait_ms(error: &genai::Error) -> u64 {
+    let Some(headers) = error.headers() else {
+        return DEFAULT_RETRY_WAIT_MS;
+    };
+    if let Some(ms) = headers
+        .get("retry-after-ms")
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_retry_after_ms)
+    {
+        return ms;
+    }
+    if let Some(ms) = headers
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(parse_retry_after_seconds)
+    {
+        return ms;
+    }
+    DEFAULT_RETRY_WAIT_MS
 }
 
 // ---------------------------------------------------------------------------
@@ -427,9 +525,19 @@ async fn pump<S>(
     mut mapper: Mapper,
     cancel: CancellationToken,
     tx: mpsc::UnboundedSender<ProviderEvent>,
+    initial: Vec<ProviderEvent>,
 ) where
     S: Stream<Item = genai::Result<ChatStreamEvent>> + Unpin,
 {
+    for event in initial {
+        let terminal = matches!(event, ProviderEvent::RunEnded { .. });
+        if tx.send(event).is_err() {
+            return;
+        }
+        if terminal {
+            return;
+        }
+    }
     loop {
         tokio::select! {
             biased;
@@ -864,7 +972,7 @@ mod tests {
         // A stream that never produces an event: only cancellation can end it.
         let pending = stream::pending::<genai::Result<ChatStreamEvent>>();
         let pump_cancel = cancel.clone();
-        tokio::spawn(pump(pending, Mapper::new(), pump_cancel, tx));
+        tokio::spawn(pump(pending, Mapper::new(), pump_cancel, tx, Vec::new()));
 
         cancel.cancel();
         let event = tokio::time::timeout(Duration::from_secs(1), rx.recv())
@@ -896,6 +1004,7 @@ mod tests {
             Mapper::new(),
             CancellationToken::new(),
             tx,
+            Vec::new(),
         ));
         let mut events = Vec::new();
         while let Some(event) = rx.recv().await {

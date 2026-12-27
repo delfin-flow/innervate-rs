@@ -7,7 +7,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D23 — A provider limit is a recoverable provider state; waiting is a host budget
 
-- **Date:** 2026-12-18 · **Status:** accepted (test contract; implementation follows)
+- **Date:** 2026-12-18 · **Status:** accepted (implemented)
 - **Decision:**
   1. A provider-signalled limit is classified as its own state, never `internal`: HTTP 429 (reason
      `rate_limited`), and HTTP 402 when the provider body names a pacing/quota condition such as

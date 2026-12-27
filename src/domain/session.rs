@@ -51,6 +51,11 @@ pub enum SessionEntryKind {
         outcome: ApprovalOutcome,
     },
     ToolResult(ToolResult),
+    /// A provider limit the loop waited out (D23/S8), recorded with the reason and the wait.
+    ProviderLimited {
+        reason: String,
+        wait_ms: u64,
+    },
     Outcome {
         stop_reason: StopReason,
         usage: Usage,
@@ -74,6 +79,7 @@ impl SessionEntryKind {
             SessionEntryKind::PolicyDecision { .. } => "policy_decision",
             SessionEntryKind::ApprovalResolved { .. } => "approval_resolved",
             SessionEntryKind::ToolResult(_) => "tool_result",
+            SessionEntryKind::ProviderLimited { .. } => "provider_limited",
             SessionEntryKind::Outcome { .. } => "outcome",
         }
     }
@@ -187,6 +193,10 @@ mod tests {
                 output: serde_json::json!({ "ok": true }),
                 meta: None,
             }),
+            SessionEntryKind::ProviderLimited {
+                reason: "rate_limited".to_string(),
+                wait_ms: 1000,
+            },
             SessionEntryKind::Outcome {
                 stop_reason: StopReason::Completed,
                 usage: Usage::default(),

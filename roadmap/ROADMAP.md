@@ -97,7 +97,7 @@ hygiene, **198 unit tests** plus every integration crate) and `just integration`
 | ✅ | S6a — No panic points in production paths | crate-level lint gate (`cfg_attr(not(test), deny(unwrap_used, expect_used, panic, todo, unimplemented))`), the remaining production sites, saturating counters | R32; sweep returns zero |
 | ✅ | S6b — Singleton containment | null objects registered first (no presence checks), per-module guard that logs + retires a panicking singleton to its null object, `BootReport`, `runtime.status` module list | R32/D17; app survives a module panic |
 | ✅ | S6c — Boot lifecycle (construct → register → run, lazy init) | minimal construction (no side effects), lazy first-access init, single pre-run confinement step, config read once | JigsawFlow §3.3/§5; side-effect-free construction test |
-| ⬜ | S8 — Provider operational constraints (rate limits, quotas, retry-after) | classify provider-signalled limits (`429`, `402 in_flight_budget_exhausted`, `Retry-After`) as a recoverable provider state, not an `internal` terminal; honour the provider's pacing/retry guidance in the loop | provider limit fixture in the scripted server; no run-fatal termination on a recoverable limit; session log records the wait |
+| ✅ | S8 — Provider operational constraints (rate limits, quotas, retry-after) | classify provider-signalled limits (`429`, `402 in_flight_budget_exhausted`, `Retry-After`) as a recoverable provider state, not an `internal` terminal; honour the provider's pacing/retry guidance in the loop | provider limit fixture in the scripted server; no run-fatal termination on a recoverable limit; session log records the wait |
 | ⬜ | S9 — Host-side spend limits (token and price budgets) | host-configured `max_total_tokens` and `max_cost_micros` caps enforced against provider-reported usage at the turn boundary, with a host-owned per-model price table (integer micro-units, no floats); a spent cap is a typed terminal, never `internal`; resolve or remove the declared-but-unenforced budget fields | scripted-server usage fixture stops a run mid-cursor on the token cap and on the cost cap; missing usage under a set cap fails closed; session log records totals and the cap; `just check` and `just integration` green |
 
 ## Follow-ups
@@ -122,6 +122,7 @@ are a separate, private artifact referenced by stem only.
 | `13-s6a-no-panic-gate.md` | S6a — the crate-level panic lint gate, `just panic-free`, the remaining production sites, saturating counters (R32/D17) |
 | `14-s6b-module-containment.md` | S6b — the diagnostics contract, null objects as the registry default, the per-module guard (retire, never retry), `BootReport`, the `modules` roster in `runtime.status` (R32/D17) |
 | `15-s6c-boot-phases.md` | S6c — construct → register → run, lazy first-access init (session dir, temp root), the single pre-run confinement step, config read once (JigsawFlow §3.3/§5) |
+| `16-s8-provider-limits.md` | S8 — provider limits as a recoverable state, `provider_limited`/exit 10, bounded cancellable wait, session/event records (D23) |
 
 The S4f–S5 model notes ran in order (stems):
 `…-06-flash-innervate-s4f-approval-cli` (delivered),
@@ -138,12 +139,12 @@ register → run with lazy init).
 ## Test coverage
 
 `tests/integration` (pnpm + Vitest, black-box against the built binary) now covers every capability
-family end to end — **16 files / 81 tests**: cli, daemon lifecycle, run/streaming, protocol,
+family end to end — **21 files / 101 tests**: cli, daemon lifecycle, run/streaming, protocol,
 protocol edges (truncated body, unknown method, attach beyond the end, seq contiguity, concurrent
 runs, frame boundary), approvals, fs, process/reaping, `tools --policy-profile`, budgets and
 deadlines, experts, tools over the daemon, cancellation semantics, session depth (replay with tool
-records, corrupt tail vs middle) and configuration precedence. The Rust side stays the contract lock
-(**255 tests**).
+records, corrupt tail vs middle) and configuration precedence, plus the agentic-loop provider-limit scenarios. The Rust side stays the contract lock
+(**270 tests**).
 
 Findings from writing that suite, all fixed in the same change:
 
@@ -186,7 +187,7 @@ no terminal outcome (D21); a provider transport failure was classified `tool_fai
 output carries `{ error: { code, … } }`) and the run continues; cancellation and the host's budgets
 stay run-level terminals. Scenarios 5, 6 and 12 assert the agentic behaviour as originally written.
 
-## Provider operational limits (open — S8)
+## Provider operational limits (delivered — S8)
 
 **Observation (2026-12-15).** Running an agent over OpenRouter (model `openai/gpt-6.3-astra`)
 the provider refused a request with HTTP 402:
@@ -227,6 +228,14 @@ run.
 **Acceptance:** a scripted-server fixture returns `429`/`402` + `Retry-After` and the run
 recovers after the wait (not `internal`); an exhausted retry budget terminates cleanly; the
 session log records the limit and the wait; `just check` and `just integration` green.
+
+**Delivered.** `ErrorCode::ProviderLimited` / exit 10 (D23), `[limits] provider_retry_budget_ms`
+(default 0), a `provider_limited` run event and session entry, and a bounded cancellable wait in
+the loop. The genai adapter classifies 429 and recoverable 402 bodies (`in_flight_budget_exhausted`)
+with `Retry-After`/`retry-after-ms` (1000 ms fallback), keeps the raw payload opaque, and pulls the
+first stream event so a lazy HTTP refusal surfaces as the contract's `Err` path. The scripted
+server's seven S8 scenarios cover recovery, unrecoverable 402, exhausted/shared budgets,
+cancellation during the wait, and 5xx staying `internal`.
 
 ## Host-side spend limits (open — S9)
 

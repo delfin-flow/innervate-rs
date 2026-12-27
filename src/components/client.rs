@@ -385,6 +385,9 @@ fn render_human(kind: &RunEventKind) {
             eprintln!("innervate: {tool_name} finished");
         }
         RunEventKind::UsageUpdated { .. } => {}
+        RunEventKind::ProviderLimited { reason, wait_ms } => {
+            eprintln!("innervate: provider limited ({reason}); waiting {wait_ms} ms");
+        }
         RunEventKind::RunFinished { .. } => {}
         RunEventKind::RunFailed { error } => {
             eprintln!("innervate: {error}");

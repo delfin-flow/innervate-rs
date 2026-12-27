@@ -89,6 +89,7 @@ impl Config for FileConfig {
                     approval_wait_ms: raw.limits.approval_wait_ms,
                     run_deadline_ms: raw.limits.run_deadline_ms,
                     tool_deadline_ms: raw.limits.tool_deadline_ms,
+                    provider_retry_budget_ms: raw.limits.provider_retry_budget_ms,
                     confinement: raw.confinement,
                     experts: Some(experts),
                 };
@@ -201,6 +202,7 @@ struct RawLimits {
     approval_wait_ms: Option<u64>,
     run_deadline_ms: Option<u64>,
     tool_deadline_ms: Option<u64>,
+    provider_retry_budget_ms: Option<u64>,
 }
 
 /// One `[[expert]]` table. The caps have documented defaults; everything that names the

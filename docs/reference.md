@@ -111,7 +111,16 @@ max_outstanding_calls = 4          # tool calls in flight at once; 1 = serial, 0
 approval_wait_ms = 60000
 run_deadline_ms = 300000
 tool_deadline_ms = 30000
+provider_retry_budget_ms = 0       # cumulative provider-limit wait per run; 0 = never wait (D23)
 ```
+
+`provider_retry_budget_ms` is the cumulative wait budget a run may spend on recoverable provider
+limits (D23/S8). The default `0` surfaces a provider limit as `provider_limited` (exit 10) without
+sleeping; when the host grants a budget, a recoverable limit inside the remaining budget emits a
+`provider_limited` run event and session entry, waits the provider's `Retry-After` (or
+`retry-after-ms`, falling back to 1000 ms), and retries the same turn. An unrecoverable refusal
+(e.g. a 402 for insufficient credits) is never retried; a wait larger than the remaining budget
+terminates as `provider_limited` without sleeping.
 
 `max_outstanding_calls` bounds the run loop's parallel fan-out (R23/D15). A multi-call model
 message is admitted as a **batch** — every call is canonicalised, authorised and (if gated)
@@ -543,8 +552,10 @@ each request (method + id), each run's lifecycle (started / finished / failed / 
 module retirement. Never the prompt, a tool payload, or a credential (R21).
 
 A **failed** run records a terminal session entry (`outcome` with an `error` code), so `replay`
-shows *how* it failed — `budget_exceeded`, `policy_denied`, `internal` — instead of a log that stops
-(D21). A provider transport failure is `internal` (exit 1), never `tool_failed`.
+shows *how* it failed — `budget_exceeded`, `policy_denied`, `provider_limited`, `internal` — instead
+of a log that stops (D21). A provider limit is `provider_limited` (exit 10, detail carries the
+reason, required wait, budget and opaque raw payload); every other provider transport failure is
+`internal` (exit 1), never `tool_failed` (D23/S8).
 
 ## Exit codes (R1)
 
@@ -560,3 +571,4 @@ shows *how* it failed — `budget_exceeded`, `policy_denied`, `internal` — ins
 | 7 | tool failure (a tool refused or failed; the call itself was valid) |
 | 8 | cancelled |
 | 9 | budget exceeded (an operational limit: turns, tool calls, wall time) |
+| 10 | provider limited (provider pacing/quota state; D23) |

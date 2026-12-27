@@ -13,6 +13,7 @@ pub enum Exit {
     ToolFailure = 7,
     Cancelled = 8,
     Budget = 9,
+    ProviderLimited = 10,
 }
 
 impl Exit {
@@ -49,6 +50,7 @@ mod tests {
         assert_eq!(Exit::ToolFailure.code(), 7);
         assert_eq!(Exit::Cancelled.code(), 8);
         assert_eq!(Exit::Budget.code(), 9);
+        assert_eq!(Exit::ProviderLimited.code(), 10);
     }
 
     #[test]

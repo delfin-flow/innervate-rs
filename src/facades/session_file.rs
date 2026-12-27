@@ -515,6 +515,10 @@ mod tests {
                 output: json!({ "echoed": "hi" }),
                 meta: None,
             }),
+            SessionEntryKind::ProviderLimited {
+                reason: "rate_limited".to_string(),
+                wait_ms: 1000,
+            },
             SessionEntryKind::Outcome {
                 stop_reason: StopReason::Completed,
                 usage: Usage::default(),

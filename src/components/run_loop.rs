@@ -35,6 +35,7 @@ use crate::domain::event::{
 };
 use crate::domain::message::Message;
 use crate::domain::policy::{PolicyDecision, ResourceLimits};
+use crate::domain::provider_limit::ProviderLimit;
 use crate::domain::request::{ModelRequest, RunRequest};
 use crate::domain::session::{SessionEntry, SessionEntryKind};
 use crate::domain::tool::{ToolArguments, ToolCall, ToolResult};
@@ -187,6 +188,9 @@ impl Driver {
         let mut turns: u64 = 0;
         let mut total_tool_calls: u64 = 0;
         let mut approval_seq: u64 = 0;
+        // D23/S8: the cumulative provider-limit wait budget per run (default 0 = never wait).
+        let retry_budget_ms = request.limits.provider_retry_budget_ms;
+        let mut retry_waited_ms: u64 = 0;
 
         for entry in input_entries(&messages, self.clock.as_ref()) {
             self.session.append(entry);
@@ -233,21 +237,88 @@ impl Driver {
                 return;
             }
 
-            // Request → Stream
-            let model_request = ModelRequest {
-                messages: messages.clone(),
-                tools: request.tools.clone(),
-                budget: request.budget.clone(),
-                provider_details: request.provider_details.clone(),
-                // A run streams from its boot-selected provider; an expert call overrides
-                // the model per request (D10/R31).
-                selection: None,
-            };
-            let mut stream = match self.provider.stream(&model_request, cancel.clone()).await {
-                Ok(stream) => stream,
-                Err(error) => {
-                    self.emitter.emit(RunEventKind::RunFailed { error });
-                    return;
+            // Request → Stream. A recoverable provider limit (D23/S8) is waited out inside
+            // this turn when the host's retry budget covers the provider's required wait;
+            // otherwise — or when the limit is not recoverable — it is a typed terminal.
+            let mut stream = loop {
+                let model_request = ModelRequest {
+                    messages: messages.clone(),
+                    tools: request.tools.clone(),
+                    budget: request.budget.clone(),
+                    provider_details: request.provider_details.clone(),
+                    // A run streams from its boot-selected provider; an expert call overrides
+                    // the model per request (D10/R31).
+                    selection: None,
+                };
+                match self.provider.stream(&model_request, cancel.clone()).await {
+                    Ok(stream) => break stream,
+                    Err(error) => {
+                        let Some(limit) = ProviderLimit::from_error(&error) else {
+                            self.emitter.emit(RunEventKind::RunFailed { error });
+                            return;
+                        };
+                        let remaining = retry_budget_ms.saturating_sub(retry_waited_ms);
+                        if !limit.recoverable || limit.required_wait_ms > remaining {
+                            let detail = limit.terminal_detail(retry_waited_ms, retry_budget_ms);
+                            self.emitter.emit(RunEventKind::RunFailed {
+                                error: Error::with_detail(ErrorCode::ProviderLimited, detail),
+                            });
+                            return;
+                        }
+
+                        // The wait fits: expose the pause, record it, wait (cancellably and
+                        // within the run deadline), then retry the same turn.
+                        let reason = limit.reason.clone();
+                        let wait_ms = limit.required_wait_ms;
+                        self.emitter.emit(RunEventKind::ProviderLimited {
+                            reason: reason.clone(),
+                            wait_ms,
+                        });
+                        self.session.append(SessionEntry {
+                            timestamp_ms: now_ms(self.clock.as_ref()),
+                            kind: SessionEntryKind::ProviderLimited { reason, wait_ms },
+                        });
+                        let wait = tokio::time::sleep(Duration::from_millis(wait_ms));
+                        tokio::pin!(wait);
+                        let outcome = match run_deadline {
+                            Some(deadline) => {
+                                let deadline_wait = tokio::time::sleep_until(
+                                    tokio::time::Instant::from_std(deadline),
+                                );
+                                tokio::pin!(deadline_wait);
+                                tokio::select! {
+                                    _ = &mut wait => WaitOutcome::Elapsed,
+                                    _ = cancel.cancelled() => WaitOutcome::Cancelled,
+                                    _ = &mut deadline_wait => WaitOutcome::Deadline,
+                                }
+                            }
+                            None => {
+                                tokio::select! {
+                                    _ = &mut wait => WaitOutcome::Elapsed,
+                                    _ = cancel.cancelled() => WaitOutcome::Cancelled,
+                                }
+                            }
+                        };
+                        match outcome {
+                            WaitOutcome::Elapsed => {
+                                retry_waited_ms = retry_waited_ms.saturating_add(wait_ms);
+                                continue;
+                            }
+                            WaitOutcome::Cancelled => {
+                                self.emitter.emit(RunEventKind::RunCancelled);
+                                return;
+                            }
+                            WaitOutcome::Deadline => {
+                                self.emitter.emit(RunEventKind::RunFailed {
+                                    error: Error::with_detail(
+                                        ErrorCode::BudgetExceeded,
+                                        json!({ "reason": "run_deadline_exceeded" }),
+                                    ),
+                                });
+                                return;
+                            }
+                        }
+                    }
                 }
             };
 
@@ -816,6 +887,14 @@ fn with_canonical_resource(
 /// Run one tool call, enforcing the per-tool deadline when configured (R23). Takes owned-by-the-
 /// caller values only, so a concurrent wave can hold one of these per call without borrowing the
 /// loop.
+/// How a provider-limit wait ended: elapsed (retry the turn), cancelled (host stop), or the
+/// run's wall deadline expired during the wait.
+enum WaitOutcome {
+    Elapsed,
+    Cancelled,
+    Deadline,
+}
+
 /// Which budget a tool call is running against, and what to report when it expires: a tool never
 /// overshoots the run it belongs to (R23), and the code names the limit that actually fired —
 /// `tool_failed` for the tool's own deadline, `budget_exceeded` for the run's.

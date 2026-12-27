@@ -7,7 +7,7 @@ use std::fmt;
 
 use super::exit::Exit;
 
-/// The nine stable machine codes of the R5 error envelope.
+/// The stable machine codes of the R5 error envelope.
 ///
 /// These map the five states that must stay distinguishable (R5): not registered
 /// (`CapabilityMissing`) · registered but not allowed (`PolicyDenied`) · allowed but
@@ -24,6 +24,7 @@ pub enum ErrorCode {
     ToolFailed,
     BudgetExceeded,
     Cancelled,
+    ProviderLimited,
     Internal,
 }
 
@@ -39,6 +40,7 @@ impl ErrorCode {
             ErrorCode::ToolFailed => "tool_failed",
             ErrorCode::BudgetExceeded => "budget_exceeded",
             ErrorCode::Cancelled => "cancelled",
+            ErrorCode::ProviderLimited => "provider_limited",
             ErrorCode::Internal => "internal",
         }
     }
@@ -55,6 +57,7 @@ impl ErrorCode {
             "tool_failed" => ErrorCode::ToolFailed,
             "budget_exceeded" => ErrorCode::BudgetExceeded,
             "cancelled" => ErrorCode::Cancelled,
+            "provider_limited" => ErrorCode::ProviderLimited,
             "internal" => ErrorCode::Internal,
             _ => return None,
         })
@@ -71,6 +74,9 @@ impl ErrorCode {
             ErrorCode::ToolFailed => "the tool failed to execute or its output was refused",
             ErrorCode::BudgetExceeded => "an operational budget was exceeded",
             ErrorCode::Cancelled => "the run was cancelled",
+            ErrorCode::ProviderLimited => {
+                "the provider refused the request with a limit or quota state"
+            }
             ErrorCode::Internal => "an internal error occurred",
         }
     }
@@ -94,6 +100,7 @@ impl ErrorCode {
             ErrorCode::ToolFailed => Exit::ToolFailure,
             ErrorCode::BudgetExceeded => Exit::Budget,
             ErrorCode::Cancelled => Exit::Cancelled,
+            ErrorCode::ProviderLimited => Exit::ProviderLimited,
             ErrorCode::Internal => Exit::Internal,
         }
     }
@@ -199,7 +206,7 @@ impl<'de> Deserialize<'de> for Error {
 mod tests {
     use super::*;
 
-    const ALL_CODES: [ErrorCode; 9] = [
+    const ALL_CODES: [ErrorCode; 10] = [
         ErrorCode::UnsupportedVersion,
         ErrorCode::CapabilityMissing,
         ErrorCode::PolicyDenied,
@@ -208,6 +215,7 @@ mod tests {
         ErrorCode::ToolFailed,
         ErrorCode::BudgetExceeded,
         ErrorCode::Cancelled,
+        ErrorCode::ProviderLimited,
         ErrorCode::Internal,
     ];
 
@@ -231,6 +239,7 @@ mod tests {
             (ErrorCode::ToolFailed, Exit::ToolFailure),
             (ErrorCode::BudgetExceeded, Exit::Budget),
             (ErrorCode::Cancelled, Exit::Cancelled),
+            (ErrorCode::ProviderLimited, Exit::ProviderLimited),
             (ErrorCode::Internal, Exit::Internal),
         ];
         for (code, exit) in table {
@@ -245,6 +254,7 @@ mod tests {
         assert!(ErrorCode::ToolFailed.retryable());
         assert!(!ErrorCode::PolicyDenied.retryable());
         assert!(!ErrorCode::Cancelled.retryable());
+        assert!(!ErrorCode::ProviderLimited.retryable());
         assert!(!ErrorCode::Internal.retryable());
     }
 

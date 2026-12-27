@@ -48,6 +48,9 @@ pub struct Limits {
     pub approval_wait_ms: u64,
     pub run_deadline_ms: Option<u64>,
     pub tool_deadline_ms: Option<u64>,
+    /// Cumulative provider-limit wait budget per run (D23/S8). Default 0: a limit is surfaced
+    /// as `provider_limited` without sleeping unless the host grants wait.
+    pub provider_retry_budget_ms: u64,
 }
 
 impl Default for Limits {
@@ -59,6 +62,7 @@ impl Default for Limits {
             approval_wait_ms: 60_000,
             run_deadline_ms: None,
             tool_deadline_ms: None,
+            provider_retry_budget_ms: 0,
         }
     }
 }
@@ -125,6 +129,7 @@ pub struct ConfigOverrides {
     pub approval_wait_ms: Option<u64>,
     pub run_deadline_ms: Option<u64>,
     pub tool_deadline_ms: Option<u64>,
+    pub provider_retry_budget_ms: Option<u64>,
     /// The confinement backend (R15); `INNERVATE_CONFINEMENT` is its env layer.
     pub confinement: Option<ConfinementMode>,
     /// The expert profiles. Only the file layer sets this (no flag, no env); an empty list is
@@ -151,6 +156,7 @@ impl AppConfig {
         let mut approval_wait_ms = None;
         let mut run_deadline_ms = None;
         let mut tool_deadline_ms = None;
+        let mut provider_retry_budget_ms = None;
         let mut confinement = None;
         let mut experts = None;
 
@@ -188,6 +194,9 @@ impl AppConfig {
             if tool_deadline_ms.is_none() {
                 tool_deadline_ms = overrides.tool_deadline_ms;
             }
+            if provider_retry_budget_ms.is_none() {
+                provider_retry_budget_ms = overrides.provider_retry_budget_ms;
+            }
             if confinement.is_none() {
                 confinement = overrides.confinement;
             }
@@ -210,6 +219,8 @@ impl AppConfig {
                 approval_wait_ms: approval_wait_ms.unwrap_or(defaults.approval_wait_ms),
                 run_deadline_ms,
                 tool_deadline_ms,
+                provider_retry_budget_ms: provider_retry_budget_ms
+                    .unwrap_or(defaults.provider_retry_budget_ms),
             },
             confinement: confinement.unwrap_or_default(),
             experts: experts.unwrap_or_default(),

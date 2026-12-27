@@ -283,6 +283,9 @@ fn summarise(entry: &SessionEntry) -> String {
                     .unwrap_or(0)
             )
         }
+        SessionEntryKind::ProviderLimited { reason, wait_ms } => {
+            format!("{reason}: wait {wait_ms} ms")
+        }
         SessionEntryKind::Outcome {
             stop_reason,
             usage,
