@@ -25,8 +25,8 @@ never wired to config nor enforced). Re-add them properly:
 Wire config → `Budget` → loop (bytes) and supervisor (rlimits). Keep the R20/D22 posture: budgets
 are run-level terminals, never a result the model absorbs.
 
-**Out of scope:** integration/confirmation tests are not part of this note — they are written
-separately once the implementation lands.
+**Tests:** the red integration tests for S11 are in handoff `03` (written first). This note
+implements S11 to make them green — do not write new tests here.
 
 ## Why this model
 
