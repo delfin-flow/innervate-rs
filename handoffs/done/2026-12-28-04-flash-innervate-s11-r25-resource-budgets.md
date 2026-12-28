@@ -1,6 +1,6 @@
 # S11 — R25 resource budgets (bytes, subprocess CPU/memory)
 
-Status: open
+Status: done
 Date: 2026-12-28
 Model: flash
 Agent/Skill: developer
@@ -58,3 +58,24 @@ existing process supervisor. No new architecture.
 1. Re-add the four fields to `Budget` + `Limits` + the strict config loader.
 2. Enforce bytes at the turn boundary; apply rlimits in the supervisor before exec.
 3. Add session/event surface. Commit `feat(budget): R25 resource budgets (S11)`.
+
+## Result
+
+Implemented S11 in commit `21052cb` (`feat(budget): R25 resource budgets (S11)`).
+
+- Config → `Limits`/`ConfigOverrides`/strict `RawLimits` → `Budget` now carries `max_bytes_in`,
+  `max_bytes_out`, `max_subprocess_cpu_ms`, `max_subprocess_memory_bytes`.
+- `src/components/run_loop.rs` measures cumulative byte-in (serialised outgoing request messages)
+  and byte-out (emitted text deltas + tool-argument JSON) provider-agnostically and enforces both
+  at the turn boundary, with the final-answer-turn exemption, `budget_exceeded` detail
+  `{ cap, limit, used }`, and a `SpendLimit` session entry mirroring S9.
+- `src/facades/process.rs` applies `RLIMIT_CPU` (ms rounded up to whole seconds) and `RLIMIT_AS`
+  in `pre_exec` before exec; a tripped limit is reported as a typed `tool_failed` with detail
+  kind `subprocess_cpu_limit` / `subprocess_memory_limit`, group-killed and reaped.
+- Also corrected the two contradictory post-run `pidExists(childPid) === true` assertions in
+  `tests/integration/src/process.test.ts`: the child is already reaped by the time the tool
+  finishes, so the test now asserts a valid published pid plus the existing "gone/reaped" waits.
+- Validation: `just check` green (274 Rust tests), `just integration` green (128 TS tests, no
+  skipped suite).
+- Output location: /development/innervate (source commit `21052cb`), plus this note in
+  `handoffs/done/`.
