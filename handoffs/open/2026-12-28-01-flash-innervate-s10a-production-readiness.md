@@ -23,11 +23,14 @@ Split the binary host surface out of the published crate and add the zero-daemon
    - `clap` moves to an optional dependency under `cli`.
    - The library must build and test cleanly with **no features** (engine only).
 2. **Strict config (D27):** `deny_unknown_fields` on the config and policy TOML schemas; an unknown
-   or misspelled key is a configuration error (exit 3) naming the key. Add a test for a misspelled
-   spend cap (`max_cost_micros` typo) that refuses startup.
+   or misspelled key is a configuration error (exit 3) naming the key.
 3. **`-p` one-shot:** `innervate -p "prompt"` boots the engine in-process, runs one loop, renders
    (human or `--json`), exits — no daemon, no socket, no single-instance. Reuse `boot` +
    `RunService`.
+
+**Out of scope:** integration/confirmation tests are not part of this note — they are written
+separately once the implementation lands (strict-config refusal, `-p` one-shot behaviour, the
+feature-split build surface).
 
 ## Why this model
 
@@ -69,6 +72,6 @@ optional, and one thin new command. Escalate to v4-pro only if the feature wirin
    build adds `provider-genai`).
 4. Add the `-p` one-shot command (clap arg → in-process boot + run + render + exit, exit code from
    the run's terminal).
-5. Add `deny_unknown_fields` + a misspelled-key config test (exit 3).
+5. Add `deny_unknown_fields`.
 6. `just check` + `just integration` green on both feature builds. Commit
    `feat(cli): feature-split cli/demo, strict config, -p one-shot (S10a, D25-D27)`.

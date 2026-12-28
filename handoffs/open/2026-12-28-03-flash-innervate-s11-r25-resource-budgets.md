@@ -25,6 +25,9 @@ never wired to config nor enforced). Re-add them properly:
 Wire config → `Budget` → loop (bytes) and supervisor (rlimits). Keep the R20/D22 posture: budgets
 are run-level terminals, never a result the model absorbs.
 
+**Out of scope:** integration/confirmation tests are not part of this note — they are written
+separately once the implementation lands.
+
 ## Why this model
 
 flash. Well-bounded; the byte budget mirrors S9's token/cost path and the rlimits extend the
@@ -45,12 +48,13 @@ existing process supervisor. No new architecture.
 - `Budget` struct: `src/domain/budget.rs` (fields removed in S9). `Limits`:
   `src/domain/config.rs`. Config loader: `src/facades/config.rs` (now strict, D27 — new keys must be
   added to the schema deliberately).
-- **Tests:** add a scripted-server byte-budget fixture (mirror S9's spend scenarios) plus a
-  subprocess rlimit test (a child that exceeds a memory/CPU cap is terminated and reaped). Keep
-  `just check` + `just integration` green (274 Rust / 112 TS baseline).
+- **Tests (separate):** confirmation tests are not part of this note — they are written separately
+  once the implementation lands (a scripted-server byte-budget fixture mirroring S9's spend
+  scenarios; a subprocess rlimit case where a child exceeding a memory/CPU cap is terminated and
+  reaped). Keep `just check` + `just integration` green (274 Rust / 112 TS baseline).
 
 ## Handoff to flash
 
 1. Re-add the four fields to `Budget` + `Limits` + the strict config loader.
 2. Enforce bytes at the turn boundary; apply rlimits in the supervisor before exec.
-3. Add session/event surface + tests. Commit `feat(budget): R25 resource budgets (S11)`.
+3. Add session/event surface. Commit `feat(budget): R25 resource budgets (S11)`.
