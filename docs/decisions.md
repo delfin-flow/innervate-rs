@@ -5,6 +5,61 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D27 — Configuration is strict: unknown keys fail loudly
+
+- **Date:** 2026-12-18 · **Status:** accepted
+- **Decision:** the config and policy TOML schemas reject unknown keys (`deny_unknown_fields`); a
+  misspelled or unknown key is a configuration error (exit 3) naming the key, never silently
+  ignored.
+- **Why:** the loader previously ignored unknown keys (TOML default), so a misspelled
+  `max_cost_micros` or `max_total_tokens` silently disabled a spend cap. A safety control must not
+  be dropped by a typo.
+- **What it forecloses:** forward-compat-by-ignoring. A new key must be added to the schema
+  deliberately; the error names the key so a human can fix it.
+
+---
+
+## D26 — Demo tools are a feature, absent from production builds
+
+- **Date:** 2026-12-18 · **Status:** accepted
+- **Decision:** `demo.echo`, `demo.secret`, `demo.slow`, `demo.spawn` and the demo provider's
+  scripted `TOOL` mode are gated behind a `demo` Cargo feature — on in dev/test builds, off in a
+  production build. The demo provider's plain `TEXT` path stays always-compiled as the zero-key
+  smoke default, so a build with no credential still runs one deterministic answer.
+- **Why:** the demo tools are test stand-ins, not host capabilities; publishing them in a
+  production catalogue leaks test surface into the model's tool list. The demo provider itself is
+  the honest no-key fallback, distinct from the stand-in tools.
+- **What it forecloses:** demo tools in a production catalogue. The black-box suite builds with
+  `demo` so its assertions stay.
+
+---
+
+## D25 — The crate is the engine; the binary is a thin host (embed · one-shot · serve)
+
+- **Date:** 2026-12-18 · **Status:** accepted
+- **Decision:** innervate ships as one identity over three surfaces, all over the same library core:
+  1. **embed** — the `innervate-rs` library API (primary): the host registers typed capabilities
+     and calls the run loop in-process.
+  2. **one-shot** — `innervate -p "prompt"`: boot in-process, run one loop, render, exit. No
+     daemon, no socket, no TUI. The quick-start and live-smoke surface.
+  3. **serve** — `innervate start` (a foreground long-running CLI process; the client keeps
+     `run`/`status`/`cancel`/`sessions`/`replay`). No systemd/service integration: daemonisation is
+     the operator's, exactly like any other foreground process.
+- The CLI surface (`commands`, the socket `Transport`/client, single-instance, rendering) is not
+  part of the library's public API: it is feature-gated, so a published `innervate-rs` crate
+  contains the engine and **no serve code**. Demo tools are gated separately (D26).
+- No second repository for the assistant/TUI experience: that is a future consumer project
+  depending on `innervate-rs` through the library API (the seam a Rust rewrite of pi.dev crosses),
+  not a fork. A Cargo-workspace split (lib + bin + protocol crates) is the documented escape hatch
+  if the host surface grows — not the plan now.
+- **Why:** the engine is the durable, shared thing; the daemon and the one-shot are two thin ways
+  to host it. Publishing the engine without the serve code keeps the crate lean and the embed path
+  free of socket/single-instance weight; one identity avoids forking the model.
+- **What it forecloses:** serve/client code in the library's default build; a TUI/assistant inside
+  this crate; a second repository now.
+
+---
+
 ## D24 — Host-side spend limits: token and cost caps at the turn boundary, host-owned pricing
 
 - **Date:** 2026-12-18 · **Status:** accepted (implemented)

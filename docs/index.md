@@ -55,6 +55,9 @@ that amends any of them.
 | D22 | a refused call is a typed result the model sees; cancellation and budgets stay terminal |
 | D23 | a provider limit is a recoverable provider state; waiting is a host budget (`provider_limited`, exit 10) |
 | D24 | host-side spend limits: token and cost caps at the turn boundary, host-owned pricing (`budget_unenforceable`) |
+| D25 | the crate is the engine; the binary is a thin host (embed · one-shot · serve); CLI/serve is feature-gated out of the library |
+| D26 | demo tools are a feature, absent from production builds |
+| D27 | configuration is strict: unknown keys fail loudly (exit 3) |
 
 ## reference.md
 
