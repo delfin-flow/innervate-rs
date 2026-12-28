@@ -1,6 +1,6 @@
 # S11 tests — R25 resource budgets (red-first integration tests)
 
-Status: open
+Status: done
 Date: 2026-12-28
 Model: flash
 Agent/Skill: developer
@@ -86,3 +86,27 @@ these tests pin it so the implementation is checked against an independent spec.
    a harness error.
 3. Commit red: `test(budget): S11 resource-budget integration tests (red until implementation)`.
    Do **not** implement the feature — that is handoff `04`.
+
+## Result
+
+Added the red-first S11 integration tests in commit
+`test(budget): S11 resource-budget integration tests (red until implementation)`.
+
+- `tests/integration/scenarios/{bytes-out-single,bytes-out-multi,bytes-in-cap}.json` +
+  `tests/integration/src/provider/bytes-budget.test.ts`: three scripted-server cases pinning
+  `max_bytes_out` (exact single-turn text + tool-args byte count, cumulative multi-turn) and
+  `max_bytes_in` (accumulated serialised request messages), each asserting exit 9,
+  `budget_exceeded` detail `{ cap, limit, used }`, the stop before the next request, and the
+  `spend_limit` replay entry.
+- `tests/integration/src/process.test.ts`: two daemon `process.run` cases with executable
+  allow-lists (fixture shell scripts with published child + grandchild pids) pinning
+  `max_subprocess_cpu_ms = 100` → `tool_failed`/`subprocess_cpu_limit` and
+  `max_subprocess_memory_bytes = 16 MiB` → `tool_failed`/`subprocess_memory_limit`, tool-level
+  (not run-level `budget_exceeded`) and reaped.
+- Validation: `just integration-llm` shows 31 passed / the 3 new byte-budget tests failing for the
+  right pre-schema reason (exit 3, unknown field `max_bytes_in`/`max_bytes_out`); the process
+  suite shows 2 passed / the 2 new rlimit tests failing for the same right reason (exit 3,
+  unknown fields `max_subprocess_cpu_ms`/`max_subprocess_memory_bytes`); `just hygiene` passes.
+  No feature implementation was made.
+- Output location: /development/innervate (test commit `85b8f47`), plus this note in
+  `handoffs/done/`.
