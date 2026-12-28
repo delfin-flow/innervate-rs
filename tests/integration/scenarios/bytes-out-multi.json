@@ -1,0 +1,16 @@
+{
+  "name": "bytes-out-multi",
+  "files": { "input.txt": "ok" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    {
+      "text": "Turn one.",
+      "tool_calls": [ { "id": "call_bytes_multi_1", "name": "fs.read", "arguments": { "path": "input.txt" } } ]
+    },
+    {
+      "text": "Turn two.",
+      "tool_calls": [ { "id": "call_bytes_multi_2", "name": "fs.read", "arguments": { "path": "input.txt" } } ]
+    },
+    { "text": "This answer must not be requested after the cumulative byte-out cap is reached." }
+  ]
+}

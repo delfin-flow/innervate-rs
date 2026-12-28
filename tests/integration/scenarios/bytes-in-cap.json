@@ -1,0 +1,23 @@
+{
+  "name": "bytes-in-cap",
+  "files": { "input.txt": "ok" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    {
+      "tool_calls": [
+        {
+          "id": "call_bytes_in_1",
+          "name": "fs.write",
+          "arguments": {
+            "path": "large.txt",
+            "contents": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          }
+        }
+      ]
+    },
+    {
+      "tool_calls": [ { "id": "call_bytes_in_2", "name": "fs.read", "arguments": { "path": "input.txt" } } ]
+    },
+    { "text": "This answer must not be requested after the byte-in cap is reached." }
+  ]
+}

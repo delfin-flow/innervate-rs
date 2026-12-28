@@ -1,0 +1,12 @@
+{
+  "name": "bytes-out-single",
+  "files": { "input.txt": "ok" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    {
+      "text": "Read it.",
+      "tool_calls": [ { "id": "call_bytes_single_1", "name": "fs.read", "arguments": { "path": "input.txt" } } ]
+    },
+    { "text": "This answer must not be requested after the byte-out cap is reached." }
+  ]
+}
