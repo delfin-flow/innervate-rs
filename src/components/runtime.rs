@@ -32,6 +32,7 @@ use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::{RunEvent, RunEventKind, StopReason};
 use crate::domain::message::Message;
 use crate::domain::policy::PolicySnapshot;
+use crate::domain::pricing::PricingTable;
 use crate::domain::protocol::{
     is_terminal, Envelope, EnvelopePayload, Event, Hello, ProtocolError, DEFAULT_MAX_FRAME,
     PROTOCOL_VERSION,
@@ -92,6 +93,7 @@ impl Runtime {
         listener: UnixListener,
         policy: PolicySnapshot,
         limits: Limits,
+        pricing: PricingTable,
         socket_path: PathBuf,
     ) -> Result<(), Error> {
         let state = Arc::new(RuntimeState {
@@ -100,6 +102,7 @@ impl Runtime {
             tools: self.tools.clone(),
             policy,
             limits,
+            pricing,
             instance_id: self.instance_id.clone(),
             confinement: self.confinement.clone(),
             sessions: self.sessions.clone(),
@@ -180,6 +183,7 @@ struct RuntimeState {
     tools: ToolCatalog,
     policy: PolicySnapshot,
     limits: Limits,
+    pricing: PricingTable,
     instance_id: String,
     confinement: Arc<dyn Confinement>,
     sessions: Arc<dyn SessionStore>,
@@ -458,6 +462,7 @@ impl RuntimeState {
             policy: self.policy.clone(),
             budget: budget_from_limits(&self.limits),
             limits: self.limits.clone(),
+            pricing: self.pricing.clone(),
             provider_details: json!({}),
             cwd: None,
         };
@@ -846,6 +851,5 @@ fn budget_from_limits(limits: &Limits) -> Budget {
         max_outstanding_calls: limits.max_outstanding_calls,
         max_wall_time_ms: limits.run_deadline_ms,
         max_tool_runtime_ms: limits.tool_deadline_ms,
-        ..Budget::default()
     }
 }

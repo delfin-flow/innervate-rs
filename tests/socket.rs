@@ -127,6 +127,7 @@ async fn socket_path_replays_the_in_process_suite() {
                 listener,
                 PolicySnapshot::default(),
                 Limits::default(),
+                Default::default(),
                 socket_path_for_serve,
             )
             .await

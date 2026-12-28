@@ -56,6 +56,14 @@ pub enum SessionEntryKind {
         reason: String,
         wait_ms: u64,
     },
+    /// The spent host-side spend cap that ended the run (D24/S9): which cap, its limit, the
+    /// usage against it, and the run's usage totals.
+    SpendLimit {
+        cap: String,
+        limit: u64,
+        used: u64,
+        usage: Usage,
+    },
     Outcome {
         stop_reason: StopReason,
         usage: Usage,
@@ -80,6 +88,7 @@ impl SessionEntryKind {
             SessionEntryKind::ApprovalResolved { .. } => "approval_resolved",
             SessionEntryKind::ToolResult(_) => "tool_result",
             SessionEntryKind::ProviderLimited { .. } => "provider_limited",
+            SessionEntryKind::SpendLimit { .. } => "spend_limit",
             SessionEntryKind::Outcome { .. } => "outcome",
         }
     }
@@ -196,6 +205,12 @@ mod tests {
             SessionEntryKind::ProviderLimited {
                 reason: "rate_limited".to_string(),
                 wait_ms: 1000,
+            },
+            SessionEntryKind::SpendLimit {
+                cap: "max_total_tokens".to_string(),
+                limit: 72,
+                used: 75,
+                usage: Usage::default(),
             },
             SessionEntryKind::Outcome {
                 stop_reason: StopReason::Completed,

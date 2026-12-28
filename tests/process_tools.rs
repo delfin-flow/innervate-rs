@@ -81,6 +81,7 @@ async fn run_call(
         policy,
         budget: Budget::default(),
         limits: Limits::default(),
+        pricing: Default::default(),
         provider_details: json!({}),
         cwd: Some(root.to_string_lossy().into_owned()),
     };
@@ -348,6 +349,7 @@ async fn cancelling_a_run_reaps_the_grandchild() {
         policy: policy(&root, &[&executable]),
         budget: Budget::default(),
         limits: Limits::default(),
+        pricing: Default::default(),
         provider_details: json!({}),
         cwd: Some(root.to_string_lossy().into_owned()),
     };

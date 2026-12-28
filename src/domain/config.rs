@@ -6,9 +6,12 @@
 //! credential field by design.
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::confinement::ConfinementMode;
+use super::error::{Error, ErrorCode};
 use super::expert::ExpertProfile;
+use super::pricing::PricingTable;
 
 /// The config file path relative to the XDG config dir (`$XDG_CONFIG_HOME`, falling back
 /// to `~/.config`). Resolution of the base dir is the loader's job (note 03); domain
@@ -51,6 +54,10 @@ pub struct Limits {
     /// Cumulative provider-limit wait budget per run (D23/S8). Default 0: a limit is surfaced
     /// as `provider_limited` without sleeping unless the host grants wait.
     pub provider_retry_budget_ms: u64,
+    /// Cumulative input + output + reasoning token cap per run (D24/S9).
+    pub max_total_tokens: Option<u64>,
+    /// Cumulative cost cap per run in integer micro-units (D24/S9).
+    pub max_cost_micros: Option<u64>,
 }
 
 impl Default for Limits {
@@ -63,6 +70,8 @@ impl Default for Limits {
             run_deadline_ms: None,
             tool_deadline_ms: None,
             provider_retry_budget_ms: 0,
+            max_total_tokens: None,
+            max_cost_micros: None,
         }
     }
 }
@@ -79,6 +88,9 @@ pub struct AppConfig {
     pub policy_profile_path: Option<String>,
     pub session_store: SessionStoreKind,
     pub limits: Limits,
+    /// Host-owned per-model price table for `max_cost_micros` (D24/S9). Keyed by provider
+    /// name then model string, integer micro-units per million tokens.
+    pub pricing: PricingTable,
     /// The kernel confinement backend (R15). `Off` by default: confinement is an explicit
     /// host decision, and the policy's `require_confinement` overrides it upward.
     pub confinement: ConfinementMode,
@@ -99,6 +111,7 @@ impl Default for AppConfig {
             policy_profile_path: None,
             session_store: SessionStoreKind::Memory,
             limits: Limits::default(),
+            pricing: PricingTable::default(),
             confinement: ConfinementMode::Off,
             experts: Vec::new(),
         }
@@ -130,6 +143,9 @@ pub struct ConfigOverrides {
     pub run_deadline_ms: Option<u64>,
     pub tool_deadline_ms: Option<u64>,
     pub provider_retry_budget_ms: Option<u64>,
+    pub max_total_tokens: Option<u64>,
+    pub max_cost_micros: Option<u64>,
+    pub pricing: Option<PricingTable>,
     /// The confinement backend (R15); `INNERVATE_CONFINEMENT` is its env layer.
     pub confinement: Option<ConfinementMode>,
     /// The expert profiles. Only the file layer sets this (no flag, no env); an empty list is
@@ -157,6 +173,9 @@ impl AppConfig {
         let mut run_deadline_ms = None;
         let mut tool_deadline_ms = None;
         let mut provider_retry_budget_ms = None;
+        let mut max_total_tokens = None;
+        let mut max_cost_micros = None;
+        let mut pricing = None;
         let mut confinement = None;
         let mut experts = None;
 
@@ -197,6 +216,15 @@ impl AppConfig {
             if provider_retry_budget_ms.is_none() {
                 provider_retry_budget_ms = overrides.provider_retry_budget_ms;
             }
+            if max_total_tokens.is_none() {
+                max_total_tokens = overrides.max_total_tokens;
+            }
+            if max_cost_micros.is_none() {
+                max_cost_micros = overrides.max_cost_micros;
+            }
+            if pricing.is_none() {
+                pricing = overrides.pricing.clone();
+            }
             if confinement.is_none() {
                 confinement = overrides.confinement;
             }
@@ -221,10 +249,55 @@ impl AppConfig {
                 tool_deadline_ms,
                 provider_retry_budget_ms: provider_retry_budget_ms
                     .unwrap_or(defaults.provider_retry_budget_ms),
+                max_total_tokens,
+                max_cost_micros,
             },
+            pricing: pricing.unwrap_or_default(),
             confinement: confinement.unwrap_or_default(),
             experts: experts.unwrap_or_default(),
         }
+    }
+
+    /// D24 startup completeness check: when `max_cost_micros` is set, every model the config
+    /// can call (the boot model and each configured expert) must have a pricing entry.
+    pub fn validate_pricing(&self) -> Result<(), Error> {
+        let Some(limit) = self.limits.max_cost_micros else {
+            return Ok(());
+        };
+        let mut models: Vec<(String, String)> = Vec::new();
+        let boot_provider = match self.provider {
+            ProviderSelection::Demo => "demo",
+            ProviderSelection::Genai => "genai",
+        };
+        if let Some(model) = &self.provider_model_id {
+            models.push((boot_provider.to_string(), model.clone()));
+        } else if self.provider == ProviderSelection::Demo {
+            models.push(("demo".to_string(), "demo-model".to_string()));
+        }
+        for expert in &self.experts {
+            models.push((
+                expert.selection.provider.clone(),
+                expert.selection.model.clone(),
+            ));
+        }
+        for (provider, model) in models {
+            if self.pricing.rates(&provider, &model).is_none() {
+                let message = format!(
+                    "pricing: missing price entry for provider `{provider}` model `{model}` \
+                     while max_cost_micros = {limit} is set"
+                );
+                return Err(Error::with_detail(
+                    ErrorCode::Internal,
+                    json!({
+                        "kind": "config",
+                        "provider": provider,
+                        "model": model,
+                        "message": message,
+                    }),
+                ));
+            }
+        }
+        Ok(())
     }
 }
 

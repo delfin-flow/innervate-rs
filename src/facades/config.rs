@@ -17,6 +17,7 @@ use crate::domain::confinement::ConfinementMode;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::expert::ExpertProfile;
 use crate::domain::policy::PolicySnapshot;
+use crate::domain::pricing::{PriceRates, PricingTable};
 use crate::domain::request::ModelSelection;
 
 /// The environment variable a real provider's credential is read from (R21). The note-03
@@ -90,15 +91,20 @@ impl Config for FileConfig {
                     run_deadline_ms: raw.limits.run_deadline_ms,
                     tool_deadline_ms: raw.limits.tool_deadline_ms,
                     provider_retry_budget_ms: raw.limits.provider_retry_budget_ms,
+                    max_total_tokens: raw.limits.max_total_tokens,
+                    max_cost_micros: raw.limits.max_cost_micros,
+                    pricing: Some(PricingTable::from(raw.pricing)),
                     confinement: raw.confinement,
                     experts: Some(experts),
                 };
                 // The env layer is resolved beside the file layer (R15): a deployment can turn
                 // confinement on without editing the host's config.
-                Ok(AppConfig::resolve(&[
+                let config = AppConfig::resolve(&[
                     (ConfigLayer::Env, env_overrides()?),
                     (ConfigLayer::File, overrides),
-                ]))
+                ]);
+                config.validate_pricing()?;
+                Ok(config)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if self.explicit_path.is_some() {
@@ -107,7 +113,9 @@ impl Config for FileConfig {
                         path.display()
                     )))
                 } else {
-                    Ok(AppConfig::resolve(&[(ConfigLayer::Env, env_overrides()?)]))
+                    let config = AppConfig::resolve(&[(ConfigLayer::Env, env_overrides()?)]);
+                    config.validate_pricing()?;
+                    Ok(config)
                 }
             }
             Err(e) => Err(config_error(format!(
@@ -188,6 +196,10 @@ struct RawConfig {
     confinement: Option<ConfinementMode>,
     #[serde(default)]
     limits: RawLimits,
+    /// `[pricing."<provider>"."<model>"]` array of tables: integer micro-units per million
+    /// tokens (D24/S9). Empty when no price table is configured.
+    #[serde(default)]
+    pricing: std::collections::BTreeMap<String, std::collections::BTreeMap<String, PriceRates>>,
     /// `[[expert]]` array tables (D10/R31). File-only, by construction: there is no flag and
     /// no environment variable for an expert profile.
     #[serde(default)]
@@ -203,6 +215,8 @@ struct RawLimits {
     run_deadline_ms: Option<u64>,
     tool_deadline_ms: Option<u64>,
     provider_retry_budget_ms: Option<u64>,
+    max_total_tokens: Option<u64>,
+    max_cost_micros: Option<u64>,
 }
 
 /// One `[[expert]]` table. The caps have documented defaults; everything that names the

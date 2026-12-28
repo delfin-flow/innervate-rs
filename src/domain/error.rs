@@ -23,6 +23,7 @@ pub enum ErrorCode {
     ToolInvalidInput,
     ToolFailed,
     BudgetExceeded,
+    BudgetUnenforceable,
     Cancelled,
     ProviderLimited,
     Internal,
@@ -39,6 +40,7 @@ impl ErrorCode {
             ErrorCode::ToolInvalidInput => "tool_invalid_input",
             ErrorCode::ToolFailed => "tool_failed",
             ErrorCode::BudgetExceeded => "budget_exceeded",
+            ErrorCode::BudgetUnenforceable => "budget_unenforceable",
             ErrorCode::Cancelled => "cancelled",
             ErrorCode::ProviderLimited => "provider_limited",
             ErrorCode::Internal => "internal",
@@ -56,6 +58,7 @@ impl ErrorCode {
             "tool_invalid_input" => ErrorCode::ToolInvalidInput,
             "tool_failed" => ErrorCode::ToolFailed,
             "budget_exceeded" => ErrorCode::BudgetExceeded,
+            "budget_unenforceable" => ErrorCode::BudgetUnenforceable,
             "cancelled" => ErrorCode::Cancelled,
             "provider_limited" => ErrorCode::ProviderLimited,
             "internal" => ErrorCode::Internal,
@@ -73,6 +76,7 @@ impl ErrorCode {
             ErrorCode::ToolInvalidInput => "the tool call is malformed or duplicates a call id",
             ErrorCode::ToolFailed => "the tool failed to execute or its output was refused",
             ErrorCode::BudgetExceeded => "an operational budget was exceeded",
+            ErrorCode::BudgetUnenforceable => "a configured budget could not be enforced",
             ErrorCode::Cancelled => "the run was cancelled",
             ErrorCode::ProviderLimited => {
                 "the provider refused the request with a limit or quota state"
@@ -99,6 +103,7 @@ impl ErrorCode {
             ErrorCode::ToolInvalidInput => Exit::ToolFailure,
             ErrorCode::ToolFailed => Exit::ToolFailure,
             ErrorCode::BudgetExceeded => Exit::Budget,
+            ErrorCode::BudgetUnenforceable => Exit::Budget,
             ErrorCode::Cancelled => Exit::Cancelled,
             ErrorCode::ProviderLimited => Exit::ProviderLimited,
             ErrorCode::Internal => Exit::Internal,
@@ -206,7 +211,7 @@ impl<'de> Deserialize<'de> for Error {
 mod tests {
     use super::*;
 
-    const ALL_CODES: [ErrorCode; 10] = [
+    const ALL_CODES: [ErrorCode; 11] = [
         ErrorCode::UnsupportedVersion,
         ErrorCode::CapabilityMissing,
         ErrorCode::PolicyDenied,
@@ -214,6 +219,7 @@ mod tests {
         ErrorCode::ToolInvalidInput,
         ErrorCode::ToolFailed,
         ErrorCode::BudgetExceeded,
+        ErrorCode::BudgetUnenforceable,
         ErrorCode::Cancelled,
         ErrorCode::ProviderLimited,
         ErrorCode::Internal,
@@ -238,6 +244,7 @@ mod tests {
             (ErrorCode::ToolInvalidInput, Exit::ToolFailure),
             (ErrorCode::ToolFailed, Exit::ToolFailure),
             (ErrorCode::BudgetExceeded, Exit::Budget),
+            (ErrorCode::BudgetUnenforceable, Exit::Budget),
             (ErrorCode::Cancelled, Exit::Cancelled),
             (ErrorCode::ProviderLimited, Exit::ProviderLimited),
             (ErrorCode::Internal, Exit::Internal),
@@ -253,6 +260,7 @@ mod tests {
         assert!(ErrorCode::ToolInvalidInput.retryable());
         assert!(ErrorCode::ToolFailed.retryable());
         assert!(!ErrorCode::PolicyDenied.retryable());
+        assert!(!ErrorCode::BudgetUnenforceable.retryable());
         assert!(!ErrorCode::Cancelled.retryable());
         assert!(!ErrorCode::ProviderLimited.retryable());
         assert!(!ErrorCode::Internal.retryable());

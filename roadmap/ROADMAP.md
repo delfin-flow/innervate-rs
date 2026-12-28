@@ -98,7 +98,7 @@ hygiene, **198 unit tests** plus every integration crate) and `just integration`
 | ✅ | S6b — Singleton containment | null objects registered first (no presence checks), per-module guard that logs + retires a panicking singleton to its null object, `BootReport`, `runtime.status` module list | R32/D17; app survives a module panic |
 | ✅ | S6c — Boot lifecycle (construct → register → run, lazy init) | minimal construction (no side effects), lazy first-access init, single pre-run confinement step, config read once | JigsawFlow §3.3/§5; side-effect-free construction test |
 | ✅ | S8 — Provider operational constraints (rate limits, quotas, retry-after) | classify provider-signalled limits (`429`, `402 in_flight_budget_exhausted`, `Retry-After`) as a recoverable provider state, not an `internal` terminal; honour the provider's pacing/retry guidance in the loop | provider limit fixture in the scripted server; no run-fatal termination on a recoverable limit; session log records the wait |
-| ⬜ | S9 — Host-side spend limits (token and price budgets) | host-configured `max_total_tokens` and `max_cost_micros` caps enforced against provider-reported usage at the turn boundary, with a host-owned per-model price table (integer micro-units, no floats); a spent cap is a typed terminal, never `internal`; resolve or remove the declared-but-unenforced budget fields | scripted-server usage fixture stops a run mid-cursor on the token cap and on the cost cap; missing usage under a set cap fails closed; session log records totals and the cap; `just check` and `just integration` green |
+| ✅ | S9 — Host-side spend limits (token and price budgets) | host-configured `max_total_tokens` and `max_cost_micros` caps enforced against provider-reported usage at the turn boundary, with a host-owned per-model price table (integer micro-units, no floats); a spent cap is a typed terminal, never `internal`; resolve or remove the declared-but-unenforced budget fields | scripted-server usage fixture stops a run mid-cursor on the token cap and on the cost cap; missing usage under a set cap fails closed; session log records totals and the cap; `just check` and `just integration` green |
 
 ## Follow-ups
 
@@ -123,6 +123,7 @@ are a separate, private artifact referenced by stem only.
 | `14-s6b-module-containment.md` | S6b — the diagnostics contract, null objects as the registry default, the per-module guard (retire, never retry), `BootReport`, the `modules` roster in `runtime.status` (R32/D17) |
 | `15-s6c-boot-phases.md` | S6c — construct → register → run, lazy first-access init (session dir, temp root), the single pre-run confinement step, config read once (JigsawFlow §3.3/§5) |
 | `16-s8-provider-limits.md` | S8 — provider limits as a recoverable state, `provider_limited`/exit 10, bounded cancellable wait, session/event records (D23) |
+| `17-s9-spend-limits.md` | S9 — host-side token/cost caps at the turn boundary, host-owned integer pricing, `spend_limit`/`budget_unenforceable` (D24) |
 
 The S4f–S5 model notes ran in order (stems):
 `…-06-flash-innervate-s4f-approval-cli` (delivered),
@@ -139,12 +140,12 @@ register → run with lazy init).
 ## Test coverage
 
 `tests/integration` (pnpm + Vitest, black-box against the built binary) now covers every capability
-family end to end — **21 files / 101 tests**: cli, daemon lifecycle, run/streaming, protocol,
+family end to end — **22 files / 112 tests**: cli, daemon lifecycle, run/streaming, protocol,
 protocol edges (truncated body, unknown method, attach beyond the end, seq contiguity, concurrent
 runs, frame boundary), approvals, fs, process/reaping, `tools --policy-profile`, budgets and
 deadlines, experts, tools over the daemon, cancellation semantics, session depth (replay with tool
-records, corrupt tail vs middle) and configuration precedence, plus the agentic-loop provider-limit scenarios. The Rust side stays the contract lock
-(**270 tests**).
+records, corrupt tail vs middle) and configuration precedence, plus the agentic-loop provider-limit and spend-limit scenarios. The Rust side stays the contract lock
+(**275 tests**).
 
 Findings from writing that suite, all fixed in the same change:
 
@@ -237,7 +238,7 @@ first stream event so a lazy HTTP refusal surfaces as the contract's `Err` path.
 server's seven S8 scenarios cover recovery, unrecoverable 402, exhausted/shared budgets,
 cancellation during the wait, and 5xx staying `internal`.
 
-## Host-side spend limits (open — S9)
+## Host-side spend limits (delivered — S9)
 
 **Observation.** The `[limits]` block bounds turns, tool calls, fan-out and wall time, but not
 spend. A run's `Usage` totals are collected per turn and rolled up on the run event (R25), yet
@@ -282,6 +283,16 @@ terminal (not `internal`); a run with `max_cost_micros` set stops on the host-ow
 a provider that reports no usage under a set cap fails closed; the session log records the usage
 totals, the cap and the terminal; the price arithmetic has a determinism test; `just check` and
 `just integration` green.
+
+**Delivered.** `[limits] max_total_tokens` and `max_cost_micros` enforced at the turn boundary
+against provider-reported usage, with the host-owned `[pricing."<provider>"."<model>"]` table
+(integer micro-units, u128 ceiling arithmetic, no floats), startup pricing completeness for the
+boot and expert models, `ErrorCode::BudgetUnenforceable`/`budget_unenforceable` (exit 9) for
+missing/incomplete usage, `SpendLimit` session entries and `budget_exceeded` detail
+`{ cap, limit, used, usage }`. The zombie `Budget` fields were deleted. The scripted server's S9
+scenarios 20–29 cover token/cost caps, reasoning and cache pricing, final-turn exemption,
+cumulative spend, missing/incomplete usage counters, token-before-cost ordering, and startup
+pricing refusals.
 
 ## Known issues
 

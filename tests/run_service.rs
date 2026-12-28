@@ -28,6 +28,7 @@ fn request(tools: ToolCatalog) -> RunRequest {
         policy: PolicySnapshot::default(),
         budget: Budget::default(),
         limits: Limits::default(),
+        pricing: Default::default(),
         provider_details: json!({}),
         cwd: None,
     }

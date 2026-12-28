@@ -112,6 +112,14 @@ approval_wait_ms = 60000
 run_deadline_ms = 300000
 tool_deadline_ms = 30000
 provider_retry_budget_ms = 0       # cumulative provider-limit wait per run; 0 = never wait (D23)
+max_total_tokens = 100000         # cumulative input + output + reasoning tokens per run (D24)
+max_cost_micros = 5000000         # cumulative cost cap in integer micro-units (D24)
+
+# [pricing."genai"."openai::gpt-5"]   # integer micro-units per million tokens (D24)
+# input = 1250000
+# output = 10000000
+# cache_read = 125000
+# cache_write = 0
 ```
 
 `provider_retry_budget_ms` is the cumulative wait budget a run may spend on recoverable provider
@@ -121,6 +129,17 @@ sleeping; when the host grants a budget, a recoverable limit inside the remainin
 `retry-after-ms`, falling back to 1000 ms), and retries the same turn. An unrecoverable refusal
 (e.g. a 402 for insufficient credits) is never retried; a wait larger than the remaining budget
 terminates as `provider_limited` without sleeping.
+
+`max_total_tokens` and `max_cost_micros` are the host-side spend caps (D24/S9). They are enforced at
+the turn boundary against provider-reported usage, before the next provider request; a turn already
+in flight may overshoot and the final-answer turn finishes normally even if its own usage crosses a
+cap. Token total is `input_tokens + output_tokens + reasoning_tokens`; cost is
+`Σ ceil(tokens_class × rate_class / 1_000_000)` in integer micro-units using the host-owned
+`[pricing."<provider>"."<model>"]` table (`input`, `output`, `cache_read`, `cache_write`; omitted =
+0). A spent cap fails as `budget_exceeded` (exit 9) with detail `{ cap, limit, used, usage }` and a
+`spend_limit` session entry; missing or incomplete usage under a set cap fails closed as
+`budget_unenforceable` (exit 9). When `max_cost_micros` is set, every model the config can call —
+the boot model and each `[[expert]]` model — must have a pricing entry or startup refuses (exit 3).
 
 `max_outstanding_calls` bounds the run loop's parallel fan-out (R23/D15). A multi-call model
 message is admitted as a **batch** — every call is canonicalised, authorised and (if gated)
@@ -552,7 +571,7 @@ each request (method + id), each run's lifecycle (started / finished / failed / 
 module retirement. Never the prompt, a tool payload, or a credential (R21).
 
 A **failed** run records a terminal session entry (`outcome` with an `error` code), so `replay`
-shows *how* it failed — `budget_exceeded`, `policy_denied`, `provider_limited`, `internal` — instead
+shows *how* it failed — `budget_exceeded`, `budget_unenforceable`, `policy_denied`, `provider_limited`, `internal` — instead
 of a log that stops (D21). A provider limit is `provider_limited` (exit 10, detail carries the
 reason, required wait, budget and opaque raw payload); every other provider transport failure is
 `internal` (exit 1), never `tool_failed` (D23/S8).
@@ -570,5 +589,5 @@ reason, required wait, budget and opaque raw payload); every other provider tran
 | 6 | approval required (the client could not ask, or nobody answered in time) |
 | 7 | tool failure (a tool refused or failed; the call itself was valid) |
 | 8 | cancelled |
-| 9 | budget exceeded (an operational limit: turns, tool calls, wall time) |
+| 9 | budget exceeded (an operational limit: turns, tool calls, wall time, spend caps; also `budget_unenforceable`) |
 | 10 | provider limited (provider pacing/quota state; D23) |

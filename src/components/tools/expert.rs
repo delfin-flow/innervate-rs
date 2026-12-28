@@ -328,7 +328,11 @@ impl Tool for ExpertTool {
                     "truncated": truncated,
                     // The reserved envelope (D16): lifted into `ToolResult.meta` and rolled into
                     // the run's usage totals, never shown to the model.
-                    "$meta": { "usage": usage },
+                    "$meta": {
+                        "usage": usage,
+                        "provider": self.profile.selection.provider,
+                        "model": self.profile.selection.model,
+                    },
                 }))
             };
 

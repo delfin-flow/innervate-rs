@@ -286,6 +286,9 @@ fn summarise(entry: &SessionEntry) -> String {
         SessionEntryKind::ProviderLimited { reason, wait_ms } => {
             format!("{reason}: wait {wait_ms} ms")
         }
+        SessionEntryKind::SpendLimit {
+            cap, limit, used, ..
+        } => format!("{cap}: used {used} / limit {limit}"),
         SessionEntryKind::Outcome {
             stop_reason,
             usage,

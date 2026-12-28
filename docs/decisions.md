@@ -7,7 +7,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D24 — Host-side spend limits: token and cost caps at the turn boundary, host-owned pricing
 
-- **Date:** 2026-12-18 · **Status:** accepted (test contract; implementation follows)
+- **Date:** 2026-12-18 · **Status:** accepted (implemented)
 - **Decision:**
   1. **Config.** `[limits] max_total_tokens` (cumulative input + output + reasoning tokens per run)
      and `[limits] max_cost_micros` (cumulative micro-units per run); both optional (`None` =

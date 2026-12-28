@@ -464,6 +464,7 @@ mod tests {
                     policy: PolicySnapshot::default(),
                     budget: Default::default(),
                     limits: Default::default(),
+                    pricing: Default::default(),
                     provider_details: serde_json::Value::Null,
                     cwd: None,
                 },

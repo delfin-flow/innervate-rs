@@ -87,6 +87,7 @@ async fn run_call(
         policy,
         budget: Budget::default(),
         limits: Limits::default(),
+        pricing: Default::default(),
         provider_details: json!({}),
         cwd,
     };
@@ -437,6 +438,7 @@ async fn run_network_call(
         policy,
         budget: Budget::default(),
         limits: Limits::default(),
+        pricing: Default::default(),
         provider_details: json!({}),
         cwd: None,
     };

@@ -16,6 +16,7 @@ pub mod exit;
 pub mod expert;
 pub mod message;
 pub mod policy;
+pub mod pricing;
 pub mod protocol;
 pub mod provider_limit;
 pub mod request;

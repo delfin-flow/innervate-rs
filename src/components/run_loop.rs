@@ -35,6 +35,7 @@ use crate::domain::event::{
 };
 use crate::domain::message::Message;
 use crate::domain::policy::{PolicyDecision, ResourceLimits};
+use crate::domain::pricing::{cost_micros, PricingTable};
 use crate::domain::provider_limit::ProviderLimit;
 use crate::domain::request::{ModelRequest, RunRequest};
 use crate::domain::session::{SessionEntry, SessionEntryKind};
@@ -191,6 +192,10 @@ impl Driver {
         // D23/S8: the cumulative provider-limit wait budget per run (default 0 = never wait).
         let retry_budget_ms = request.limits.provider_retry_budget_ms;
         let mut retry_waited_ms: u64 = 0;
+        // D24/S9: host-side spend caps and accumulated host-priced cost (integer micro-units).
+        let max_total_tokens = request.limits.max_total_tokens;
+        let max_cost_micros = request.limits.max_cost_micros;
+        let mut spent_micros: u64 = 0;
 
         for entry in input_entries(&messages, self.clock.as_ref()) {
             self.session.append(entry);
@@ -202,8 +207,8 @@ impl Driver {
         self.session.append(SessionEntry {
             timestamp_ms: now_ms(self.clock.as_ref()),
             kind: SessionEntryKind::ProviderSelected(crate::domain::request::ModelSelection::new(
-                identity.provider,
-                identity.model,
+                identity.provider.clone(),
+                identity.model.clone(),
             )),
         });
 
@@ -234,6 +239,14 @@ impl Driver {
             }
             if cancel.is_cancelled() {
                 self.emitter.emit(RunEventKind::RunCancelled);
+                return;
+            }
+            // D24/S9: a cap already spent (including delegated expert usage from the previous
+            // turn's tools) stops the run before the next provider request.
+            if let Some(stop) =
+                spend_cap_stop(max_total_tokens, max_cost_micros, &usage, spent_micros)
+            {
+                self.stop_for_spend(stop, &usage);
                 return;
             }
 
@@ -328,6 +341,7 @@ impl Driver {
             let mut seen_ids = std::collections::HashSet::new();
             let mut stop_reason = StopReason::Completed;
             let mut provider_details = serde_json::Value::Null;
+            let mut turn_usage = Usage::default();
 
             loop {
                 let next = match run_deadline {
@@ -404,7 +418,7 @@ impl Driver {
                         calls.push((call, tool));
                     }
                     ProviderEvent::UsageUpdated { usage: reported } => {
-                        usage.accumulate(&reported);
+                        turn_usage.accumulate(&reported);
                         self.emitter
                             .emit(RunEventKind::UsageUpdated { usage: reported });
                     }
@@ -440,7 +454,30 @@ impl Driver {
                 return;
             }
 
-            // CompleteMessage: no tool calls → the model produced a final answer.
+            // D24/S9: validate this completed turn's usage and account for it against the host
+            // price table. Missing/incomplete usage under a set cap fails closed.
+            match validate_usage_report(
+                &request.pricing,
+                max_total_tokens,
+                max_cost_micros,
+                &identity.provider,
+                &identity.model,
+                &turn_usage,
+            ) {
+                Ok(turn_cost) => {
+                    if usage_reported(&turn_usage) {
+                        usage.accumulate(&turn_usage);
+                    }
+                    spent_micros = spent_micros.saturating_add(turn_cost);
+                }
+                Err(stop) => {
+                    self.stop_for_spend(stop, &usage);
+                    return;
+                }
+            }
+
+            // CompleteMessage: no tool calls → the model produced a final answer. Its own usage
+            // may cross a cap: the cap bounds further requests, and there is no further request.
             if calls.is_empty() {
                 if !text.is_empty() {
                     let assistant = Message::assistant_text(text);
@@ -466,6 +503,15 @@ impl Driver {
                         tool_calls: total_tool_calls,
                     },
                 });
+                return;
+            }
+
+            // D24/S9: a spent cap terminates before any further tool work or provider request;
+            // the token cap is reported first when both are exceeded.
+            if let Some(stop) =
+                spend_cap_stop(max_total_tokens, max_cost_micros, &usage, spent_micros)
+            {
+                self.stop_for_spend(stop, &usage);
                 return;
             }
 
@@ -720,7 +766,35 @@ impl Driver {
                         .and_then(|meta| meta.get("usage"))
                         .and_then(|usage| serde_json::from_value::<Usage>(usage.clone()).ok())
                     {
-                        usage.accumulate(&reported);
+                        let provider = meta
+                            .as_ref()
+                            .and_then(|meta| meta.get("provider"))
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(identity.provider.as_str());
+                        let model = meta
+                            .as_ref()
+                            .and_then(|meta| meta.get("model"))
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or(identity.model.as_str());
+                        match validate_usage_report(
+                            &request.pricing,
+                            max_total_tokens,
+                            max_cost_micros,
+                            provider,
+                            model,
+                            &reported,
+                        ) {
+                            Ok(cost) => {
+                                if usage_reported(&reported) {
+                                    usage.accumulate(&reported);
+                                }
+                                spent_micros = spent_micros.saturating_add(cost);
+                            }
+                            Err(stop) => {
+                                self.stop_for_spend(stop, &usage);
+                                return;
+                            }
+                        }
                     }
 
                     let result = ToolResult {
@@ -745,6 +819,45 @@ impl Driver {
             }
 
             turns = turns.saturating_add(1);
+        }
+    }
+
+    /// Terminate the run on a host spend outcome (D24/S9): a spent cap records a `spend_limit`
+    /// session entry and fails with `budget_exceeded`; an unenforceable cap fails closed with
+    /// `budget_unenforceable` and records no spend cap entry.
+    fn stop_for_spend(&mut self, stop: SpendStop, usage: &Usage) {
+        match stop {
+            SpendStop::Cap { cap, limit, used } => {
+                let usage_json = serde_json::to_value(usage).unwrap_or(serde_json::Value::Null);
+                self.session.append(SessionEntry {
+                    timestamp_ms: now_ms(self.clock.as_ref()),
+                    kind: SessionEntryKind::SpendLimit {
+                        cap: cap.to_string(),
+                        limit,
+                        used,
+                        usage: usage.clone(),
+                    },
+                });
+                self.emitter.emit(RunEventKind::RunFailed {
+                    error: Error::with_detail(
+                        ErrorCode::BudgetExceeded,
+                        json!({
+                            "cap": cap,
+                            "limit": limit,
+                            "used": used,
+                            "usage": usage_json,
+                        }),
+                    ),
+                });
+            }
+            SpendStop::Unenforceable { reason, cap, limit } => {
+                self.emitter.emit(RunEventKind::RunFailed {
+                    error: Error::with_detail(
+                        ErrorCode::BudgetUnenforceable,
+                        json!({ "reason": reason, "cap": cap, "limit": limit }),
+                    ),
+                });
+            }
         }
     }
 
@@ -887,6 +1000,119 @@ fn with_canonical_resource(
 /// Run one tool call, enforcing the per-tool deadline when configured (R23). Takes owned-by-the-
 /// caller values only, so a concurrent wave can hold one of these per call without borrowing the
 /// loop.
+/// A host-side spend termination (D24/S9).
+enum SpendStop {
+    /// A configured cap was reached: which cap, its limit, and the usage against it.
+    Cap {
+        cap: &'static str,
+        limit: u64,
+        used: u64,
+    },
+    /// The cap cannot be enforced (missing usage, or no price entry at runtime): fail closed.
+    Unenforceable {
+        reason: &'static str,
+        cap: &'static str,
+        limit: u64,
+    },
+}
+
+fn usage_reported(usage: &Usage) -> bool {
+    usage.input_tokens.is_some()
+        || usage.output_tokens.is_some()
+        || usage.reasoning_tokens.is_some()
+        || usage.cache_read_tokens.is_some()
+        || usage.cache_write_tokens.is_some()
+}
+
+fn token_total(usage: &Usage) -> u64 {
+    usage
+        .input_tokens
+        .unwrap_or(0)
+        .saturating_add(usage.output_tokens.unwrap_or(0))
+        .saturating_add(usage.reasoning_tokens.unwrap_or(0))
+}
+
+/// The cap check itself (D24 point 3): token cap first, then cost cap.
+fn spend_cap_stop(
+    max_total_tokens: Option<u64>,
+    max_cost_micros: Option<u64>,
+    usage: &Usage,
+    spent_micros: u64,
+) -> Option<SpendStop> {
+    if let Some(limit) = max_total_tokens {
+        let used = token_total(usage);
+        if used >= limit {
+            return Some(SpendStop::Cap {
+                cap: "max_total_tokens",
+                limit,
+                used,
+            });
+        }
+    }
+    if let Some(limit) = max_cost_micros {
+        if spent_micros >= limit {
+            return Some(SpendStop::Cap {
+                cap: "max_cost_micros",
+                limit,
+                used: spent_micros,
+            });
+        }
+    }
+    None
+}
+
+/// Validate one turn's (or expert's) usage report against the configured caps and price it.
+///
+/// Required counters (D24 point 5): `input_tokens` and `output_tokens` whenever a cap is set,
+/// plus `cache_read_tokens` / `cache_write_tokens` when the model's configured rate is non-zero.
+/// Missing/incomplete usage is `budget_unenforceable`, never zero or a silent bypass.
+fn validate_usage_report(
+    pricing: &PricingTable,
+    max_total_tokens: Option<u64>,
+    max_cost_micros: Option<u64>,
+    provider: &str,
+    model: &str,
+    report: &Usage,
+) -> Result<u64, SpendStop> {
+    if max_total_tokens.is_none() && max_cost_micros.is_none() {
+        return Ok(0);
+    }
+    let missing_cap = if let Some(limit) = max_total_tokens {
+        ("max_total_tokens", limit)
+    } else if let Some(limit) = max_cost_micros {
+        ("max_cost_micros", limit)
+    } else {
+        return Ok(0);
+    };
+    if report.input_tokens.is_none() || report.output_tokens.is_none() {
+        return Err(SpendStop::Unenforceable {
+            reason: "usage_unreported",
+            cap: missing_cap.0,
+            limit: missing_cap.1,
+        });
+    }
+    let Some(cost_limit) = max_cost_micros else {
+        return Ok(0);
+    };
+    let Some(rates) = pricing.rates(provider, model) else {
+        return Err(SpendStop::Unenforceable {
+            reason: "pricing_missing",
+            cap: "max_cost_micros",
+            limit: cost_limit,
+        });
+    };
+    let missing_priced_cache_counter = (rates.cache_read > 0 && report.cache_read_tokens.is_none())
+        || (rates.cache_write > 0 && report.cache_write_tokens.is_none());
+    if missing_priced_cache_counter {
+        return Err(SpendStop::Unenforceable {
+            reason: "usage_unreported",
+            cap: "max_cost_micros",
+            limit: cost_limit,
+        });
+    }
+    Ok(cost_micros(report, &rates))
+}
+
 /// How a provider-limit wait ended: elapsed (retry the turn), cancelled (host stop), or the
 /// run's wall deadline expired during the wait.
 enum WaitOutcome {

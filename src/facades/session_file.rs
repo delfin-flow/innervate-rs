@@ -519,6 +519,12 @@ mod tests {
                 reason: "rate_limited".to_string(),
                 wait_ms: 1000,
             },
+            SessionEntryKind::SpendLimit {
+                cap: "max_total_tokens".to_string(),
+                limit: 72,
+                used: 75,
+                usage: Usage::default(),
+            },
             SessionEntryKind::Outcome {
                 stop_reason: StopReason::Completed,
                 usage: Usage::default(),

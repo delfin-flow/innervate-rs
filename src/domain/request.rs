@@ -7,6 +7,7 @@ use super::budget::Budget;
 use super::config::Limits;
 use super::message::Message;
 use super::policy::PolicySnapshot;
+use super::pricing::PricingTable;
 use super::tool::ToolCatalog;
 
 /// A typed provider/model selection (D10/R31: R6's provider axis).
@@ -58,6 +59,8 @@ pub struct RunRequest {
     pub policy: PolicySnapshot,
     pub budget: Budget,
     pub limits: Limits,
+    /// Host-owned price table for `max_cost_micros` (D24/S9).
+    pub pricing: PricingTable,
     pub provider_details: Value,
     /// The base directory a relative resource path is resolved against (R14). `None` lets the
     /// filesystem facade use the process working directory; a host embedding the library sets it

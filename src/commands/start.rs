@@ -47,6 +47,9 @@ pub struct DaemonSetup {
 /// Fails closed (R20): a policy that requires confinement and a kernel that cannot enforce it is
 /// an error here, before the socket is bound and before any run is served.
 pub fn prepare_with_config(config: &AppConfig) -> Result<DaemonSetup, CliError> {
+    config
+        .validate_pricing()
+        .map_err(|e| CliError::config(human_message(&e)))?;
     if credential_missing(config) {
         return Err(CliError::config(format!(
             "a provider model is configured but {PROVIDER_KEY_ENV} is not set in the \
@@ -188,7 +191,13 @@ pub async fn serve(setup: DaemonSetup) -> Result<(), CliError> {
         ),
     ));
     let served = runtime
-        .serve(listener, policy, config.limits, socket_path.clone())
+        .serve(
+            listener,
+            policy,
+            config.limits,
+            config.pricing,
+            socket_path.clone(),
+        )
         .await
         .map_err(|e| CliError::internal(human_message(&e)));
     diagnostics.report(crate::contracts::diagnostics::Diagnostic::info(

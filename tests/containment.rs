@@ -203,6 +203,7 @@ fn request(tools: innervate_rs::domain::tool::ToolCatalog) -> RunRequest {
         policy: PolicySnapshot::default(),
         budget: Budget::default(),
         limits: Limits::default(),
+        pricing: Default::default(),
         provider_details: json!({}),
         cwd: None,
     }
@@ -453,6 +454,7 @@ async fn a_process_panic_still_reaps_the_process_group() {
                 },
                 budget: Budget::default(),
                 limits: Limits::default(),
+                pricing: Default::default(),
                 provider_details: json!({}),
                 cwd: Some(root.to_string_lossy().into_owned()),
             },
@@ -607,7 +609,13 @@ async fn runtime_status_reports_the_module_roster() {
     let path = socket_path.clone();
     let handle = tokio::spawn(async move {
         serving
-            .serve(listener, PolicySnapshot::default(), Limits::default(), path)
+            .serve(
+                listener,
+                PolicySnapshot::default(),
+                Limits::default(),
+                Default::default(),
+                path,
+            )
             .await
     });
 
