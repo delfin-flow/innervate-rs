@@ -26,6 +26,11 @@ From the repository root, `just integration` builds the binary once and runs thi
 `INNERVATE_BIN` is required. If it is omitted, the suite fails with a direct, actionable
 message. The binary path must be absolute.
 
+The feature-split suite (`src/feature-split.test.ts`) also drives a **no-demo** binary — built
+with `--features cli` and without `demo` — via `INNERVATE_NODEMO_BIN`. Those checks skip when the
+variable is unset; the gate is expected to build that third binary and pass the path. The
+engine-only library build (`--no-default-features`) is a compile-time check, not a binary test.
+
 Type-check the suite with:
 
 ```sh
@@ -53,6 +58,12 @@ are for process reaping (a liveness property, not an event-ordering assertion).
 - **Approvals (R20)** — approved / denied / expired / client-gone, all fail closed.
 - **Process groups (R16)** — cancelling a run kills the whole process group (grandchild dies);
   `stop` reaps in-flight runs.
+- **Strict configuration (D27)** — unknown/misspelled keys in config, `[limits]`, `[[expert]]`,
+  `[pricing]` and the policy profile exit 3 naming the key.
+- **One-shot `-p` (D25)** — one prompt with no daemon/socket, human and `--json` rendering,
+  terminal exit-code propagation through the host config.
+- **Feature split (D26)** — the no-demo build publishes no demo tools and no scripted TOOL
+  mode while its TEXT path still works (`INNERVATE_NODEMO_BIN`).
 
 ## Note-03 provider
 

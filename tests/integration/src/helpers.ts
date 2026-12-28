@@ -31,7 +31,16 @@ export function runCli(
   args: string[],
   opts: { env?: Record<string, string>; stdin?: string; timeoutMs?: number } = {},
 ): CliResult {
-  const result = spawnSync(innervateBin(), args, {
+  return runCliBin(innervateBin(), args, opts);
+}
+
+/** Run an explicit binary (e.g. the no-demo feature build) instead of `INNERVATE_BIN`. */
+export function runCliBin(
+  bin: string,
+  args: string[],
+  opts: { env?: Record<string, string>; stdin?: string; timeoutMs?: number } = {},
+): CliResult {
+  const result = spawnSync(bin, args, {
     encoding: "utf8",
     timeout: opts.timeoutMs ?? 15_000,
     maxBuffer: 16 * 1024 * 1024,
