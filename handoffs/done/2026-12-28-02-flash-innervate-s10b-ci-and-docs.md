@@ -1,6 +1,6 @@
 # S10b — CI (R29) + roadmap/docs cleanup
 
-Status: open
+Status: done
 Date: 2026-12-28
 Model: flash
 Agent/Skill: developer
@@ -46,3 +46,25 @@ flash — a standard CI workflow and documentation edits, no design work.
 
 1. Add `.github/workflows/ci.yml` mirroring the `just` gate; keep it green locally-equivalent.
 2. Do the roadmap/docs edits above. Commit `chore: CI + roadmap cleanup (S10b)`.
+
+## Result
+
+Delivered S10b in /development/innervate (commit `chore: CI + roadmap cleanup (S10b)`):
+
+- CI: `.github/workflows/ci.yml` runs on push/PR with Rust 1.100.1 (`rustfmt`, `clippy`),
+  `just` and `cargo-nextest` (R29), pnpm 12.23.0 + Node 20, `pnpm install --frozen-lockfile`,
+  `cargo build --locked`, fmt check, clippy `-D warnings`, `just hygiene`, `just panic-free`,
+  `just test` (nextest, `--features cli,demo`) and `just integration` (all three binaries +
+  Vitest).
+- Docs/roadmap: added the S7 card row and `roadmap/followups/16-s7-agentic-loop-suite.md`;
+  renumbered the followup logs (`17-s8-provider-limits.md`, `18-s9-spend-limits.md`); rewrote
+  "Current state" through S10b with fresh counts (274 Rust / 25 files, 123 TS tests) and the
+  S11–S13 backlog; removed the contradictory follow-up queue paragraph; recast S8/S9 as
+  delivered with the observations kept as history; updated README quick-start for the engine +
+  surfaces model with a real-provider + `[pricing]` example; fixed the stale `handoffs/` path in
+  `docs/reference.md`. "Known issues" remains empty.
+- Validation: `just check` (274 Rust tests), `just panic-free`, `cargo build --locked` and
+  `just integration` (25 files / 123 tests) green locally.
+
+Output location: /development/innervate (code/docs commit `chore: CI + roadmap cleanup (S10b)`,
+plus this handoff note in `handoffs/done/`).
