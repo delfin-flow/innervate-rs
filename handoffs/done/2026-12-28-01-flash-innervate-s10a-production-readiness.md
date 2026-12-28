@@ -1,6 +1,6 @@
 # S10a — feature split (cli/demo), strict config, -p one-shot
 
-Status: open
+Status: done
 Date: 2026-12-28
 Model: flash
 Agent/Skill: developer
@@ -75,3 +75,22 @@ optional, and one thin new command. Escalate to v4-pro only if the feature wirin
 5. Add `deny_unknown_fields`.
 6. `just check` + `just integration` green on both feature builds. Commit
    `feat(cli): feature-split cli/demo, strict config, -p one-shot (S10a, D25-D27)`.
+
+## Result
+
+Implemented S10a (D25–D27) in /development/innervate:
+
+- Feature split: `default = []`, `cli` (optional `clap`, commands, client, socket transport/runtime,
+  protocol, single-instance guard, `-p` one-shot) and `demo` (demo catalogue + scripted
+  `TOOL`/`TOOLS` modes, `TEXT` path always compiled); `provider-genai` unchanged. Engine-only
+  library builds/tests cleanly with `--no-default-features`.
+- Strict config: `deny_unknown_fields` on config/limits/expert/pricing and policy schemas; unknown
+  key exits 3 naming the key.
+- One-shot: `innervate -p "prompt"` boots in-process, drives `RunService`, renders human/`--json`
+  NDJSON, exits with the run terminal code, and creates no runtime dir/socket.
+- Just recipes build `cli,demo`, the `provider-genai` build, and the no-demo (`cli` only) binary;
+  `just check` (223 Rust tests), `just panic-free`, `cargo test --no-default-features` and
+  `just integration` (123 TS tests) are green. Hygiene guard now skips local `handoffs/` session
+  notes (their frontmatter carries the absolute project path).
+- Output location: /development/innervate (feature commit `feat(cli): feature-split cli/demo,
+  strict config, -p one-shot (S10a, D25-D27)`).
