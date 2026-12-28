@@ -856,5 +856,9 @@ pub(crate) fn budget_from_limits(limits: &Limits) -> Budget {
         max_outstanding_calls: limits.max_outstanding_calls,
         max_wall_time_ms: limits.run_deadline_ms,
         max_tool_runtime_ms: limits.tool_deadline_ms,
+        max_bytes_in: limits.max_bytes_in,
+        max_bytes_out: limits.max_bytes_out,
+        max_subprocess_cpu_ms: limits.max_subprocess_cpu_ms,
+        max_subprocess_memory_bytes: limits.max_subprocess_memory_bytes,
     }
 }

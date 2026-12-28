@@ -196,6 +196,12 @@ impl Driver {
         let max_total_tokens = request.limits.max_total_tokens;
         let max_cost_micros = request.limits.max_cost_micros;
         let mut spent_micros: u64 = 0;
+        // R25/S11: cumulative provider I/O byte budgets, measured provider-agnostically at
+        // the loop boundary.
+        let max_bytes_in = request.budget.max_bytes_in;
+        let max_bytes_out = request.budget.max_bytes_out;
+        let mut bytes_in: u64 = 0;
+        let mut bytes_out: u64 = 0;
 
         for entry in input_entries(&messages, self.clock.as_ref()) {
             self.session.append(entry);
@@ -242,10 +248,18 @@ impl Driver {
                 return;
             }
             // D24/S9: a cap already spent (including delegated expert usage from the previous
-            // turn's tools) stops the run before the next provider request.
-            if let Some(stop) =
-                spend_cap_stop(max_total_tokens, max_cost_micros, &usage, spent_micros)
-            {
+            // turn's tools) stops the run before the next provider request. R25/S11 byte caps
+            // are checked at the same turn boundary.
+            if let Some(stop) = spend_cap_stop(
+                max_total_tokens,
+                max_cost_micros,
+                max_bytes_in,
+                max_bytes_out,
+                &usage,
+                spent_micros,
+                bytes_in,
+                bytes_out,
+            ) {
                 self.stop_for_spend(stop, &usage);
                 return;
             }
@@ -263,6 +277,26 @@ impl Driver {
                     // the model per request (D10/R31).
                     selection: None,
                 };
+                // R25/S11: bytes in = the serialised outgoing request messages, counted when
+                // the request leaves the loop. A missing measurement fails closed.
+                if max_bytes_in.is_some() {
+                    match serde_json::to_string(&model_request.messages) {
+                        Ok(serialized) => {
+                            bytes_in = bytes_in.saturating_add(serialized.len() as u64);
+                        }
+                        Err(_) => {
+                            self.stop_for_spend(
+                                SpendStop::Unenforceable {
+                                    reason: "bytes_unmeasurable",
+                                    cap: "max_bytes_in",
+                                    limit: max_bytes_in.unwrap_or(0),
+                                },
+                                &usage,
+                            );
+                            return;
+                        }
+                    }
+                }
                 match self.provider.stream(&model_request, cancel.clone()).await {
                     Ok(stream) => break stream,
                     Err(error) => {
@@ -371,6 +405,9 @@ impl Driver {
                 }
                 match event {
                     ProviderEvent::TextDelta { text: delta } => {
+                        if max_bytes_out.is_some() {
+                            bytes_out = bytes_out.saturating_add(delta.len() as u64);
+                        }
                         text.push_str(&delta);
                         self.emitter.emit(RunEventKind::TextDelta { text: delta });
                     }
@@ -405,6 +442,25 @@ impl Driver {
                             });
                             return;
                         };
+                        // R25/S11: bytes out = emitted text deltas plus tool-argument JSON.
+                        if max_bytes_out.is_some() {
+                            match serde_json::to_string(&arguments) {
+                                Ok(serialized) => {
+                                    bytes_out = bytes_out.saturating_add(serialized.len() as u64);
+                                }
+                                Err(_) => {
+                                    self.stop_for_spend(
+                                        SpendStop::Unenforceable {
+                                            reason: "bytes_unmeasurable",
+                                            cap: "max_bytes_out",
+                                            limit: max_bytes_out.unwrap_or(0),
+                                        },
+                                        &usage,
+                                    );
+                                    return;
+                                }
+                            }
+                        }
                         let call = ToolCall {
                             id: call_id.clone(),
                             name: tool_name.clone(),
@@ -507,10 +563,18 @@ impl Driver {
             }
 
             // D24/S9: a spent cap terminates before any further tool work or provider request;
-            // the token cap is reported first when both are exceeded.
-            if let Some(stop) =
-                spend_cap_stop(max_total_tokens, max_cost_micros, &usage, spent_micros)
-            {
+            // the token cap is reported first when both are exceeded. R25/S11 byte caps are
+            // checked here too.
+            if let Some(stop) = spend_cap_stop(
+                max_total_tokens,
+                max_cost_micros,
+                max_bytes_in,
+                max_bytes_out,
+                &usage,
+                spent_micros,
+                bytes_in,
+                bytes_out,
+            ) {
                 self.stop_for_spend(stop, &usage);
                 return;
             }
@@ -538,7 +602,11 @@ impl Driver {
                 }
             }
 
-            let limits = request.policy.resource_limits();
+            let mut limits = request.policy.resource_limits();
+            // R25/S11: the run's subprocess rlimits ride the host-owned limits, not the policy
+            // snapshot, and are handed to every process-backed tool at execution.
+            limits.max_subprocess_cpu_ms = request.budget.max_subprocess_cpu_ms;
+            limits.max_subprocess_memory_bytes = request.budget.max_subprocess_memory_bytes;
             let mut admitted: Vec<AdmittedCall> = Vec::with_capacity(calls.len());
             for (index, (call, tool)) in calls.iter().enumerate() {
                 let tool = Arc::clone(tool);
@@ -1032,12 +1100,17 @@ fn token_total(usage: &Usage) -> u64 {
         .saturating_add(usage.reasoning_tokens.unwrap_or(0))
 }
 
-/// The cap check itself (D24 point 3): token cap first, then cost cap.
+/// The cap check itself (D24 point 3): token cap first, then cost, then the R25/S11 byte caps.
+#[allow(clippy::too_many_arguments)]
 fn spend_cap_stop(
     max_total_tokens: Option<u64>,
     max_cost_micros: Option<u64>,
+    max_bytes_in: Option<u64>,
+    max_bytes_out: Option<u64>,
     usage: &Usage,
     spent_micros: u64,
+    bytes_in: u64,
+    bytes_out: u64,
 ) -> Option<SpendStop> {
     if let Some(limit) = max_total_tokens {
         let used = token_total(usage);
@@ -1055,6 +1128,24 @@ fn spend_cap_stop(
                 cap: "max_cost_micros",
                 limit,
                 used: spent_micros,
+            });
+        }
+    }
+    if let Some(limit) = max_bytes_in {
+        if bytes_in >= limit {
+            return Some(SpendStop::Cap {
+                cap: "max_bytes_in",
+                limit,
+                used: bytes_in,
+            });
+        }
+    }
+    if let Some(limit) = max_bytes_out {
+        if bytes_out >= limit {
+            return Some(SpendStop::Cap {
+                cap: "max_bytes_out",
+                limit,
+                used: bytes_out,
             });
         }
     }

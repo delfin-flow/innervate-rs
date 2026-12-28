@@ -93,6 +93,10 @@ impl Config for FileConfig {
                     provider_retry_budget_ms: raw.limits.provider_retry_budget_ms,
                     max_total_tokens: raw.limits.max_total_tokens,
                     max_cost_micros: raw.limits.max_cost_micros,
+                    max_bytes_in: raw.limits.max_bytes_in,
+                    max_bytes_out: raw.limits.max_bytes_out,
+                    max_subprocess_cpu_ms: raw.limits.max_subprocess_cpu_ms,
+                    max_subprocess_memory_bytes: raw.limits.max_subprocess_memory_bytes,
                     pricing: Some(PricingTable::from(raw.pricing)),
                     confinement: raw.confinement,
                     experts: Some(experts),
@@ -219,6 +223,10 @@ struct RawLimits {
     provider_retry_budget_ms: Option<u64>,
     max_total_tokens: Option<u64>,
     max_cost_micros: Option<u64>,
+    max_bytes_in: Option<u64>,
+    max_bytes_out: Option<u64>,
+    max_subprocess_cpu_ms: Option<u64>,
+    max_subprocess_memory_bytes: Option<u64>,
 }
 
 /// One `[[expert]]` table. The caps have documented defaults; everything that names the

@@ -190,7 +190,7 @@ describe("subprocess rlimits (S11/R25)", () => {
           (await readFile(grandchildPidFile, "utf8")).trim(),
           10,
         );
-        expect(pidExists(childPid), "the fixture published its child pid").toBe(true);
+        expect(Number.isInteger(childPid) && childPid > 0, "the fixture published its child pid").toBe(true);
         await until(() => !pidExists(childPid), 3000);
         await until(() => !pidExists(grandchildPid), 3000);
       } finally {
@@ -269,7 +269,7 @@ describe("subprocess rlimits (S11/R25)", () => {
           (await readFile(grandchildPidFile, "utf8")).trim(),
           10,
         );
-        expect(pidExists(childPid), "the fixture published its child pid").toBe(true);
+        expect(Number.isInteger(childPid) && childPid > 0, "the fixture published its child pid").toBe(true);
         await until(() => !pidExists(childPid), 3000);
         await until(() => !pidExists(grandchildPid), 3000);
       } finally {

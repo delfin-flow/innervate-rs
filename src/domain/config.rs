@@ -58,6 +58,14 @@ pub struct Limits {
     pub max_total_tokens: Option<u64>,
     /// Cumulative cost cap per run in integer micro-units (D24/S9).
     pub max_cost_micros: Option<u64>,
+    /// Cumulative provider input bytes per run (R25/S11).
+    pub max_bytes_in: Option<u64>,
+    /// Cumulative provider output bytes per run (R25/S11).
+    pub max_bytes_out: Option<u64>,
+    /// Per-subprocess CPU rlimit in milliseconds (R25/S11).
+    pub max_subprocess_cpu_ms: Option<u64>,
+    /// Per-subprocess virtual-memory rlimit in bytes (R25/S11).
+    pub max_subprocess_memory_bytes: Option<u64>,
 }
 
 impl Default for Limits {
@@ -72,6 +80,10 @@ impl Default for Limits {
             provider_retry_budget_ms: 0,
             max_total_tokens: None,
             max_cost_micros: None,
+            max_bytes_in: None,
+            max_bytes_out: None,
+            max_subprocess_cpu_ms: None,
+            max_subprocess_memory_bytes: None,
         }
     }
 }
@@ -145,6 +157,10 @@ pub struct ConfigOverrides {
     pub provider_retry_budget_ms: Option<u64>,
     pub max_total_tokens: Option<u64>,
     pub max_cost_micros: Option<u64>,
+    pub max_bytes_in: Option<u64>,
+    pub max_bytes_out: Option<u64>,
+    pub max_subprocess_cpu_ms: Option<u64>,
+    pub max_subprocess_memory_bytes: Option<u64>,
     pub pricing: Option<PricingTable>,
     /// The confinement backend (R15); `INNERVATE_CONFINEMENT` is its env layer.
     pub confinement: Option<ConfinementMode>,
@@ -175,6 +191,10 @@ impl AppConfig {
         let mut provider_retry_budget_ms = None;
         let mut max_total_tokens = None;
         let mut max_cost_micros = None;
+        let mut max_bytes_in = None;
+        let mut max_bytes_out = None;
+        let mut max_subprocess_cpu_ms = None;
+        let mut max_subprocess_memory_bytes = None;
         let mut pricing = None;
         let mut confinement = None;
         let mut experts = None;
@@ -222,6 +242,18 @@ impl AppConfig {
             if max_cost_micros.is_none() {
                 max_cost_micros = overrides.max_cost_micros;
             }
+            if max_bytes_in.is_none() {
+                max_bytes_in = overrides.max_bytes_in;
+            }
+            if max_bytes_out.is_none() {
+                max_bytes_out = overrides.max_bytes_out;
+            }
+            if max_subprocess_cpu_ms.is_none() {
+                max_subprocess_cpu_ms = overrides.max_subprocess_cpu_ms;
+            }
+            if max_subprocess_memory_bytes.is_none() {
+                max_subprocess_memory_bytes = overrides.max_subprocess_memory_bytes;
+            }
             if pricing.is_none() {
                 pricing = overrides.pricing.clone();
             }
@@ -251,6 +283,10 @@ impl AppConfig {
                     .unwrap_or(defaults.provider_retry_budget_ms),
                 max_total_tokens,
                 max_cost_micros,
+                max_bytes_in,
+                max_bytes_out,
+                max_subprocess_cpu_ms,
+                max_subprocess_memory_bytes,
             },
             pricing: pricing.unwrap_or_default(),
             confinement: confinement.unwrap_or_default(),

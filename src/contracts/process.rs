@@ -34,6 +34,10 @@ pub struct ProcessRequest {
     pub timeout: Duration,
     /// The cap applied to stdout and to stderr, independently (R16).
     pub max_output_bytes: usize,
+    /// Per-subprocess CPU rlimit in milliseconds (R25/S11), applied before exec.
+    pub max_cpu_ms: Option<u64>,
+    /// Per-subprocess virtual-memory rlimit in bytes (R25/S11), applied before exec.
+    pub max_memory_bytes: Option<u64>,
 }
 
 /// One completed execution.

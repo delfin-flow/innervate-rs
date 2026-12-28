@@ -13,13 +13,24 @@
 //!
 //! If the caller drops the future mid-flight (e.g. the loop's own tool deadline), the drop guard
 //! SIGKILLs the group, so even that path cannot leave an orphan group behind.
+//!
+//! 4. **Subprocess rlimits (R25/S11).** When the run sets `max_subprocess_cpu_ms` or
+//!    `max_subprocess_memory_bytes`, `RLIMIT_CPU` (whole seconds, rounded up) and `RLIMIT_AS`
+//!    are applied in the pre-exec hook, before the child image starts. A child that trips a
+//!    limit is reaped and reported as a typed `tool_failed` naming the limit.
+
+// `pre_exec` is an `unsafe` OS seam (like the socket/flock calls); the closure only calls
+// async-signal-safe `setrlimit` and returns an `io::Error` on failure.
+#![allow(unsafe_code)]
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::io;
 use std::pin::Pin;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use nix::sys::resource::{rlim_t, setrlimit, Resource};
 use nix::sys::signal::{killpg, Signal};
 use nix::unistd::Pid;
 use serde_json::json;
@@ -64,6 +75,8 @@ impl RealProcess {
             stdin,
             timeout,
             max_output_bytes,
+            max_cpu_ms,
+            max_memory_bytes,
         } = request;
         if argv.is_empty() {
             return Err(invalid("argv_empty"));
@@ -82,6 +95,28 @@ impl RealProcess {
         command.envs(&env);
         command.process_group(0);
         command.kill_on_drop(true);
+        // R25/S11: the rlimits must be in place before exec, so they are set in the forked
+        // child. CPU is a whole-second kernel limit; round a millisecond cap up.
+        let cpu_seconds = max_cpu_ms.map(|ms| ms.div_ceil(1000));
+        if cpu_seconds.is_some() || max_memory_bytes.is_some() {
+            // SAFETY: the hook runs between fork and exec in the single-threaded child and
+            // only invokes the async-signal-safe `setrlimit` syscall.
+            unsafe {
+                command.pre_exec(move || {
+                    if let Some(seconds) = cpu_seconds {
+                        let limit = rlim_t::try_from(seconds).unwrap_or(rlim_t::MAX);
+                        setrlimit(Resource::RLIMIT_CPU, limit, limit)
+                            .map_err(|error| io::Error::from_raw_os_error(error as i32))?;
+                    }
+                    if let Some(bytes) = max_memory_bytes {
+                        let limit = rlim_t::try_from(bytes).unwrap_or(rlim_t::MAX);
+                        setrlimit(Resource::RLIMIT_AS, limit, limit)
+                            .map_err(|error| io::Error::from_raw_os_error(error as i32))?;
+                    }
+                    Ok(())
+                });
+            }
+        }
         command.stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -168,6 +203,22 @@ impl RealProcess {
 
         if cancelled {
             return Err(Error::new(ErrorCode::Cancelled));
+        }
+        // A child that tripped a configured rlimit is a tool-level failure naming the limit
+        // (D18), never a partial success.
+        if let Some(kind) = rlimit_hit(
+            status.as_ref(),
+            max_cpu_ms.is_some(),
+            max_memory_bytes.is_some(),
+        ) {
+            return Err(Error::with_detail(
+                ErrorCode::ToolFailed,
+                json!({
+                    "kind": kind,
+                    "max_cpu_ms": max_cpu_ms,
+                    "max_memory_bytes": max_memory_bytes,
+                }),
+            ));
         }
         Ok(ProcessOutput {
             exit_code: status.and_then(|status| status.code()),
@@ -316,6 +367,29 @@ pub fn scrubbed_env() -> BTreeMap<String, String> {
     ])
 }
 
+/// Which subprocess rlimit, if any, the child's exit status shows it tripped (S11/R25).
+///
+/// `RLIMIT_CPU` sends SIGXCPU, or SIGKILL when the soft and hard limits are equal; a memory
+/// cap makes an allocation fail and the child terminate non-zero. Neither is our own kill: the
+/// cancelled/timed-out paths are handled before this check.
+fn rlimit_hit(
+    status: Option<&ExitStatus>,
+    cpu_limited: bool,
+    memory_limited: bool,
+) -> Option<&'static str> {
+    use std::os::unix::process::ExitStatusExt;
+    let status = status?;
+    if cpu_limited
+        && matches!(status.signal(), Some(signal) if signal == libc::SIGXCPU || signal == libc::SIGKILL)
+    {
+        return Some("subprocess_cpu_limit");
+    }
+    if memory_limited && !status.success() {
+        return Some("subprocess_memory_limit");
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,6 +422,8 @@ mod tests {
             stdin: None,
             timeout: Duration::from_secs(10),
             max_output_bytes: 64 * 1024,
+            max_cpu_ms: None,
+            max_memory_bytes: None,
         }
     }
 

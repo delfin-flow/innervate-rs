@@ -106,6 +106,8 @@ impl Tool for ProcessRunTool {
                 stdin: None,
                 timeout: limits.process_timeout(),
                 max_output_bytes: usize::try_from(limits.output_cap()).unwrap_or(usize::MAX),
+                max_cpu_ms: limits.max_subprocess_cpu_ms,
+                max_memory_bytes: limits.max_subprocess_memory_bytes,
             };
             let output = reject_timeout(self.process.run(request, cancel).await?)?;
             Ok(result_value(json!({ "argv": argv, "cwd": cwd }), &output))

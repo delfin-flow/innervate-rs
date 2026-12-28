@@ -70,6 +70,10 @@ pub struct ResourceLimits {
     pub max_response_bytes: Option<u64>,
     /// Deadline for one `http.get` in ms (R18/R23). Defaults to [`DEFAULT_NETWORK_TIMEOUT_MS`].
     pub network_timeout_ms: Option<u64>,
+    /// Per-subprocess CPU rlimit in milliseconds (R25/S11), from the run's budget.
+    pub max_subprocess_cpu_ms: Option<u64>,
+    /// Per-subprocess virtual-memory rlimit in bytes (R25/S11), from the run's budget.
+    pub max_subprocess_memory_bytes: Option<u64>,
 }
 
 impl ResourceLimits {
@@ -220,6 +224,8 @@ impl PolicySnapshot {
                 self.network_timeout_ms
                     .unwrap_or(DEFAULT_NETWORK_TIMEOUT_MS),
             ),
+            max_subprocess_cpu_ms: None,
+            max_subprocess_memory_bytes: None,
         }
     }
 

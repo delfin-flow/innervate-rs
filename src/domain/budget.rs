@@ -25,6 +25,14 @@ pub struct Budget {
     pub max_outstanding_calls: Option<u64>,
     pub max_wall_time_ms: Option<u64>,
     pub max_tool_runtime_ms: Option<u64>,
+    /// Cumulative provider input bytes per run (R25/S11).
+    pub max_bytes_in: Option<u64>,
+    /// Cumulative provider output bytes per run (R25/S11).
+    pub max_bytes_out: Option<u64>,
+    /// Per-subprocess CPU rlimit in milliseconds (R25/S11).
+    pub max_subprocess_cpu_ms: Option<u64>,
+    /// Per-subprocess virtual-memory rlimit in bytes (R25/S11).
+    pub max_subprocess_memory_bytes: Option<u64>,
 }
 
 impl Budget {
