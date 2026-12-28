@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install just
+        uses: extractions/setup-just@v2
+
+      # R29: cargo-nextest is installed in CI; `just test` uses it when present and falls back
+      # to `cargo test` on hosts without it.
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+          cache-dependency-path: tests/integration/pnpm-lock.yaml
+
+      - name: Install integration dependencies
+        run: pnpm --dir tests/integration install --frozen-lockfile
+
+      - name: Locked build
+        run: cargo build --locked
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Hygiene guard
+        run: just hygiene
+
+      - name: Panic-free production scan
+        run: just panic-free
+
+      - name: Rust tests (cargo-nextest, features cli,demo)
+        run: just test
+
+      - name: Integration suite
+        run: just integration

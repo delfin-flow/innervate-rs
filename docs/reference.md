@@ -510,7 +510,7 @@ tests/                 hygiene guard + in-process conformance suite + CLI surfac
                        socket conformance re-run + the S4d kernel-refusal/confined-daemon cases;
                        tests/integration/ = TypeScript black-box suite
 docs/                  proposal.md + index.md + decisions.md + reference.md
-roadmap/               ROADMAP.md + handoffs/
+roadmap/               ROADMAP.md + followups/
 ```
 
 ## Dependencies
