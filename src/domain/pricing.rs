@@ -8,7 +8,7 @@ use super::usage::Usage;
 
 /// Micro-units per million tokens for one model. Omitted fields are zero.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct PriceRates {
     pub input: u64,
     pub output: u64,

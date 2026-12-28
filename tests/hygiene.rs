@@ -44,6 +44,10 @@ fn tracked_files() -> Vec<PathBuf> {
     );
     String::from_utf8_lossy(&output.stdout)
         .lines()
+        // Handoff notes are local session artifacts whose frontmatter carries the handoff tool's
+        // absolute project path. They are not shipped material, so the surface guard skips them;
+        // every product file remains scanned.
+        .filter(|line| !line.starts_with("handoffs/"))
         .map(|line| repo_root().join(line))
         .collect()
 }

@@ -26,6 +26,7 @@
 )]
 
 pub mod boot;
+#[cfg(feature = "cli")]
 pub mod commands;
 pub mod components;
 pub mod contracts;

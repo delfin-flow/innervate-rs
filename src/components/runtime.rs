@@ -87,6 +87,11 @@ impl Runtime {
         &self.instance_id
     }
 
+    /// The published tool catalogue (the one-shot drives the same catalogue as the daemon).
+    pub fn tools(&self) -> &ToolCatalog {
+        &self.tools
+    }
+
     /// Serve the control socket until `stop`/signal. `socket_path` is unlinked on exit (R4).
     pub async fn serve(
         &self,
@@ -844,7 +849,7 @@ fn terminal_label(kind: &RunEventKind) -> &'static str {
     }
 }
 
-fn budget_from_limits(limits: &Limits) -> Budget {
+pub(crate) fn budget_from_limits(limits: &Limits) -> Budget {
     Budget {
         max_turns: limits.max_turns,
         max_tool_calls: limits.max_tool_calls,

@@ -182,9 +182,10 @@ fn config_error(message: String) -> Error {
     )
 }
 
-/// The TOML shape of `innervate/config.toml` (R13/R21). Only fields the schema defines are
-/// accepted; unknown keys are ignored by `toml` (documented; strict mode is a later note).
+/// The TOML shape of `innervate/config.toml` (R13/R21). D27: strict — an unknown or
+/// misspelled key is a configuration error naming the key, never silently ignored.
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawConfig {
     provider_model_id: Option<String>,
     /// A local model server instead of the vendor default (`genai` honours it).
@@ -207,6 +208,7 @@ struct RawConfig {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawLimits {
     max_turns: Option<u64>,
     max_tool_calls: Option<u64>,
@@ -222,6 +224,7 @@ struct RawLimits {
 /// One `[[expert]]` table. The caps have documented defaults; everything that names the
 /// expert (its charter, its model) is required, so a half-written profile cannot start.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawExpert {
     name: String,
     charter: String,

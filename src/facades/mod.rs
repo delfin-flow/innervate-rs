@@ -17,4 +17,5 @@ pub mod process;
 pub mod provider_genai;
 pub mod random;
 pub mod session_file;
+#[cfg(feature = "cli")]
 pub mod socket;

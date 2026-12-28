@@ -26,8 +26,9 @@ tokio-util = "0.7"
 futures-core = "0.3"
 # Stream construction/consumption (stream::iter, StreamExt) used by the test double and tests.
 futures-util = "0.3"
-# The CLI surface (R1): derive-based parser for the full command set.
-clap = { version = "4", features = ["derive"] }
+# The CLI surface (R1): derive-based parser for the full command set. Optional: the published
+# engine crate carries no serve code (D25); `cli` turns the host surface on.
+clap = { version = "4", features = ["derive"], optional = true }
 # TOML for the config file and policy profile (R13/R21); a small, focused dependency.
 toml = "0.8"
 # Advisory lock (flock) and process-group signalling (R3/R16). std exposes neither.
@@ -70,6 +71,13 @@ rustix = { version = "1", features = ["event", "process"] }
 panic = "unwind"
 
 [features]
+# D25: the published crate is the engine. Default features are empty; the CLI host surface and
+# the demo stand-in tools are opt-in features (D25/D26).
+#
+# The CLI host surface (commands, socket transport/client/runtime, one-shot -p, clap).
+cli = ["dep:clap"]
+# D26: the demo stand-in tools and the demo provider's scripted TOOL/TOOLS modes.
+demo = []
 # The real provider adapter (S4e/D6). Off by default: the demo provider is the shipped default,
 # and the existing suites stay provider-free.
 provider-genai = ["dep:genai"]
@@ -80,3 +88,26 @@ unsafe_code = "deny"
 [[bin]]
 name = "innervate"
 path = "src/main.rs"
+required-features = ["cli"]
+
+# Host-surface conformance suites: they drive the daemon/socket/runtime or the CLI binary and only
+# exist when the `cli` host surface is compiled (D25). A plain engine build runs the engine suites.
+[[test]]
+name = "cli"
+path = "tests/cli.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "confinement"
+path = "tests/confinement.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "containment"
+path = "tests/containment.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "socket"
+path = "tests/socket.rs"
+required-features = ["cli"]

@@ -29,15 +29,15 @@ fn main() -> ExitCode {
     // bootstrap and keeps one entry path). The host's config is loaded **once** for a daemon start
     // and handed to both boot (the provider selection) and the pre-run step (policy, confinement,
     // limits). Every other command uses the configuration-free default.
-    let daemon_config = if is_daemon_start(&cli) {
-        match load_daemon_config(&cli) {
+    let host_config = if is_daemon_start(&cli) || is_oneshot(&cli) {
+        match load_host_config(&cli) {
             Ok(config) => Some(config),
             Err(error) => return error.report().into(),
         }
     } else {
         None
     };
-    let started = match &daemon_config {
+    let started = match &host_config {
         Some(config) => innervate_rs::boot::bootstrap_with_config(config),
         None => innervate_rs::boot::bootstrap(),
     };
@@ -51,12 +51,22 @@ fn main() -> ExitCode {
     // at which the whole daemon (and every tool child) is covered by the domain. It is the single
     // explicit pre-run step in the lifecycle; everything else initialises lazily. A policy that
     // requires confinement and a kernel without Landlock fails here, before the socket binds.
-    let daemon = match daemon_config {
-        Some(config) => match innervate_rs::commands::start::prepare_with_config(&config) {
-            Ok(setup) => Some(setup),
-            Err(error) => return error.report().into(),
-        },
-        None => None,
+    let daemon = if is_daemon_start(&cli) {
+        match &host_config {
+            Some(config) => match innervate_rs::commands::start::prepare_with_config(config) {
+                Ok(setup) => Some(setup),
+                Err(error) => return error.report().into(),
+            },
+            None => {
+                return innervate_rs::commands::error::CliError::internal(
+                    "the daemon requires host configuration",
+                )
+                .report()
+                .into();
+            }
+        }
+    } else {
+        None
     };
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -73,14 +83,18 @@ fn main() -> ExitCode {
             .into();
         }
     };
-    runtime.block_on(innervate_rs::commands::dispatch::run(cli, daemon))
+    runtime.block_on(innervate_rs::commands::dispatch::run(
+        cli,
+        daemon,
+        host_config,
+    ))
 }
 
-/// Load the daemon's config once (`--config`, else the XDG default).
+/// Load the host's config once (`--config` for a daemon start, else the XDG default).
 ///
 /// The loader's errors are the CLI's config class (exit 3), even though the domain envelope only
 /// carries a generic internal code.
-fn load_daemon_config(cli: &Cli) -> Result<AppConfig, innervate_rs::commands::error::CliError> {
+fn load_host_config(cli: &Cli) -> Result<AppConfig, innervate_rs::commands::error::CliError> {
     let config_path = match &cli.command {
         Some(Command::Start(args)) => args.config.clone(),
         _ => None,
@@ -95,4 +109,9 @@ fn load_daemon_config(cli: &Cli) -> Result<AppConfig, innervate_rs::commands::er
 /// Whether this invocation serves the daemon (`start` or the hidden `--start` alias).
 fn is_daemon_start(cli: &Cli) -> bool {
     cli.start_flag || matches!(cli.command, Some(Command::Start(_)))
+}
+
+/// Whether this invocation is the in-process one-shot (`-p`, D25).
+fn is_oneshot(cli: &Cli) -> bool {
+    cli.oneshot.is_some()
 }

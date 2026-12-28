@@ -15,4 +15,5 @@ pub mod run_service;
 pub mod session;
 pub mod tool;
 pub mod transform;
+#[cfg(feature = "cli")]
 pub mod transport;

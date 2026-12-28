@@ -4,6 +4,7 @@
 
 pub mod accumulator;
 pub mod approval_bridge;
+#[cfg(feature = "cli")]
 pub mod client;
 pub mod containment;
 pub mod guarded;
@@ -11,6 +12,7 @@ pub mod module_builder;
 pub mod null;
 pub mod provider_map;
 pub mod run_loop;
+#[cfg(feature = "cli")]
 pub mod runtime;
 pub mod session;
 pub mod tools;

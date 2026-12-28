@@ -9,13 +9,31 @@ use crate::commands::start::DaemonSetup;
 use crate::commands::{Cli, Command, RunArgs};
 use crate::components::client::{ApprovalMode, Client};
 use crate::contracts::session::SessionStore;
+use crate::domain::config::AppConfig;
 use crate::domain::exit::Exit;
 use crate::domain::session::{SessionEntry, SessionEntryKind};
 use crate::facades::session_file::FileSessionStore;
 
 /// Route the parsed command. `daemon` carries the config/policy already loaded and the kernel
-/// boundary already applied by `main` (R15/D12); every non-daemon command ignores it.
-pub async fn run(cli: Cli, daemon: Option<DaemonSetup>) -> ExitCode {
+/// boundary already applied by `main` (R15/D12); `host_config` carries the config loaded for a
+/// daemon start or the `-p` one-shot (D25). Every other command ignores both.
+pub async fn run(
+    cli: Cli,
+    daemon: Option<DaemonSetup>,
+    host_config: Option<AppConfig>,
+) -> ExitCode {
+    if let Some(prompt) = cli.oneshot.clone() {
+        let config = match host_config {
+            Some(config) => config,
+            None => {
+                return finish(Err(CliError::internal(
+                    "the one-shot requires host configuration",
+                )));
+            }
+        };
+        return finish_run(crate::commands::oneshot::run(&config, &prompt, cli.json).await);
+    }
+
     if cli.start_flag {
         return finish(serve_daemon(daemon).await);
     }
@@ -153,7 +171,7 @@ fn announce_target(client: &Client) {
 ///
 /// `println!` panics on `EPIPE`, so `innervate replay … | head` would abort the process (D17:
 /// no panic points in orchestration). A consumer that stopped reading is not an error.
-fn out(line: impl AsRef<str>) -> Result<(), CliError> {
+pub(crate) fn out(line: impl AsRef<str>) -> Result<(), CliError> {
     use std::io::Write;
     let mut stdout = std::io::stdout();
     match writeln!(stdout, "{}", line.as_ref()) {

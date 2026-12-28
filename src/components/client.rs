@@ -354,7 +354,7 @@ impl Client {
     }
 }
 
-fn exit_for_terminal(kind: &RunEventKind) -> Exit {
+pub(crate) fn exit_for_terminal(kind: &RunEventKind) -> Exit {
     match kind {
         RunEventKind::RunFinished { .. } => Exit::Ok,
         RunEventKind::RunFailed { error } => error.exit(),
@@ -363,7 +363,7 @@ fn exit_for_terminal(kind: &RunEventKind) -> Exit {
     }
 }
 
-fn render_human(kind: &RunEventKind) {
+pub(crate) fn render_human(kind: &RunEventKind) {
     match kind {
         RunEventKind::TextDelta { text } => {
             print!("{text}");

@@ -7,6 +7,7 @@
 pub mod banner;
 pub mod dispatch;
 pub mod error;
+pub mod oneshot;
 pub mod start;
 
 use clap::{Parser, Subcommand};
@@ -32,6 +33,10 @@ pub struct Cli {
     /// Prompt to run (when no subcommand is given, this is a `run`).
     #[arg(value_name = "PROMPT")]
     pub prompt: Option<String>,
+
+    /// Run one prompt in-process (one-shot), render, and exit — no daemon, no socket (D25).
+    #[arg(short = 'p', long = "prompt", value_name = "TEXT")]
+    pub oneshot: Option<String>,
 
     #[command(subcommand)]
     pub command: Option<Command>,

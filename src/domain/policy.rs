@@ -129,6 +129,7 @@ impl ResourceLimits {
 /// filesystem resource to those roots (absolute paths; a relative root never matches a
 /// canonical resource, so it denies — fail closed).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PolicySnapshot {
     #[serde(default)]
     pub read_only: bool,

@@ -11,7 +11,6 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 
 use futures_util::stream;
 use serde_json::{json, Value};
@@ -19,15 +18,22 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::policy::Policy;
 use crate::contracts::provider::{Provider, ProviderEvent, ProviderIdentity, ProviderStream};
-use crate::contracts::tool::Tool;
 use crate::contracts::transform::Transform;
 use crate::domain::effect::Effect;
-use crate::domain::error::{Error, ErrorCode};
+use crate::domain::error::Error;
 use crate::domain::event::StopReason;
 use crate::domain::message::MessageContent;
 use crate::domain::policy::{PolicyDecision, PolicySnapshot};
 use crate::domain::request::ModelRequest;
+
+#[cfg(feature = "demo")]
+use crate::contracts::tool::Tool;
+#[cfg(feature = "demo")]
+use crate::domain::error::ErrorCode;
+#[cfg(feature = "demo")]
 use crate::domain::tool::{ToolArguments, ToolCatalog, ToolId};
+#[cfg(feature = "demo")]
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // DemoProvider — a deterministic, prompt-driven script.
@@ -107,6 +113,7 @@ fn script(request: &ModelRequest) -> Vec<ProviderEvent> {
         ];
     }
 
+    #[cfg(feature = "demo")]
     if let Some(rest) = directive.strip_prefix("TOOLS ") {
         // A multi-call turn: declared order is the array order, ids are unique per position.
         let entries: Vec<Value> = serde_json::from_str(rest).unwrap_or_default();
@@ -149,6 +156,7 @@ fn script(request: &ModelRequest) -> Vec<ProviderEvent> {
         return events;
     }
 
+    #[cfg(feature = "demo")]
     if let Some(rest) = directive.strip_prefix("TOOL ") {
         let (name, args) = rest.split_once(' ').unwrap_or((rest, "{}"));
         let arguments: Value = serde_json::from_str(args).unwrap_or_else(|_| json!({}));
@@ -223,234 +231,243 @@ impl Transform for DemoTransform {
 // ---------------------------------------------------------------------------
 
 /// Build the demo catalogue the daemon exposes to the model.
-pub fn demo_catalog() -> ToolCatalog {
-    ToolCatalog::new()
-        .with(Arc::new(EchoTool::new()) as Arc<dyn Tool>)
-        .with(Arc::new(SecretTool::new()) as Arc<dyn Tool>)
-        .with(Arc::new(SlowTool::new()) as Arc<dyn Tool>)
-        .with(Arc::new(SpawnTool::new()) as Arc<dyn Tool>)
-}
+#[cfg(feature = "demo")]
+mod demo_tools {
+    use super::*;
 
-struct EchoTool {
-    id: ToolId,
-}
-struct SecretTool {
-    id: ToolId,
-}
-struct SlowTool {
-    id: ToolId,
-}
-struct SpawnTool {
-    id: ToolId,
-}
+    /// Build the demo catalogue the daemon exposes to the model.
+    pub fn demo_catalog() -> ToolCatalog {
+        ToolCatalog::new()
+            .with(Arc::new(EchoTool::new()) as Arc<dyn Tool>)
+            .with(Arc::new(SecretTool::new()) as Arc<dyn Tool>)
+            .with(Arc::new(SlowTool::new()) as Arc<dyn Tool>)
+            .with(Arc::new(SpawnTool::new()) as Arc<dyn Tool>)
+    }
 
-impl EchoTool {
-    fn new() -> Self {
-        Self {
-            id: ToolId::new("demo.echo"),
-        }
+    struct EchoTool {
+        id: ToolId,
     }
-}
+    struct SecretTool {
+        id: ToolId,
+    }
+    struct SlowTool {
+        id: ToolId,
+    }
+    struct SpawnTool {
+        id: ToolId,
+    }
 
-impl SecretTool {
-    fn new() -> Self {
-        Self {
-            id: ToolId::new("demo.secret"),
-        }
-    }
-}
-
-impl SlowTool {
-    fn new() -> Self {
-        Self {
-            id: ToolId::new("demo.slow"),
-        }
-    }
-}
-
-impl SpawnTool {
-    fn new() -> Self {
-        Self {
-            id: ToolId::new("demo.spawn"),
-        }
-    }
-}
-
-fn read_only_object_schema(props: Value) -> Value {
-    json!({ "type": "object", "properties": props })
-}
-
-impl Tool for EchoTool {
-    fn id(&self) -> &ToolId {
-        &self.id
-    }
-    fn name(&self) -> &str {
-        "echo"
-    }
-    fn description(&self) -> &str {
-        "demo tool: echo the `msg` argument back (note-03 stand-in)"
-    }
-    fn effect(&self) -> Effect {
-        Effect::read_only()
-    }
-    fn input_schema(&self) -> Value {
-        read_only_object_schema(json!({ "msg": { "type": "string" } }))
-    }
-    fn execute<'a>(
-        &'a self,
-        args: &'a ToolArguments,
-        _limits: &crate::domain::policy::ResourceLimits,
-        _cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let msg = args.as_value().get("msg").cloned().unwrap_or(json!(null));
-            Ok(json!({ "echo": msg }))
-        })
-    }
-}
-
-impl Tool for SecretTool {
-    fn id(&self) -> &ToolId {
-        &self.id
-    }
-    fn name(&self) -> &str {
-        "secret"
-    }
-    fn description(&self) -> &str {
-        "demo tool: returns a secret value the transform must redact (note-03 stand-in)"
-    }
-    fn effect(&self) -> Effect {
-        Effect::read_only()
-    }
-    fn input_schema(&self) -> Value {
-        read_only_object_schema(json!({}))
-    }
-    fn execute<'a>(
-        &'a self,
-        _args: &'a ToolArguments,
-        _limits: &crate::domain::policy::ResourceLimits,
-        _cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
-        Box::pin(async move { Ok(json!({ "secret": "s3cr3t-value-never-leak" })) })
-    }
-}
-
-impl Tool for SlowTool {
-    fn id(&self) -> &ToolId {
-        &self.id
-    }
-    fn name(&self) -> &str {
-        "slow"
-    }
-    fn description(&self) -> &str {
-        "demo tool: sleep `ms` milliseconds, then return (note-03 stand-in)"
-    }
-    fn effect(&self) -> Effect {
-        Effect::read_only()
-    }
-    fn input_schema(&self) -> Value {
-        read_only_object_schema(json!({ "ms": { "type": "number" } }))
-    }
-    fn execute<'a>(
-        &'a self,
-        args: &'a ToolArguments,
-        _limits: &crate::domain::policy::ResourceLimits,
-        cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let ms = args
-                .as_value()
-                .get("ms")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            tokio::select! {
-                _ = tokio::time::sleep(std::time::Duration::from_millis(ms)) => {
-                    Ok(json!({ "slept": ms }))
-                }
-                _ = cancel.cancelled() => Err(Error::new(ErrorCode::Cancelled)),
+    impl EchoTool {
+        fn new() -> Self {
+            Self {
+                id: ToolId::new("demo.echo"),
             }
-        })
+        }
     }
-}
 
-impl Tool for SpawnTool {
-    fn id(&self) -> &ToolId {
-        &self.id
+    impl SecretTool {
+        fn new() -> Self {
+            Self {
+                id: ToolId::new("demo.secret"),
+            }
+        }
     }
-    fn name(&self) -> &str {
-        "spawn"
-    }
-    fn description(&self) -> &str {
-        "demo tool: spawn a child that spawns a grandchild, writing the grandchild pid to \
-         `pid_file`; on cancel, kills the whole process group (note-03 stand-in)"
-    }
-    fn effect(&self) -> Effect {
-        Effect::write()
-    }
-    fn input_schema(&self) -> Value {
-        read_only_object_schema(json!({ "pid_file": { "type": "string" } }))
-    }
-    fn execute<'a>(
-        &'a self,
-        args: &'a ToolArguments,
-        _limits: &crate::domain::policy::ResourceLimits,
-        cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let pid_file = args
-                .as_value()
-                .get("pid_file")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    Error::with_detail(
-                        ErrorCode::ToolInvalidInput,
-                        json!({ "reason": "missing pid_file" }),
-                    )
-                })?
-                .to_string();
 
-            let mut cmd = tokio::process::Command::new("sh");
-            cmd.arg("-c")
-                .arg(format!("sleep 100 & echo $! > \"{pid_file}\"; wait"));
-            cmd.process_group(0);
-            cmd.stdin(std::process::Stdio::null());
-            cmd.stdout(std::process::Stdio::null());
-            cmd.stderr(std::process::Stdio::null());
+    impl SlowTool {
+        fn new() -> Self {
+            Self {
+                id: ToolId::new("demo.slow"),
+            }
+        }
+    }
 
-            let mut child = cmd.spawn().map_err(|e| {
-                Error::with_detail(
-                    ErrorCode::ToolFailed,
-                    json!({ "reason": "spawn_failed", "error": e.to_string() }),
-                )
-            })?;
-            let pid = child.id().ok_or_else(|| {
-                Error::with_detail(ErrorCode::ToolFailed, json!({ "reason": "no_pid" }))
-            })?;
+    impl SpawnTool {
+        fn new() -> Self {
+            Self {
+                id: ToolId::new("demo.spawn"),
+            }
+        }
+    }
 
-            let kill_group = async {
-                cancel.cancelled().await;
-                // Kill the whole process group (the grandchild included) — R16's process-
-                // group termination, exercised here by a test double.
-                unsafe {
-                    libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+    fn read_only_object_schema(props: Value) -> Value {
+        json!({ "type": "object", "properties": props })
+    }
+
+    impl Tool for EchoTool {
+        fn id(&self) -> &ToolId {
+            &self.id
+        }
+        fn name(&self) -> &str {
+            "echo"
+        }
+        fn description(&self) -> &str {
+            "demo tool: echo the `msg` argument back (note-03 stand-in)"
+        }
+        fn effect(&self) -> Effect {
+            Effect::read_only()
+        }
+        fn input_schema(&self) -> Value {
+            read_only_object_schema(json!({ "msg": { "type": "string" } }))
+        }
+        fn execute<'a>(
+            &'a self,
+            args: &'a ToolArguments,
+            _limits: &crate::domain::policy::ResourceLimits,
+            _cancel: CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
+            Box::pin(async move {
+                let msg = args.as_value().get("msg").cloned().unwrap_or(json!(null));
+                Ok(json!({ "echo": msg }))
+            })
+        }
+    }
+
+    impl Tool for SecretTool {
+        fn id(&self) -> &ToolId {
+            &self.id
+        }
+        fn name(&self) -> &str {
+            "secret"
+        }
+        fn description(&self) -> &str {
+            "demo tool: returns a secret value the transform must redact (note-03 stand-in)"
+        }
+        fn effect(&self) -> Effect {
+            Effect::read_only()
+        }
+        fn input_schema(&self) -> Value {
+            read_only_object_schema(json!({}))
+        }
+        fn execute<'a>(
+            &'a self,
+            _args: &'a ToolArguments,
+            _limits: &crate::domain::policy::ResourceLimits,
+            _cancel: CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
+            Box::pin(async move { Ok(json!({ "secret": "s3cr3t-value-never-leak" })) })
+        }
+    }
+
+    impl Tool for SlowTool {
+        fn id(&self) -> &ToolId {
+            &self.id
+        }
+        fn name(&self) -> &str {
+            "slow"
+        }
+        fn description(&self) -> &str {
+            "demo tool: sleep `ms` milliseconds, then return (note-03 stand-in)"
+        }
+        fn effect(&self) -> Effect {
+            Effect::read_only()
+        }
+        fn input_schema(&self) -> Value {
+            read_only_object_schema(json!({ "ms": { "type": "number" } }))
+        }
+        fn execute<'a>(
+            &'a self,
+            args: &'a ToolArguments,
+            _limits: &crate::domain::policy::ResourceLimits,
+            cancel: CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
+            Box::pin(async move {
+                let ms = args
+                    .as_value()
+                    .get("ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(ms)) => {
+                        Ok(json!({ "slept": ms }))
+                    }
+                    _ = cancel.cancelled() => Err(Error::new(ErrorCode::Cancelled)),
                 }
-            };
+            })
+        }
+    }
 
-            tokio::select! {
-                status = child.wait() => {
-                    match status {
-                        Ok(_) => Ok(json!({ "spawned": true })),
-                        Err(e) => Err(Error::with_detail(
-                            ErrorCode::ToolFailed,
-                            json!({ "reason": "wait_failed", "error": e.to_string() }),
-                        )),
+    impl Tool for SpawnTool {
+        fn id(&self) -> &ToolId {
+            &self.id
+        }
+        fn name(&self) -> &str {
+            "spawn"
+        }
+        fn description(&self) -> &str {
+            "demo tool: spawn a child that spawns a grandchild, writing the grandchild pid to \
+         `pid_file`; on cancel, kills the whole process group (note-03 stand-in)"
+        }
+        fn effect(&self) -> Effect {
+            Effect::write()
+        }
+        fn input_schema(&self) -> Value {
+            read_only_object_schema(json!({ "pid_file": { "type": "string" } }))
+        }
+        fn execute<'a>(
+            &'a self,
+            args: &'a ToolArguments,
+            _limits: &crate::domain::policy::ResourceLimits,
+            cancel: CancellationToken,
+        ) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send + 'a>> {
+            Box::pin(async move {
+                let pid_file = args
+                    .as_value()
+                    .get("pid_file")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| {
+                        Error::with_detail(
+                            ErrorCode::ToolInvalidInput,
+                            json!({ "reason": "missing pid_file" }),
+                        )
+                    })?
+                    .to_string();
+
+                let mut cmd = tokio::process::Command::new("sh");
+                cmd.arg("-c")
+                    .arg(format!("sleep 100 & echo $! > \"{pid_file}\"; wait"));
+                cmd.process_group(0);
+                cmd.stdin(std::process::Stdio::null());
+                cmd.stdout(std::process::Stdio::null());
+                cmd.stderr(std::process::Stdio::null());
+
+                let mut child = cmd.spawn().map_err(|e| {
+                    Error::with_detail(
+                        ErrorCode::ToolFailed,
+                        json!({ "reason": "spawn_failed", "error": e.to_string() }),
+                    )
+                })?;
+                let pid = child.id().ok_or_else(|| {
+                    Error::with_detail(ErrorCode::ToolFailed, json!({ "reason": "no_pid" }))
+                })?;
+
+                let kill_group = async {
+                    cancel.cancelled().await;
+                    // Kill the whole process group (the grandchild included) — R16's process-
+                    // group termination, exercised here by a test double.
+                    unsafe {
+                        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                    }
+                };
+
+                tokio::select! {
+                    status = child.wait() => {
+                        match status {
+                            Ok(_) => Ok(json!({ "spawned": true })),
+                            Err(e) => Err(Error::with_detail(
+                                ErrorCode::ToolFailed,
+                                json!({ "reason": "wait_failed", "error": e.to_string() }),
+                            )),
+                        }
+                    }
+                    _ = kill_group => {
+                        let _ = child.wait().await;
+                        Err(Error::new(ErrorCode::Cancelled))
                     }
                 }
-                _ = kill_group => {
-                    let _ = child.wait().await;
-                    Err(Error::new(ErrorCode::Cancelled))
-                }
-            }
-        })
+            })
+        }
     }
 }
+
+#[cfg(feature = "demo")]
+pub use demo_tools::demo_catalog;

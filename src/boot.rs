@@ -40,11 +40,16 @@ use crate::components::null::{
 };
 use crate::components::provider_map::ProviderMap;
 use crate::components::run_loop::RunLoop;
+#[cfg(feature = "cli")]
 use crate::components::runtime::{Runtime, RuntimeWiring};
 use crate::components::session::MemorySession;
+#[cfg(feature = "cli")]
 use crate::components::tools::expert::expert_tools;
+#[cfg(feature = "cli")]
 use crate::components::tools::fs::fs_tools;
+#[cfg(feature = "cli")]
 use crate::components::tools::http::http_tools;
+#[cfg(feature = "cli")]
 use crate::components::tools::process_tools;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
@@ -64,7 +69,9 @@ use crate::domain::error::Error;
 use crate::facades::clock::SystemClock;
 use crate::facades::config::FileConfig;
 use crate::facades::confinement::LandlockConfinement;
-use crate::facades::demo::{demo_catalog, DemoProvider, DemoTransform, SnapshotPolicy};
+#[cfg(feature = "demo")]
+use crate::facades::demo::demo_catalog;
+use crate::facades::demo::{DemoProvider, DemoTransform, SnapshotPolicy};
 use crate::facades::diagnostics::StderrDiagnostics;
 use crate::facades::fs::RealFs;
 use crate::facades::network::RealNetwork;
@@ -279,37 +286,55 @@ pub fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
     );
 
     // --- the published tool catalogue -------------------------------------
+    //
+    // D25: only the CLI host surface exposes a daemon tool catalogue; the engine build stops at
+    // the contracts. D26: the demo stand-ins are compiled in only with the `demo` feature.
 
-    // The demo stand-ins stay registered (the black-box suite asserts them) beside the real
-    // narrow `fs.*` family and the process-backed pair (R12).
-    let mut tools = demo_catalog();
-    for tool in fs_tools(Arc::clone(&fs), temp_root) {
-        tools = tools.with(tool);
-    }
-    for tool in process_tools(Arc::clone(&process)) {
-        tools = tools.with(tool);
-    }
-    for tool in http_tools(Arc::clone(&network)) {
-        tools = tools.with(tool);
-    }
-    // D10/R31: every configured `[[expert]]` profile becomes one `expert.<name>` tool in the
-    // published catalogue. The host authored its charter, model and caps; the tool itself has no
-    // authority beyond the single provider request.
-    for tool in expert_tools(&config.experts, Arc::clone(&provider)) {
-        tools = tools.with(tool);
+    #[cfg(feature = "cli")]
+    {
+        let mut tools = {
+            #[cfg(feature = "demo")]
+            {
+                demo_catalog()
+            }
+            #[cfg(not(feature = "demo"))]
+            {
+                crate::domain::tool::ToolCatalog::new()
+            }
+        };
+        for tool in fs_tools(Arc::clone(&fs), temp_root) {
+            tools = tools.with(tool);
+        }
+        for tool in process_tools(Arc::clone(&process)) {
+            tools = tools.with(tool);
+        }
+        for tool in http_tools(Arc::clone(&network)) {
+            tools = tools.with(tool);
+        }
+        // D10/R31: every configured `[[expert]]` profile becomes one `expert.<name>` tool in the
+        // published catalogue. The host authored its charter, model and caps; the tool itself has
+        // no authority beyond the single provider request.
+        for tool in expert_tools(&config.experts, Arc::clone(&provider)) {
+            tools = tools.with(tool);
+        }
+
+        let runtime = Runtime::new(RuntimeWiring {
+            run_service: Arc::clone(&run_service),
+            approvals: Arc::clone(&approvals),
+            tools,
+            instance_id: crate::facades::random::hex(8),
+            confinement: Arc::clone(&confinement),
+            sessions: Arc::clone(&session_store),
+            modules: Arc::clone(&status),
+            diagnostics: Arc::clone(&diagnostics),
+        });
+        app::register(runtime);
     }
 
-    let runtime = Runtime::new(RuntimeWiring {
-        run_service: Arc::clone(&run_service),
-        approvals: Arc::clone(&approvals),
-        tools,
-        instance_id: crate::facades::random::hex(8),
-        confinement: Arc::clone(&confinement),
-        sessions: Arc::clone(&session_store),
-        modules: Arc::clone(&status),
-        diagnostics: Arc::clone(&diagnostics),
-    });
-    app::register(runtime);
+    // D25: without the CLI host surface these modules are still constructed and registered as
+    // engine contracts; they simply have no daemon runtime consuming them.
+    #[cfg(not(feature = "cli"))]
+    let _ = (&process, &network, &confinement, &approvals, &run_service);
 
     // The construction record, for the daemon's start to log. `runtime.status` reports the live
     // roster (`ModuleStatus`), which also reflects later retirements.
@@ -379,6 +404,7 @@ mod tests {
         assert!(app::get::<Arc<dyn RunService>>().is_ok());
         assert!(app::get::<Arc<dyn ApprovalSource>>().is_ok());
         assert!(app::get::<Arc<dyn ApprovalRegistry>>().is_ok());
+        #[cfg(feature = "cli")]
         assert!(app::get::<Runtime>().is_ok());
         assert!(app::get::<Arc<dyn Diagnostics>>().is_ok());
         assert!(app::get::<Arc<ModuleStatus>>().is_ok());
@@ -471,6 +497,7 @@ mod tests {
 
     #[test]
     fn tools_list_publishes_an_experts_charter_and_not_for_clause() {
+        use crate::components::tools::expert::expert_tools;
         use crate::domain::expert::ExpertProfile;
         use crate::domain::request::ModelSelection;
 

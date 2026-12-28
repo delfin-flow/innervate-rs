@@ -46,16 +46,16 @@ test:
     #!/usr/bin/env bash
     set -euo pipefail
     if command -v cargo-nextest >/dev/null 2>&1; then
-        cargo nextest run
+        cargo nextest run --features cli,demo
     else
         echo "note: cargo-nextest not found — falling back to 'cargo test'." >&2
         echo "      install it with: cargo install cargo-nextest --locked" >&2
-        cargo test
+        cargo test --features cli,demo
     fi
 
-# Build with the locked dependency set.
+# Build with the locked dependency set (the CLI host surface + demo stand-ins; D25/D26).
 build:
-    cargo build --locked
+    cargo build --locked --features cli,demo
 
 # --- integration -------------------------------------------------------------
 
@@ -64,9 +64,11 @@ build:
 # directory, so neither overwrites the other. Nothing is skipped: every suite in the package runs.
 # First run only: pnpm --dir tests/integration install
 integration: build
-    cargo build --locked --features provider-genai --target-dir target/genai
+    cargo build --locked --features cli,demo,provider-genai --target-dir target/genai
+    cargo build --locked --features cli --target-dir target/nodemo
     INNERVATE_BIN="$(pwd)/target/debug/innervate" \
     INNERVATE_PROVIDER_BIN="$(pwd)/target/genai/debug/innervate" \
+    INNERVATE_NODEMO_BIN="$(pwd)/target/nodemo/debug/innervate" \
     pnpm --dir tests/integration test
 
 # The focused agentic-loop run: only the suites that drive the scripted local model server
@@ -75,4 +77,5 @@ integration: build
 integration-llm: integration
     INNERVATE_BIN="$(pwd)/target/debug/innervate" \
     INNERVATE_PROVIDER_BIN="$(pwd)/target/genai/debug/innervate" \
+    INNERVATE_NODEMO_BIN="$(pwd)/target/nodemo/debug/innervate" \
     pnpm --dir tests/integration vitest run src/provider

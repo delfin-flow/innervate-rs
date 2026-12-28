@@ -17,6 +17,7 @@ pub mod expert;
 pub mod message;
 pub mod policy;
 pub mod pricing;
+#[cfg(feature = "cli")]
 pub mod protocol;
 pub mod provider_limit;
 pub mod request;
