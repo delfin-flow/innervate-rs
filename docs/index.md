@@ -58,6 +58,7 @@ that amends any of them.
 | D25 | the crate is the engine; the binary is a thin host (embed · one-shot · serve); CLI/serve is feature-gated out of the library |
 | D26 | demo tools are a feature, absent from production builds |
 | D27 | configuration is strict: unknown keys fail loudly (exit 3) |
+| D28 | MCP is an edge adapter (`mcp` feature): import `[[mcp_server]]` tools as `mcp.<server>.<tool>`, export via `innervate mcp serve`; loop unchanged |
 
 ## reference.md
 

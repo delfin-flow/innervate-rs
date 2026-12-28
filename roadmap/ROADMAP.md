@@ -30,14 +30,15 @@ D20–D22), **S8** made provider limits a recoverable state with a bounded cance
 with integer host-owned pricing (`spend_limit`/`budget_unenforceable`, D24). **S10a** split the
 crate into engine plus opt-in surfaces (`cli`/`demo`/`provider-genai`, default features empty,
 D25/D26), made config strict (`deny_unknown_fields`, D27), and added `-p` one-shot; **S10b** added
-the CI workflow running the full gate on push/PR and cleaned up the roadmap and docs.
+the CI workflow running the full gate on push/PR and cleaned up the roadmap and docs. **S11**
+re-added and enforced R25's resource budgets — cumulative byte caps at the turn boundary and
+subprocess CPU/memory rlimits in the process supervisor.
 
 The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **274 Rust tests**),
-`just panic-free`, and `just integration` (TypeScript, 25 files / **123 tests**). Remaining
-backlog: **S11** — R25 resource budgets (turn-boundary byte caps, subprocess CPU/memory rlimits,
-typed `budget_exceeded`); **S12** — opt-in live provider smoke on a `:free` model (`just live`,
-never part of the gate); **S13** — feature-gated MCP edge adapter over `rmcp` (publish + consume,
-loop stays MCP-agnostic).
+`just panic-free`, and `just integration` (TypeScript, 26 files / **128 tests**). Remaining
+backlog: **S12** — opt-in live provider smoke on a `:free` model (`just live`, never part of the
+gate); **S13** — feature-gated MCP edge adapter over `rmcp` (publish + consume, loop stays
+MCP-agnostic).
 
 ## Story cards
 
@@ -63,7 +64,7 @@ loop stays MCP-agnostic).
 | ✅ | S9 — Host-side spend limits (token and price budgets) | host-configured `max_total_tokens` and `max_cost_micros` caps enforced against provider-reported usage at the turn boundary, with a host-owned per-model price table (integer micro-units, no floats); a spent cap is a typed terminal, never `internal`; resolve or remove the declared-but-unenforced budget fields | scripted-server usage fixture stops a run mid-cursor on the token cap and on the cost cap; missing usage under a set cap fails closed; session log records totals and the cap; `just check` and `just integration` green |
 | ✅ | S10a — Production readiness: surfaces + strict config + `-p` | `cli`/`demo` feature split (D25/D26), strict config (D27), `-p` one-shot, production-readiness integration tests (strict config, `-p`, feature split) | `just check` + `just integration` green on all three binary builds; engine build omits serve/demo; `-p` runs with no daemon; unknown key → exit 3 |
 | ✅ | S10b — Production readiness: CI + docs | CI workflow on push/PR (R29, `cargo-nextest`); README/quick-start with a real-provider + `[pricing]` example; roadmap/docs cleanup (S7 card + followup log, current-state rewrite, follow-up drift) | CI runs the full gate on push; README quick-start reflects the engine + surfaces model; roadmap has no S7 gap and fresh counts |
-| ⬜ | S11 — R25 resource budgets (bytes, subprocess CPU/memory) | `max_bytes_in`/`max_bytes_out` enforced at the turn boundary; `max_subprocess_cpu_ms`/`max_subprocess_memory_bytes` as rlimits in the process supervisor; typed `budget_exceeded` terminal + session entries | scripted-server byte-budget fixture stops the run before the next request; a subprocess under a memory/CPU rlimit is refused or terminated and reaped; `just check` + `just integration` green |
+| ✅ | S11 — R25 resource budgets (bytes, subprocess CPU/memory) | `max_bytes_in`/`max_bytes_out` enforced at the turn boundary; `max_subprocess_cpu_ms`/`max_subprocess_memory_bytes` as rlimits in the process supervisor; typed `budget_exceeded` terminal + session entries | scripted-server byte-budget fixture stops the run before the next request; a subprocess under a memory/CPU rlimit is refused or terminated and reaped; `just check` + `just integration` green |
 | ⬜ | S12 — Live provider smoke (OpenRouter free tier) | opt-in `just live` target gated on a key, never part of `just check`/`just integration`; happy path + real usage counters + a spend-cap exercise against a `:free` model | skips (not fails) without a key; exit 0 and provider-reported usage on a real endpoint; spend cap behaves against real usage |
 | ⬜ | S13 — MCP edge adapter (R19) | feature-gated MCP server (publish registered tools) and client (consume external tools) over `rmcp`; the loop stays MCP-agnostic (it only knows `Tool`); stdio integration test in the TS suite | a scripted MCP round-trip passes; MCP lifecycle never shapes run state; `just check` + `just integration` green |
 
@@ -92,6 +93,9 @@ are a separate, private artifact referenced by stem only.
 | `16-s7-agentic-loop-suite.md` | S7 — scripted local model server driving the real `genai` adapter, 12 sandboxed scenarios, D20–D22 fixes |
 | `17-s8-provider-limits.md` | S8 — provider limits as a recoverable state, `provider_limited`/exit 10, bounded cancellable wait, session/event records (D23) |
 | `18-s9-spend-limits.md` | S9 — host-side token/cost caps at the turn boundary, host-owned integer pricing, `spend_limit`/`budget_unenforceable` (D24) |
+| `19-s10a-surfaces-strict-config.md` | S10a — `cli`/`demo` feature split, strict config (D27), `-p` one-shot |
+| `20-s10b-ci-and-docs.md` | S10b — CI workflow (R29), roadmap/docs cleanup |
+| `21-s11-resource-budgets.md` | S11 — R25 byte budgets at the turn boundary, subprocess CPU/memory rlimits |
 
 The model notes for S4f–S6c ran in order (stems):
 `…-06-flash-innervate-s4f-approval-cli` (delivered),
@@ -102,22 +106,23 @@ The model notes for S4f–S6c ran in order (stems):
 `2026-12-01-11-flash-innervate-s6b-module-containment` (delivered),
 `2026-12-01-12-flash-innervate-s6c-boot-phases` (delivered).
 
-The S10a/S10b model notes are delivered (`…-01-flash-innervate-s10a-production-readiness`,
-`…-02-flash-innervate-s10b-ci-and-docs`). No model note remains queued for the delivered set;
-queued next (stems, run order) are the S11 notes:
-`2026-12-28-03-flash-innervate-s11-r25-resource-budgets-tests` (S11 tests, red-first) and
-`2026-12-28-04-flash-innervate-s11-r25-resource-budgets` (S11 implementation).
+The S10a/S10b/S11 model notes are delivered (`…-01-…-s10a-production-readiness`,
+`…-02-…-s10b-ci-and-docs`, `…-03-…-s11-r25-resource-budgets-tests`, `…-04-…-s11-r25-resource-budgets`).
+No model note remains queued for the delivered set; queued next (stems, run order) are the S12/S13
+notes: `2026-12-28-05-flash-innervate-s12-live-smoke` (S12 opt-in live suite),
+`2026-12-28-06-flash-innervate-s13-mcp-tests` (S13 red-first tests) and
+`2026-12-28-07-flash-innervate-s13-mcp-adapter` (S13 implementation).
 
 ## Test coverage
 
 `tests/integration` (pnpm + Vitest, black-box against the built binary) now covers every capability
-family end to end — **25 files / 123 tests**: cli, daemon lifecycle, run/streaming, protocol,
+family end to end — **26 files / 128 tests**: cli, daemon lifecycle, run/streaming, protocol,
 protocol edges (truncated body, unknown method, attach beyond the end, seq contiguity, concurrent
-runs, frame boundary), approvals, fs, process/reaping, `tools --policy-profile`, budgets and
-deadlines, experts, tools over the daemon, cancellation semantics, session depth (replay with tool
+runs, frame boundary), approvals, fs, process/reaping, subprocess rlimits, `tools --policy-profile`,
+budgets and deadlines, experts, tools over the daemon, cancellation semantics, session depth (replay with tool
 records, corrupt tail vs middle), configuration precedence and strict-config refusals, `-p`
-one-shot, the feature-split no-demo binary, plus the agentic-loop provider-limit and spend-limit
-scenarios. The Rust side stays the contract lock (**274 tests**).
+one-shot, the feature-split no-demo binary, plus the agentic-loop provider-limit, spend-limit and
+byte-budget scenarios. The Rust side stays the contract lock (**274 tests**).
 
 Findings from writing that suite, all fixed in the same change:
 

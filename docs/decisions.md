@@ -5,6 +5,41 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D28 — MCP is an edge adapter: import MCP tools, export innervate tools, loop unchanged
+
+- **Date:** 2026-12-28 · **Status:** accepted (test contract; implementation follows)
+- **Decision:** MCP (R19) is an optional edge adapter behind a Cargo feature **`mcp`** (optional
+  `rmcp` dependency; default features stay `[]`). The loop, `contracts/` and `domain/` stay
+  MCP-free: the loop only knows `Tool`, and MCP lifecycle never shapes run state.
+  1. **Import (client).** Config `[[mcp_server]]` (strict schema, D27):
+     `name` (`[a-z0-9-]+` catalog prefix), `command` (argv[0], spawned directly — never through a
+     shell), `args` (optional, default `[]`). At boot each server is started over stdio,
+     `initialize` + `tools/list`; each advertised tool is registered as a normal `Tool` named
+     `mcp.<server>.<tool>`, with the MCP description and `inputSchema`, declaring the
+     conservative effect (read-write, external network, not idempotent). Policy gates it by that
+     name like any tool (approvals apply as usual). Execution sends MCP `tools/call`; success
+     returns `{"content":[<MCP content items verbatim>]}`; an MCP `isError` result is a typed
+     `tool_failed` with detail `{"kind":"mcp_tool_error"}`. A server that fails to start,
+     list, or dies is logged and its tools are absent (or fail closed) — never a daemon crash
+     (D17); the adapter owns the child process and kills/reaps it on stop.
+  2. **Export (server).** `innervate mcp serve [--policy-profile <path>]` (needs `cli` + `mcp`): a
+     stdio MCP server publishing the registered innervate tools. `tools/list` mirrors
+     `innervate tools` (narrowed by the profile when supplied); `tools/call` runs the tool through
+     validation, the host policy (policy from `--policy-profile` or config `policy_profile_path`),
+     the real supervisors and the transform; with no interactive client an approval-gated call
+     fails closed (`approval_required`). Success returns the transformed JSON result as MCP text
+     content; failures return MCP `isError: true` with the innervate error code
+     (`policy_denied`, `tool_failed`, …) in the text. `mcp serve` starts no daemon/socket and no
+     run loop.
+- **Why:** MCP is the standard edge protocol for tool exchange, but using MCP types internally
+  would import an external lifecycle into the engine's contracts. Wrapping it as a `Tool` (import)
+  and reading the registered catalogue out (export) keeps the loop, policy and budget paths
+  exactly the ones already tested.
+- **What it forecloses:** MCP types in `contracts/`/`domain/`; MCP server lifecycle in the run
+  loop or daemon state; a shell-spawned MCP server; MCP as the internal tool representation.
+
+---
+
 ## D27 — Configuration is strict: unknown keys fail loudly
 
 - **Date:** 2026-12-28 · **Status:** accepted
