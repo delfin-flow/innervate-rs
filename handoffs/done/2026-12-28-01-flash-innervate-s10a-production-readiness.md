@@ -94,3 +94,5 @@ Implemented S10a (D25–D27) in /development/innervate:
   notes (their frontmatter carries the absolute project path).
 - Output location: /development/innervate (feature commit `feat(cli): feature-split cli/demo,
   strict config, -p one-shot (S10a, D25-D27)`).
+
+Usage: 4946236 tokens total; $0.116592

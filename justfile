@@ -59,22 +59,22 @@ build:
 
 # --- integration -------------------------------------------------------------
 
-# The whole black-box suite (R28). Two binaries are built because the agentic-loop tests drive the
-# REAL provider adapter: the default build (demo provider) and a feature build in its own target
-# directory, so neither overwrites the other. Nothing is skipped: every suite in the package runs.
-# First run only: pnpm --dir tests/integration install
-integration: build
+# The three binaries the black-box suite drives (demo, genai, no-demo); shared by both integration recipes.
+build-integration: build
     cargo build --locked --features cli,demo,provider-genai --target-dir target/genai
     cargo build --locked --features cli --target-dir target/nodemo
+
+# The whole black-box suite (R28) — nothing skipped. First run only: pnpm --dir tests/integration install
+integration: build-integration
     INNERVATE_BIN="$(pwd)/target/debug/innervate" \
     INNERVATE_PROVIDER_BIN="$(pwd)/target/genai/debug/innervate" \
     INNERVATE_NODEMO_BIN="$(pwd)/target/nodemo/debug/innervate" \
     pnpm --dir tests/integration test
 
 # The focused agentic-loop run: only the suites that drive the scripted local model server
-# (tests/integration/{server,scenarios,src/provider}). Use it while working on that seam; the
-# full gate above already includes them.
-integration-llm: integration
+# (tests/integration/{server,scenarios,src/provider}). Builds the same three binaries as the full
+# gate, then runs just that directory — no duplicate full run.
+integration-llm: build-integration
     INNERVATE_BIN="$(pwd)/target/debug/innervate" \
     INNERVATE_PROVIDER_BIN="$(pwd)/target/genai/debug/innervate" \
     INNERVATE_NODEMO_BIN="$(pwd)/target/nodemo/debug/innervate" \
