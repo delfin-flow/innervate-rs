@@ -68,3 +68,5 @@ Delivered S10b in /development/innervate (commit `chore: CI + roadmap cleanup (S
 
 Output location: /development/innervate (code/docs commit `chore: CI + roadmap cleanup (S10b)`,
 plus this handoff note in `handoffs/done/`).
+
+Usage: 1722931 tokens total; $0.070959

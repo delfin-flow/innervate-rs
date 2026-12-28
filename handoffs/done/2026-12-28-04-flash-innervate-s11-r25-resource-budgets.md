@@ -79,3 +79,5 @@ Implemented S11 in commit `21052cb` (`feat(budget): R25 resource budgets (S11)`)
   skipped suite).
 - Output location: /development/innervate (source commit `21052cb`), plus this note in
   `handoffs/done/`.
+
+Usage: 4914205 tokens total; $0.108819
