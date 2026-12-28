@@ -7,7 +7,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D27 — Configuration is strict: unknown keys fail loudly
 
-- **Date:** 2026-12-18 · **Status:** accepted
+- **Date:** 2026-12-28 · **Status:** accepted
 - **Decision:** the config and policy TOML schemas reject unknown keys (`deny_unknown_fields`); a
   misspelled or unknown key is a configuration error (exit 3) naming the key, never silently
   ignored.
@@ -21,7 +21,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D26 — Demo tools are a feature, absent from production builds
 
-- **Date:** 2026-12-18 · **Status:** accepted
+- **Date:** 2026-12-28 · **Status:** accepted
 - **Decision:** `demo.echo`, `demo.secret`, `demo.slow`, `demo.spawn` and the demo provider's
   scripted `TOOL` mode are gated behind a `demo` Cargo feature — on in dev/test builds, off in a
   production build. The demo provider's plain `TEXT` path stays always-compiled as the zero-key
@@ -36,7 +36,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D25 — The crate is the engine; the binary is a thin host (embed · one-shot · serve)
 
-- **Date:** 2026-12-18 · **Status:** accepted
+- **Date:** 2026-12-28 · **Status:** accepted
 - **Decision:** innervate ships as one identity over three surfaces, all over the same library core:
   1. **embed** — the `innervate-rs` library API (primary): the host registers typed capabilities
      and calls the run loop in-process.
@@ -62,7 +62,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D24 — Host-side spend limits: token and cost caps at the turn boundary, host-owned pricing
 
-- **Date:** 2026-12-18 · **Status:** accepted (implemented)
+- **Date:** 2026-12-27 · **Status:** accepted (implemented)
 - **Decision:**
   1. **Config.** `[limits] max_total_tokens` (cumulative input + output + reasoning tokens per run)
      and `[limits] max_cost_micros` (cumulative micro-units per run); both optional (`None` =
@@ -109,7 +109,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D23 — A provider limit is a recoverable provider state; waiting is a host budget
 
-- **Date:** 2026-12-18 · **Status:** accepted (implemented)
+- **Date:** 2026-12-27 · **Status:** accepted (implemented)
 - **Decision:**
   1. A provider-signalled limit is classified as its own state, never `internal`: HTTP 429 (reason
      `rate_limited`), and HTTP 402 when the provider body names a pacing/quota condition such as
