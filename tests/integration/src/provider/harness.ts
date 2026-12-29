@@ -402,10 +402,11 @@ export async function runCliFor(fixture: ProviderFixture, args: string[]): Promi
 export async function runPrompt(
   fixture: ProviderFixture,
   prompt: string,
-  options: { autoApprove?: boolean } = {},
+  options: { autoApprove?: boolean; extraArgs?: string[] } = {},
 ): Promise<RunObservation> {
   const args = ["run", prompt, "--json"];
   if (options.autoApprove) args.push("--auto-approve");
+  if (options.extraArgs) args.push(...options.extraArgs);
   // A long provider turn is bounded by the harness, not by an open-ended wait.
   const raw = await runCliAsync(args, { env: fixture.env, cwd: fixture.dir, timeoutMs: 30_000 });
   return normalizeRun(raw);
