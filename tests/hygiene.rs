@@ -23,7 +23,6 @@ const FORBIDDEN: &[&str] = &[
     "meta-discipline",
     "cove",
     "iterifact",
-    "delfin-flow",
     "FOLLOWUPS.md",
     "agent-runtime-crate-market-and-naming",
 ];

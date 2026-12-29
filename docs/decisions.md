@@ -32,7 +32,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D31 — `config` subcommand; every config option has a CLI mirror (CLI > env > file > default)
 
-- **Date:** 2026-12-29 · **Status:** accepted (test contract; implementation follows)
+- **Date:** 2026-12-29 · **Status:** accepted (implemented)
 - **Decision:**
   1. **Precedence is real.** The existing `ConfigLayer::Cli` layer is populated: on the commands
      that load config (`start`, `-p`/bare prompt, `config validate`) the CLI mirror flags are

@@ -3,10 +3,10 @@ name = "innervate-rs"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-description = "Embedded model boundary for Rust applications: a provider-neutral tool/run loop over the host's own typed capability registry."
+description = "A Rust agent harness for native agentic applications: a provider-neutral model/tool run loop over the host's own typed capability registry."
 license = "BSD-3-Clause"
-repository = "https://github.com/dominikj111/innervate"
-keywords = ["llm", "tools", "policy", "runtime"]
+repository = "https://github.com/delfin-flow/innervate-rs"
+keywords = ["llm", "agents", "tool-use", "policy", "mcp"]
 categories = ["development-tools", "asynchronous"]
 readme = "README.md"
 # Note 03 adds a pnpm package under tests/integration; it must never ship in the crate.
