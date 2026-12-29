@@ -75,7 +75,7 @@ innervate run "Summarise the diff"        # one prompt through the daemon
 innervate status; innervate sessions; innervate replay <run_id>
 ```
 
-Read next: [`docs/proposal.md`](docs/proposal.md) (design) · [`docs/reference.md`](docs/reference.md)
-(exact surface) · [`docs/decisions.md`](docs/decisions.md) · [`roadmap/ROADMAP.md`](roadmap/ROADMAP.md)
-(status) · [`docs/use-cases.md`](docs/use-cases.md) · [`AGENTS.md`](AGENTS.md) (working rules).
+Read next: [`docs/proposal.md`](docs/proposal.md) · [`docs/reference.md`](docs/reference.md) ·
+[`docs/decisions.md`](docs/decisions.md) · [`roadmap/ROADMAP.md`](roadmap/ROADMAP.md) ·
+[`docs/use-cases.md`](docs/use-cases.md) · [`AGENTS.md`](AGENTS.md).
 Development: `just check`, `just integration`, `just panic-free`, `just live` (opt-in smoke).

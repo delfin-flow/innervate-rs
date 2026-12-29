@@ -2,7 +2,7 @@
 
 ## Current state
 
-The v1 engine surface is complete and the production-readiness work has landed through **S10b**.
+The v1 engine surface is complete and the production-readiness work has landed through **S15**.
 The capability layer (S4a–S4h) ships `fs.*` over a dirfd-relative `cap-std` facade
 (canonicalise-then-authorise, snapshot-carried roots/byte caps); `process.run`/`git.read` over the
 `Process` supervisor (argv only, executable allow-list, scrubbed environment, capped streams,
