@@ -1,6 +1,6 @@
 # S14 tests — per-run model/provider/effort selection (red-first integration tests)
 
-Status: open
+Status: done
 Date: 2026-12-29
 Model: flash
 Agent/Skill: developer
@@ -91,3 +91,20 @@ flash — test writing over the existing harness; the contract is fixed in D29.
    flag / exit 3 unknown key), not a harness error.
 3. Commit red: `test(selection): S14 model/provider/effort selection integration tests (red until implementation)`.
    Do not implement the feature — that is handoff `09`.
+
+## Result
+
+Added the red-first S14/D29 selection integration suite:
+
+- `tests/integration/src/selection.test.ts` — 9 demo-build cases covering `-p --config`,
+  `--model`/`--effort` audit recording, config default effort with per-run override, invalid effort
+  (exit 2), `--provider` without `--model` (exit 2), unknown provider (`capability_missing`, exit 7),
+  daemon `run` forwarding, and invalid config `provider_effort` (exit 3).
+- `tests/integration/src/provider/harness.ts` — `runPrompt` gained `extraArgs?: string[]`.
+- `tests/integration/src/provider/selection.test.ts` — effective-model pricing over `spend-cost-cap`.
+
+`just integration` was run: all 10 new tests fail for the expected pre-implementation reasons
+(unknown CLI flags exit 2; `provider_effort` rejected as an unknown config key exit 3); the other
+137 integration tests pass. Committed red as `796fa6b`
+(`test(selection): S14 model/provider/effort selection integration tests (red until implementation)`).
+No feature implementation was done (handoff `09`).
