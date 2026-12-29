@@ -1,6 +1,6 @@
 # S14 — per-run model, provider and effort selection (D29)
 
-Status: open
+Status: done
 Date: 2026-12-29
 Model: flash
 Agent/Skill: developer
@@ -99,3 +99,33 @@ hand back rather than widening scope.
 1. Implement D29 points 1–10.
 2. Make `08` green; add the owning-module unit tests; run the full gate and the feature builds.
 3. Commit `feat(cli): per-run model/provider/effort selection across crate, daemon and CLI (S14, D29)`.
+
+## Result
+
+Implemented D29 (S14) end to end across the crate, daemon and CLI, making handoff 08's selection
+suite green:
+
+- `src/domain/effort.rs` — new `Effort` domain enum with serde snake_case words, `Display`,
+  case-insensitive `FromStr` naming the seven valid words, and unit tests.
+- Config (`src/domain/config.rs`, `src/facades/config.rs`) — strict `provider_effort` at boot with
+  resolved precedence and config-error exit 3 for an unknown word; documented in
+  `docs/reference.md`.
+- Selection contract (`src/domain/request.rs`, `src/components/run_loop.rs`) — `ModelSelection`
+  effort (`with_effort`, optional `provider_selected.effort`), `RunRequest` model/provider/effort,
+  effective selection resolved once per run and used for pricing/audit; per-turn `selection` only
+  when an override is present.
+- Provider routing and adapter (`src/components/provider_map.rs`,
+  `src/facades/provider_genai.rs`) — default-identity resolution, `capability_missing` fail-closed
+  for unknown providers, and pure `map_effort` → `ReasoningEffort` (off → Zero).
+- CLI/daemon/client (`src/commands/{mod,dispatch,oneshot}.rs`, `src/main.rs`,
+  `src/components/client.rs`, `src/components/runtime.rs`, `src/boot.rs`) — global `--config`,
+  shared `--model`/`--provider`/`--effort` on `-p`, bare prompt and `run`, `--provider` requires
+  `--model`, daemon `runs.start` overrides with boot-default effort, replay shows effort, and
+  session-file fixtures include an effort-bearing selection.
+- Tests added in the owning modules; all gates green: `just check`, `just panic-free`,
+  `cargo build --locked`, `cargo test --no-default-features`, and `just integration` (147 tests,
+  including `selection.test.ts` 9/9 and provider selection pricing 1/1).
+
+Code and docs: `/development/innervate` commit
+`6fecb49` (`feat(cli): per-run model/provider/effort selection across crate, daemon and CLI (S14, D29)`).
+Handoff note: `/development/innervate/handoffs/done/2026-12-29-09-flash-innervate-s14-selection-impl.md`.
