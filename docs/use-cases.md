@@ -66,6 +66,13 @@ daemon and CLI, and an engine-owned conversation transcript that a later run con
 `--session <id>` — including switching the model/effort between runs of one conversation. The
 provider returns completion ids, not conversation handles; the transcript is innervate's.
 
+Future extensions (recorded 2026-12-29, not committed): **session forking** — branch a transcript
+to a new session id (manual via the host, or automatic when a run diverges); **promoting repeated
+work into experts** — extract a sub-transcript/topic into an `expert.<name>` charter so a later
+run delegates to it; and **reusing previous sessions** as a cache-aware starting point (provider
+prompt caching already rewards a stable prefix). All three build on the transcript store; none
+changes the stateless provider contract.
+
 ## 3. A containerised agent service (docker + innervate)
 
 A disposable container supplies the capability environment and OS isolation; innervate (library
