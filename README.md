@@ -10,9 +10,8 @@
 **A Rust agent harness for native agentic applications.** innervate is the engine layer between a
 model and your application's own capabilities: it runs the agent loop — model calls, streaming,
 tool dispatch, approvals — over a typed capability registry the host owns. *The LLM proposes;
-deterministic code disposes; the host's policy governs both.* Not an agent framework, not a chat
-UI, not a model proxy — the control plane an agentic application is built on. Embed it as a crate
-or run it as a small CLI/daemon.
+deterministic code disposes; the host's policy governs both.* Not an agent framework, chat UI or
+model proxy — the control plane an agentic application is built on, as a crate or a small CLI/daemon.
 
 ## What it is
 
@@ -49,10 +48,8 @@ cargo build --release --features cli,provider-genai     # binary + real genai ad
 cargo build --release --features cli,provider-genai,mcp # + MCP edge adapter
 ```
 
-Demo smoke (no key, no daemon): `innervate -p "TEXT hi"`.
-
-Real provider — key from the environment (never from the file), config at
-`$XDG_CONFIG_HOME/innervate/config.toml` (or `--config <path>`):
+Demo smoke (no key, no daemon): `innervate -p "TEXT hi"`. Real provider — key from the environment
+(never from the file), config at `$XDG_CONFIG_HOME/innervate/config.toml` (or `--config <path>`):
 
 ```sh
 export INNERVATE_PROVIDER_KEY=...
@@ -81,5 +78,4 @@ innervate status; innervate sessions; innervate replay <run_id>
 Read next: [`docs/proposal.md`](docs/proposal.md) (design) · [`docs/reference.md`](docs/reference.md)
 (exact surface) · [`docs/decisions.md`](docs/decisions.md) · [`roadmap/ROADMAP.md`](roadmap/ROADMAP.md)
 (status) · [`docs/use-cases.md`](docs/use-cases.md) · [`AGENTS.md`](AGENTS.md) (working rules).
-
 Development: `just check`, `just integration`, `just panic-free`, `just live` (opt-in smoke).
