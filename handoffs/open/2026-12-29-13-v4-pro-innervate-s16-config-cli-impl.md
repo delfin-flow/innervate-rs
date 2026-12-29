@@ -1,4 +1,4 @@
-# S16 — `config` subcommand + CLI mirrors every config option (D31)
+# S16 — `config` subcommand + CLI mirrors every config option (D31) + provider feature (D32)
 
 Status: open
 Date: 2026-12-29
@@ -75,8 +75,20 @@ Implement D31 so handoff `12`'s tests go green.
    (`INNERVATE_PROVIDER_KEY=… innervate -p --provider genai --model open_router::<vendor>/<model>:free
    --provider-base-url https://openrouter.ai/api/v1/ "…"`) and `innervate config init` /
    `config validate`.
-7. **Gate.** `just check`, `just integration`, `cargo build --locked`, `cargo test --locked
-   --no-default-features` green (note: `just check` runs `cli,demo,mcp`); hygiene stays green.
+7. **Provider feature (D32 — implemented with this card).** `Cargo.toml`: `cli = ["dep:clap",
+   "provider-genai"]`; optional `full = ["cli", "demo", "mcp"]`; `default = []` unchanged.
+   `justfile`: `build` stays `cli,demo,mcp` (now includes genai via `cli`); `build-integration`
+   drops the separate `target/genai` build and points `INNERVATE_PROVIDER_BIN` at the same
+   `target/debug/innervate` (the demo build now carries the adapter — the demo/genai distinction
+   is config `provider`, not adapter availability), keeping `target/nodemo` (`cli`) for the D26
+   check; `integration`, `integration-llm` and `live` env vars follow; verify the provider suites,
+   `just live` (skip without key) and the feature-split no-demo suite stay green. README build
+   lines: engine only (default `[]`) / `--features cli` (binary + real genai adapter) /
+   `cli,demo` (plus zero-key demo tools) / `cli,demo,mcp`. `docs/reference.md` dependency section:
+   genai is optional and `cli` implies it. `--provider`/`provider` stay (adapter selector / routing
+   key, not a vendor switch).
+8. **Gate.** `just check`, `just integration`, `cargo build --locked`, `cargo test --locked
+   --no-default-features` and `cargo build --locked --features cli` green; hygiene stays green.
 
 ## Why this model
 
@@ -103,6 +115,6 @@ and report rather than widen.
 
 ## Handoff to v4-pro
 
-1. Implement D31 points 1–6.
+1. Implement D31 points 1–6 and D32 (point 7).
 2. Make `12` green; add the owning-module unit tests; run the full gate and the feature builds.
-3. Commit `feat(config): config init/validate + CLI mirror of every config option (S16, D31)`.
+3. Commit `feat(config): config init/validate + CLI mirror of every config option; cli implies provider-genai (S16, D31/D32)`.

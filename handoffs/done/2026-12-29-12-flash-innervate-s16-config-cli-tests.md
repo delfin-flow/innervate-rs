@@ -124,3 +124,5 @@ Output paths:
 - `/development/innervate/tests/integration/src/helpers.ts`
 
 Red test commit: `e74df1e` (`test(config): S16 config subcommand + CLI mirrors integration tests (red until implementation)`).
+
+Usage: 1322899 tokens total; $0.060065

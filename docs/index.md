@@ -62,6 +62,7 @@ that amends any of them.
 | D29 | per-run model/provider/effort overrides across crate, daemon and CLI (`provider_effort`, `--model`/`--provider`/`--effort`, `runs.start` params) |
 | D30 | long conversations: engine-owned session transcript (`ConversationStore`, `--session`/`session_id`), model/effort switchable per run |
 | D31 | `config init`/`config validate`; every config option has a CLI mirror (CLI > env > file > default); config consistency rules |
+| D32 | the CLI build always includes the real provider adapter (`cli` implies `provider-genai`; library default stays engine-only) |
 
 ## reference.md
 

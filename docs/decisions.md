@@ -5,6 +5,31 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D32 — The CLI build always includes the real provider adapter (`cli` implies `provider-genai`)
+
+- **Date:** 2026-12-29 · **Status:** accepted (implemented with S16)
+- **Decision:** `provider-genai` stays an optional Cargo feature of the library (`default = []`
+  unchanged: the published crate is the engine, no provider dependency tree — D6/D25/R10;
+  `cargo test --no-default-features` stays the engine lock), but the **`cli` feature implies
+  it**: `cli = ["dep:clap", "provider-genai"]`. Every binary build has the real adapter —
+  `cargo run --features cli` and `cargo install innervate-rs --features cli` yield a real-provider
+  CLI. `demo` (stand-in tools and the scripted TOOL mode) and `mcp` stay opt-in; optional
+  convenience: `full = ["cli", "demo", "mcp"]`. The build matrix follows: `just build`
+  (`cli,demo,mcp`) includes genai through `cli`; `build-integration` drops the separate
+  `target/genai` provider build (the demo build has the adapter; the demo/genai distinction is
+  `provider` config, not adapter availability) and keeps `target/nodemo` (`cli`) for the D26
+  check.
+- **`provider` / `--provider` stay.** They are the adapter selector / routing key (demo vs genai
+  in the binary; named providers in the crate and `[[expert]]` path) — not a vendor switch. The
+  vendor is the model namespace + base URL; one shipped adapter (genai) covers every vendor.
+- **Why:** a CLI without the real adapter is a demo runner, and requiring `provider-genai` by
+  memory was the friction that made `-p --model …` answer "demo". The library keeps the
+  dependency optional for embedders that bring their own `Provider`.
+- **What it forecloses:** a CLI build without genai; a separate "provider binary" target; the
+  provider feature as an installation trap.
+
+---
+
 ## D31 — `config` subcommand; every config option has a CLI mirror (CLI > env > file > default)
 
 - **Date:** 2026-12-29 · **Status:** accepted (test contract; implementation follows)
