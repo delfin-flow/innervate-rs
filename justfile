@@ -79,3 +79,16 @@ integration-llm: build-integration
     INNERVATE_PROVIDER_BIN="$(pwd)/target/genai/debug/innervate" \
     INNERVATE_NODEMO_BIN="$(pwd)/target/nodemo/debug/innervate" \
     pnpm --dir tests/integration vitest run src/provider
+
+# Opt-in live provider smoke against a real OpenRouter :free model (S12) — never part of
+# `check`, `integration`, or CI (R30). Skips cleanly (exit 0) when the credential is unset.
+live:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${INNERVATE_PROVIDER_KEY:-}" ]; then
+        echo "live smoke skipped: INNERVATE_PROVIDER_KEY not set"
+        exit 0
+    fi
+    just build-integration
+    INNERVATE_PROVIDER_BIN="$(pwd)/target/genai/debug/innervate" \
+    pnpm --dir tests/integration vitest run --config vitest.live.config.ts

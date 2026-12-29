@@ -38,7 +38,7 @@ export function runCli(
 export function runCliBin(
   bin: string,
   args: string[],
-  opts: { env?: Record<string, string>; stdin?: string; timeoutMs?: number } = {},
+  opts: { env?: Record<string, string>; stdin?: string; timeoutMs?: number; cwd?: string } = {},
 ): CliResult {
   const result = spawnSync(bin, args, {
     encoding: "utf8",
@@ -46,6 +46,7 @@ export function runCliBin(
     maxBuffer: 16 * 1024 * 1024,
     env: { ...process.env, ...opts.env },
     input: opts.stdin,
+    cwd: opts.cwd,
   });
   if (result.error) {
     throw new Error(`could not run innervate: ${result.error.message}`);
