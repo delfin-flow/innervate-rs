@@ -206,6 +206,9 @@ fn request(tools: innervate_rs::domain::tool::ToolCatalog) -> RunRequest {
         pricing: Default::default(),
         provider_details: json!({}),
         cwd: None,
+        model: None,
+        provider: None,
+        effort: None,
     }
 }
 
@@ -457,6 +460,9 @@ async fn a_process_panic_still_reaps_the_process_group() {
                 pricing: Default::default(),
                 provider_details: json!({}),
                 cwd: Some(root.to_string_lossy().into_owned()),
+                model: None,
+                provider: None,
+                effort: None,
             },
             CancellationToken::new(),
         )
@@ -602,6 +608,7 @@ async fn runtime_status_reports_the_module_roster() {
         sessions: store,
         modules: status,
         diagnostics: Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
+        provider_effort: None,
     }));
 
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind");

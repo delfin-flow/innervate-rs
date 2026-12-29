@@ -11,14 +11,14 @@ use tokio_util::sync::CancellationToken;
 use crate::components::run_loop::RunLoop;
 use crate::components::session::MemorySession;
 use crate::components::tools::expert::ExpertTool;
-use crate::contracts::provider::{Provider, ProviderEvent};
+use crate::contracts::provider::{Provider, ProviderEvent, ProviderStream};
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::Session;
 use crate::contracts::tool::Tool;
 use crate::domain::approval::ApprovalOutcome;
 use crate::domain::budget::Budget;
 use crate::domain::config::Limits;
-use crate::domain::error::ErrorCode;
+use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::{RunEvent, RunEventKind, StopReason};
 use crate::domain::expert::ExpertProfile;
 use crate::domain::policy::PolicySnapshot;
@@ -39,6 +39,9 @@ fn request(tools: ToolCatalog) -> RunRequest {
         pricing: Default::default(),
         provider_details: json!({}),
         cwd: None,
+        model: None,
+        provider: None,
+        effort: None,
     }
 }
 
@@ -1272,5 +1275,197 @@ async fn an_expert_cancelled_mid_answer_cancels_the_run() {
             .iter()
             .any(|event| matches!(event.kind, RunEventKind::ToolFinished { .. })),
         "a cancelled answer is never a committed result"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// S14/D29 — per-run model/provider/effort selection in the run loop
+// ---------------------------------------------------------------------------
+
+/// A provider that records the `ModelRequest.selection` of every turn it is handed.
+struct RecordingProvider {
+    seen: std::sync::Mutex<Vec<Option<ModelSelection>>>,
+    identity: crate::contracts::provider::ProviderIdentity,
+}
+
+impl RecordingProvider {
+    fn new(provider: &str, model: &str) -> Self {
+        Self {
+            seen: std::sync::Mutex::new(Vec::new()),
+            identity: crate::contracts::provider::ProviderIdentity {
+                provider: provider.to_string(),
+                model: model.to_string(),
+            },
+        }
+    }
+}
+
+impl Provider for RecordingProvider {
+    fn stream<'a>(
+        &'a self,
+        request: &'a crate::domain::request::ModelRequest,
+        _cancel: CancellationToken,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ProviderStream, Error>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            self.seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(request.selection.clone());
+            let events = vec![FakeProvider::ev_ended(StopReason::Completed)];
+            Ok(Box::pin(futures_util::stream::iter(events)) as ProviderStream)
+        })
+    }
+
+    fn provider_identity(&self) -> crate::contracts::provider::ProviderIdentity {
+        self.identity.clone()
+    }
+}
+
+#[tokio::test]
+async fn a_per_run_override_is_recorded_and_sent_while_absent_keeps_selection_none() {
+    use crate::domain::effort::Effort;
+
+    // No override: ProviderSelected records the boot identity, no effort, and the turn gets
+    // `selection: None` exactly as before D29.
+    let session = memory();
+    let provider = RecordingProvider::new("fake", "fake-model");
+    let loop_ = RunLoop::new(
+        Arc::new(provider),
+        Arc::new(FakePolicy::allow()),
+        Arc::new(FakeTransform::identity()),
+        Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
+        Arc::new(FakeClock::at_unix_ms(0)),
+        session.clone(),
+        Arc::new(FakeFs),
+    );
+    let _ = loop_
+        .run(request(ToolCatalog::new()), CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+    let recorded = session
+        .entries()
+        .into_iter()
+        .find_map(|entry| match entry.kind {
+            SessionEntryKind::ProviderSelected(selection) => Some(selection),
+            _ => None,
+        })
+        .expect("provider_selected recorded");
+    assert_eq!(recorded.provider, "fake");
+    assert_eq!(recorded.model, "fake-model");
+    assert_eq!(recorded.effort, None);
+
+    // Override present: the effective selection is recorded and passed on each turn.
+    let session = memory();
+    let provider = Arc::new(RecordingProvider::new("fake", "fake-model"));
+    let loop_ = RunLoop::new(
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        Arc::new(FakePolicy::allow()),
+        Arc::new(FakeTransform::identity()),
+        Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
+        Arc::new(FakeClock::at_unix_ms(0)),
+        session.clone(),
+        Arc::new(FakeFs),
+    );
+    let mut overridden = request(ToolCatalog::new());
+    overridden.provider = Some("fake".to_string());
+    overridden.model = Some("effective-model".to_string());
+    overridden.effort = Some(Effort::High);
+    let _ = loop_
+        .run(overridden, CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+
+    let recorded = session
+        .entries()
+        .into_iter()
+        .find_map(|entry| match entry.kind {
+            SessionEntryKind::ProviderSelected(selection) => Some(selection),
+            _ => None,
+        })
+        .expect("provider_selected recorded");
+    assert_eq!(recorded.provider, "fake");
+    assert_eq!(recorded.model, "effective-model");
+    assert_eq!(recorded.effort, Some(Effort::High));
+
+    let seen = provider.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    let selection = seen[0].as_ref().expect("override sent on the turn");
+    assert_eq!(selection.provider, "fake");
+    assert_eq!(selection.model, "effective-model");
+    assert_eq!(selection.effort, Some(Effort::High));
+}
+
+#[tokio::test]
+async fn usage_is_priced_against_the_effective_overridden_model() {
+    use crate::domain::pricing::{PriceRates, PricingTable};
+
+    // The boot model is free; the overridden model costs 30 x 1 + 5 x 2 = 40 micros, the cap.
+    // Pricing the boot model would cost 0 and let the run finish.
+    let mut pricing = PricingTable::default();
+    pricing.insert(
+        "fake",
+        "fake-model",
+        PriceRates {
+            input: 0,
+            output: 0,
+            ..PriceRates::default()
+        },
+    );
+    pricing.insert(
+        "fake",
+        "alt-model",
+        PriceRates {
+            input: 1_000_000,
+            output: 2_000_000,
+            ..PriceRates::default()
+        },
+    );
+    let provider = FakeProvider::new()
+        .turn(vec![
+            ProviderEvent::UsageUpdated {
+                usage: usage(30, 5, 0),
+            },
+            FakeProvider::ev_ready("c1", "echo", json!({})),
+            FakeProvider::ev_ended(StopReason::ToolCall),
+        ])
+        .turn(vec![
+            FakeProvider::ev_text("done"),
+            FakeProvider::ev_ended(StopReason::Completed),
+        ]);
+    let loop_ = loop_with(
+        provider,
+        FakePolicy::allow(),
+        FakeTransform::identity(),
+        FakeApprovalSource::answer(ApprovalOutcome::Approved),
+        memory(),
+    );
+    let mut overridden = request(catalog(vec![FakeTool::new("echo")]));
+    overridden.model = Some("alt-model".to_string());
+    overridden.limits = Limits {
+        max_cost_micros: Some(40),
+        ..Limits::default()
+    };
+    overridden.pricing = pricing;
+    let events = loop_
+        .run(overridden, CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+
+    let error = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            RunEventKind::RunFailed { error } => Some(error),
+            _ => None,
+        })
+        .expect("the effective model's cost crosses the cap");
+    assert_eq!(error.code(), ErrorCode::BudgetExceeded);
+    assert_eq!(error.detail().unwrap()["cap"], "max_cost_micros");
+    assert_eq!(error.detail().unwrap()["limit"], 40);
+    assert_eq!(
+        error.detail().unwrap()["used"],
+        40,
+        "cost computed at the effective model's rates"
     );
 }

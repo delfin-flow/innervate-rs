@@ -28,6 +28,7 @@ use crate::contracts::session::SessionStore;
 use crate::contracts::transport::Transport;
 use crate::domain::budget::Budget;
 use crate::domain::config::Limits;
+use crate::domain::effort::Effort;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::{RunEvent, RunEventKind, StopReason};
 use crate::domain::message::Message;
@@ -53,6 +54,8 @@ pub struct Runtime {
     sessions: Arc<dyn SessionStore>,
     modules: Arc<ModuleStatus>,
     diagnostics: Arc<dyn Diagnostics>,
+    /// The boot default effort folded into every run without a per-run override (D29).
+    provider_effort: Option<Effort>,
 }
 
 /// Everything the runtime is wired with, constructed once in `boot` (JigsawFlow §0): a
@@ -66,6 +69,7 @@ pub struct RuntimeWiring {
     pub sessions: Arc<dyn SessionStore>,
     pub modules: Arc<ModuleStatus>,
     pub diagnostics: Arc<dyn Diagnostics>,
+    pub provider_effort: Option<Effort>,
 }
 
 impl Runtime {
@@ -79,6 +83,7 @@ impl Runtime {
             sessions: wiring.sessions,
             modules: wiring.modules,
             diagnostics: wiring.diagnostics,
+            provider_effort: wiring.provider_effort,
         }
     }
 
@@ -113,6 +118,7 @@ impl Runtime {
             sessions: self.sessions.clone(),
             modules: self.modules.clone(),
             diagnostics: self.diagnostics.clone(),
+            provider_effort: self.provider_effort,
             runs: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(0),
             socket_path: socket_path.clone(),
@@ -193,6 +199,7 @@ struct RuntimeState {
     confinement: Arc<dyn Confinement>,
     sessions: Arc<dyn SessionStore>,
     modules: Arc<ModuleStatus>,
+    provider_effort: Option<Effort>,
     runs: Mutex<HashMap<String, Arc<RunRecord>>>,
     next_id: AtomicU64,
     socket_path: PathBuf,
@@ -458,6 +465,48 @@ impl RuntimeState {
                 .await;
         };
 
+        // D29: optional per-run overrides over the daemon's boot default effort. A malformed
+        // effort fails as a protocol error naming the field, never silently ignored.
+        let effort = match params.get("effort") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(word)) => match word.parse::<Effort>() {
+                Ok(effort) => Some(effort),
+                Err(error) => {
+                    return self
+                        .send(
+                            transport,
+                            Envelope::error(
+                                id,
+                                ProtocolError::new(
+                                    "internal",
+                                    format!("runs.start `effort` is invalid: {error}"),
+                                ),
+                            ),
+                        )
+                        .await;
+                }
+            },
+            Some(_) => {
+                return self
+                    .send(
+                        transport,
+                        Envelope::error(
+                            id,
+                            ProtocolError::new("internal", "runs.start `effort` must be a string"),
+                        ),
+                    )
+                    .await;
+            }
+        };
+        let model = params
+            .get("model")
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        let provider = params
+            .get("provider")
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+
         let run_id = self.next_run_id();
         let request = RunRequest {
             // R26: the run's identity is what its session log is filed under.
@@ -470,6 +519,9 @@ impl RuntimeState {
             pricing: self.pricing.clone(),
             provider_details: json!({}),
             cwd: None,
+            model,
+            provider,
+            effort: effort.or(self.provider_effort),
         };
 
         let record = Arc::new(RunRecord::new(run_id.clone()));

@@ -90,6 +90,9 @@ async fn run_call(
         pricing: Default::default(),
         provider_details: json!({}),
         cwd,
+        model: None,
+        provider: None,
+        effort: None,
     };
     loop_
         .run(request, CancellationToken::new())
@@ -441,6 +444,9 @@ async fn run_network_call(
         pricing: Default::default(),
         provider_details: json!({}),
         cwd: None,
+        model: None,
+        provider: None,
+        effort: None,
     };
     loop_
         .run(request, CancellationToken::new())

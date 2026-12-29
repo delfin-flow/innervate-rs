@@ -84,6 +84,9 @@ async fn run_call(
         pricing: Default::default(),
         provider_details: json!({}),
         cwd: Some(root.to_string_lossy().into_owned()),
+        model: None,
+        provider: None,
+        effort: None,
     };
     loop_
         .run(request, CancellationToken::new())
@@ -352,6 +355,9 @@ async fn cancelling_a_run_reaps_the_grandchild() {
         pricing: Default::default(),
         provider_details: json!({}),
         cwd: Some(root.to_string_lossy().into_owned()),
+        model: None,
+        provider: None,
+        effort: None,
     };
 
     let cancel = CancellationToken::new();

@@ -174,6 +174,29 @@ mod tests {
     }
 
     #[test]
+    fn provider_selected_carries_effort_only_when_set() {
+        use crate::domain::effort::Effort;
+
+        let bare = entry(SessionEntryKind::ProviderSelected(ModelSelection::new(
+            "demo",
+            "demo-model",
+        )));
+        let json = serde_json::to_value(&bare).expect("serialise");
+        assert!(json.get("effort").is_none(), "absent by default: {json}");
+        // An older log without `effort` still parses.
+        let old: SessionEntry = serde_json::from_value(json).expect("legacy record parses");
+        assert_eq!(old, bare);
+
+        let with_effort = entry(SessionEntryKind::ProviderSelected(
+            ModelSelection::new("demo", "demo-model").with_effort(Some(Effort::XHigh)),
+        ));
+        let json = serde_json::to_value(&with_effort).expect("serialise");
+        assert_eq!(json["effort"], "xhigh");
+        let back: SessionEntry = serde_json::from_value(json).expect("deserialise");
+        assert_eq!(back, with_effort);
+    }
+
+    #[test]
     fn every_kind_round_trips_through_json() {
         use crate::domain::approval::ApprovalOutcome;
         use crate::domain::policy::PolicyDecision;
@@ -183,6 +206,10 @@ mod tests {
             SessionEntryKind::Input(Message::user("hi")),
             SessionEntryKind::Assistant(Message::assistant_text("hello")),
             SessionEntryKind::ProviderSelected(ModelSelection::new("demo", "demo-model")),
+            SessionEntryKind::ProviderSelected(
+                ModelSelection::new("demo", "demo-model")
+                    .with_effort(Some(crate::domain::effort::Effort::High)),
+            ),
             SessionEntryKind::PolicyRecorded(PolicySnapshot::default()),
             SessionEntryKind::ToolCall(ToolCall {
                 id: ToolId::new("c1"),

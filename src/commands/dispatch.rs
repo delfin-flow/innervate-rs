@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::commands::error::CliError;
 use crate::commands::start::DaemonSetup;
-use crate::commands::{Cli, Command, RunArgs};
+use crate::commands::{Cli, Command, RunArgs, SelectionArgs};
 use crate::components::client::{ApprovalMode, Client};
 use crate::contracts::session::SessionStore;
 use crate::domain::config::AppConfig;
@@ -28,15 +28,29 @@ pub async fn run(
                 "the one-shot requires host configuration",
             )));
         };
-        return finish_run(crate::commands::oneshot::run(config, &prompt, cli.json).await);
+        if let Err(error) = validate_selection(&cli.selection) {
+            return finish(Err(error));
+        }
+        return finish_run(
+            crate::commands::oneshot::run(
+                config,
+                &prompt,
+                cli.json,
+                cli.selection.model.clone(),
+                cli.selection.provider.clone(),
+                cli.selection.effort.or(config.provider_effort),
+            )
+            .await,
+        );
     }
 
     if cli.start_flag {
         return finish(serve_daemon(daemon).await);
     }
 
+    let selection = cli.selection.clone();
     match cli.command {
-        Some(Command::Start(_)) => finish(serve_daemon(daemon).await),
+        Some(Command::Start) => finish(serve_daemon(daemon).await),
         Some(Command::Run(args)) => finish_run(run_prompt(cli.json, args).await),
         Some(Command::Stop) => finish(run_control(cli.json, "runtime.stop", None).await),
         Some(Command::Cancel { run_id }) => {
@@ -64,6 +78,7 @@ pub async fn run(
                         prompt_text: None,
                         non_interactive: false,
                         auto_approve: false,
+                        selection,
                     },
                 )
                 .await,
@@ -139,13 +154,29 @@ fn resolve_prompt(args: &RunArgs) -> Result<String, CliError> {
     ))
 }
 
+/// D29: `--provider` without `--model` is a usage error (exit 2) on every run surface.
+fn validate_selection(selection: &SelectionArgs) -> Result<(), CliError> {
+    if selection.provider.is_some() && selection.model.is_none() {
+        return Err(CliError::usage("--provider requires --model"));
+    }
+    Ok(())
+}
+
 async fn run_prompt(json_mode: bool, args: RunArgs) -> Result<Exit, CliError> {
+    validate_selection(&args.selection)?;
     let prompt = resolve_prompt(&args)?;
     let mode = ApprovalMode::requested(json_mode, args.non_interactive, args.auto_approve);
     let mut client = Client::connect().await?;
     announce_target(&client);
     client
-        .run(&prompt, json_mode, mode)
+        .run(
+            &prompt,
+            json_mode,
+            mode,
+            args.selection.model.as_deref(),
+            args.selection.provider.as_deref(),
+            args.selection.effort,
+        )
         .await
         .map_err(CliError::from)
 }
@@ -280,9 +311,13 @@ fn summarise(entry: &SessionEntry) -> String {
                 }
             }
         }
-        SessionEntryKind::ProviderSelected(selection) => {
-            format!("{}/{}", selection.provider, selection.model)
-        }
+        SessionEntryKind::ProviderSelected(selection) => match selection.effort {
+            Some(effort) => format!(
+                "{}/{} effort {}",
+                selection.provider, selection.model, effort
+            ),
+            None => format!("{}/{}", selection.provider, selection.model),
+        },
         SessionEntryKind::PolicyRecorded(snapshot) => {
             let tools = snapshot
                 .allowed_tools

@@ -17,7 +17,7 @@
 use clap::Parser;
 use std::process::ExitCode;
 
-use innervate_rs::commands::{Cli, Command};
+use innervate_rs::commands::Command;
 use innervate_rs::domain::config::AppConfig;
 use innervate_rs::facades::config::FileConfig;
 
@@ -119,15 +119,10 @@ fn main() -> ExitCode {
 ///
 /// The loader's errors are the CLI's config class (exit 3), even though the domain envelope only
 /// carries a generic internal code.
-fn load_host_config(cli: &Cli) -> Result<HostConfig, innervate_rs::commands::error::CliError> {
-    let config_path = match &cli.command {
-        Some(Command::Start(args)) => args.config.clone(),
-        #[cfg(feature = "mcp")]
-        Some(Command::Mcp(args)) => match &args.action {
-            innervate_rs::commands::McpAction::Serve(serve) => serve.config.clone(),
-        },
-        _ => None,
-    };
+fn load_host_config(
+    cli: &innervate_rs::commands::Cli,
+) -> Result<HostConfig, innervate_rs::commands::error::CliError> {
+    let config_path = cli.config.clone();
     let loaded = FileConfig::new(config_path)
         .load_bundle()
         .map_err(|error| {
@@ -143,17 +138,17 @@ fn load_host_config(cli: &Cli) -> Result<HostConfig, innervate_rs::commands::err
 }
 
 /// Whether this invocation serves the daemon (`start` or the hidden `--start` alias).
-fn is_daemon_start(cli: &Cli) -> bool {
-    cli.start_flag || matches!(cli.command, Some(Command::Start(_)))
+fn is_daemon_start(cli: &innervate_rs::commands::Cli) -> bool {
+    cli.start_flag || matches!(cli.command, Some(Command::Start))
 }
 
 /// Whether this invocation is the in-process one-shot (`-p`, D25).
-fn is_oneshot(cli: &Cli) -> bool {
+fn is_oneshot(cli: &innervate_rs::commands::Cli) -> bool {
     cli.oneshot.is_some()
 }
 
 /// Commands that read the host config file (`start`, `-p`, `mcp serve`).
-fn needs_host_config(cli: &Cli) -> bool {
+fn needs_host_config(cli: &innervate_rs::commands::Cli) -> bool {
     if is_daemon_start(cli) || is_oneshot(cli) {
         return true;
     }

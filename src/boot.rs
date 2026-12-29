@@ -368,6 +368,7 @@ fn bootstrap_impl(
             sessions: Arc::clone(&session_store),
             modules: Arc::clone(&status),
             diagnostics: Arc::clone(&diagnostics),
+            provider_effort: config.provider_effort,
         });
         app::register(runtime);
     }

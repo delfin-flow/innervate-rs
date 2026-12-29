@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::confinement::ConfinementMode;
+use super::effort::Effort;
 use super::error::{Error, ErrorCode};
 use super::expert::ExpertProfile;
 use super::pricing::PricingTable;
@@ -97,6 +98,8 @@ pub struct AppConfig {
     /// adapter's own default endpoint.
     pub provider_base_url: Option<String>,
     pub provider: ProviderSelection,
+    /// The boot default reasoning effort for every run/one-shot (D29).
+    pub provider_effort: Option<Effort>,
     pub policy_profile_path: Option<String>,
     pub session_store: SessionStoreKind,
     pub limits: Limits,
@@ -120,6 +123,7 @@ impl Default for AppConfig {
             provider_model_id: None,
             provider_base_url: None,
             provider: ProviderSelection::Demo,
+            provider_effort: None,
             policy_profile_path: None,
             session_store: SessionStoreKind::Memory,
             limits: Limits::default(),
@@ -146,6 +150,7 @@ pub struct ConfigOverrides {
     pub provider_model_id: Option<String>,
     pub provider_base_url: Option<String>,
     pub provider: Option<ProviderSelection>,
+    pub provider_effort: Option<Effort>,
     pub policy_profile_path: Option<String>,
     pub session_store: Option<SessionStoreKind>,
     pub max_turns: Option<u64>,
@@ -180,6 +185,7 @@ impl AppConfig {
         let mut provider_model_id = None;
         let mut provider_base_url = None;
         let mut provider = None;
+        let mut provider_effort = None;
         let mut policy_profile_path = None;
         let mut session_store = None;
         let mut max_turns = None;
@@ -208,6 +214,9 @@ impl AppConfig {
             }
             if provider.is_none() {
                 provider = overrides.provider;
+            }
+            if provider_effort.is_none() {
+                provider_effort = overrides.provider_effort;
             }
             if policy_profile_path.is_none() {
                 policy_profile_path = overrides.policy_profile_path.clone();
@@ -270,6 +279,7 @@ impl AppConfig {
             provider_model_id,
             provider_base_url,
             provider: provider.unwrap_or_default(),
+            provider_effort,
             policy_profile_path,
             session_store: session_store.unwrap_or_default(),
             limits: Limits {
@@ -400,6 +410,23 @@ mod tests {
             None,
             "no endpoint override by default"
         );
+    }
+
+    #[test]
+    fn provider_effort_follows_the_same_precedence() {
+        use crate::domain::effort::Effort;
+
+        let cli = ConfigOverrides {
+            provider_effort: Some(Effort::High),
+            ..ConfigOverrides::default()
+        };
+        let file = ConfigOverrides {
+            provider_effort: Some(Effort::Low),
+            ..ConfigOverrides::default()
+        };
+        let cfg = AppConfig::resolve(&[(ConfigLayer::File, file), (ConfigLayer::Cli, cli)]);
+        assert_eq!(cfg.provider_effort, Some(Effort::High));
+        assert_eq!(AppConfig::resolve(&[]).provider_effort, None);
     }
 
     #[test]

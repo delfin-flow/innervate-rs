@@ -19,6 +19,7 @@ use crate::contracts::approval::ApprovalRegistry;
 use crate::contracts::run_service::RunService;
 use crate::domain::approval::ApprovalOutcome;
 use crate::domain::config::AppConfig;
+use crate::domain::effort::Effort;
 use crate::domain::event::RunEventKind;
 use crate::domain::exit::Exit;
 use crate::domain::message::Message;
@@ -29,7 +30,14 @@ use crate::registry::app;
 
 /// Boot is already done by `main`; this resolves the same engine and drives one run to its
 /// terminal, rendering the event stream on stdout (human or `--json` NDJSON).
-pub async fn run(config: &AppConfig, prompt: &str, json_mode: bool) -> Result<Exit, CliError> {
+pub async fn run(
+    config: &AppConfig,
+    prompt: &str,
+    json_mode: bool,
+    model: Option<String>,
+    provider: Option<String>,
+    effort: Option<Effort>,
+) -> Result<Exit, CliError> {
     if credential_missing(config) {
         return Err(CliError::config(format!(
             "a provider model is configured but {PROVIDER_KEY_ENV} is not set in the environment"
@@ -55,6 +63,9 @@ pub async fn run(config: &AppConfig, prompt: &str, json_mode: bool) -> Result<Ex
         pricing: config.pricing.clone(),
         provider_details: json!({}),
         cwd: None,
+        model,
+        provider,
+        effort,
     };
 
     let mut stream = run_service.run(request, CancellationToken::new());

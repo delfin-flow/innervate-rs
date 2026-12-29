@@ -14,6 +14,7 @@ use crate::domain::config::{
     AppConfig, ConfigLayer, ConfigOverrides, ProviderSelection, SessionStoreKind,
 };
 use crate::domain::confinement::ConfinementMode;
+use crate::domain::effort::Effort;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::expert::ExpertProfile;
 use crate::domain::policy::PolicySnapshot;
@@ -96,6 +97,7 @@ impl FileConfig {
                     provider_model_id: raw.provider_model_id,
                     provider_base_url: raw.provider_base_url,
                     provider: raw.provider,
+                    provider_effort: raw.provider_effort,
                     policy_profile_path: raw.policy_profile_path,
                     session_store: raw.session_store,
                     max_turns: raw.limits.max_turns,
@@ -274,6 +276,8 @@ struct RawConfig {
     /// A local model server instead of the vendor default (`genai` honours it).
     provider_base_url: Option<String>,
     provider: Option<ProviderSelection>,
+    /// Boot default reasoning effort for every run/one-shot (D29).
+    provider_effort: Option<Effort>,
     policy_profile_path: Option<String>,
     session_store: Option<SessionStoreKind>,
     /// `off` (default) or `landlock` (R15).
@@ -430,6 +434,22 @@ mod tests {
         let cfg = FileConfig::new(Some(path));
         let err = cfg.load().unwrap_err();
         assert_eq!(err.detail().unwrap()["kind"], "config");
+    }
+
+    #[test]
+    fn provider_effort_reads_the_documented_words_and_rejects_unknown_ones() {
+        let path = write_temp_config("effort-ok", "provider_effort = \"xhigh\"\n");
+        let cfg = FileConfig::new(Some(path)).load().expect("config");
+        assert_eq!(cfg.provider_effort, Some(Effort::XHigh));
+
+        let path = write_temp_config("effort-bad", "provider_effort = \"bogus\"\n");
+        let error = FileConfig::new(Some(path)).load().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Internal);
+        let detail = error.detail().expect("typed detail");
+        assert_eq!(detail["kind"], "config");
+        let message = detail["message"].as_str().unwrap_or_default();
+        assert!(message.contains("bogus"), "{message}");
+        assert!(!message.contains("unknown field"), "{message}");
     }
 
     #[test]

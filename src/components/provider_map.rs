@@ -45,20 +45,28 @@ impl ProviderMap {
     }
 
     /// The provider that serves a request: the boot default when the request selects
-    /// nothing, otherwise the named provider or a typed refusal.
+    /// nothing, otherwise the named provider or a typed refusal. A selection naming the
+    /// default provider's own identity resolves to the default (so a `ProviderMap::new(default)`
+    /// works without re-registering it); an unknown name still fails closed (D29/R20).
     fn resolve(&self, selection: Option<&ModelSelection>) -> Result<&Arc<dyn Provider>, Error> {
         match selection {
             None => Ok(&self.default),
-            Some(selection) => self.by_provider.get(&selection.provider).ok_or_else(|| {
-                Error::with_detail(
+            Some(selection) => {
+                if let Some(provider) = self.by_provider.get(&selection.provider) {
+                    return Ok(provider);
+                }
+                if selection.provider == self.default.provider_identity().provider {
+                    return Ok(&self.default);
+                }
+                Err(Error::with_detail(
                     ErrorCode::CapabilityMissing,
                     json!({
                         "reason": "provider_not_registered",
                         "provider": selection.provider.as_str(),
                         "model": selection.model.as_str(),
                     }),
-                )
-            }),
+                ))
+            }
         }
     }
 }
@@ -183,6 +191,27 @@ mod tests {
             genai.seen.lock().unwrap().as_slice(),
             &[Some("cheap".to_string())],
             "the per-request model reaches the adapter"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_selection_naming_the_default_identity_uses_the_default() {
+        let default = Arc::new(NamedProvider {
+            provider: "demo",
+            model: "demo-model",
+            seen: Mutex::new(Vec::new()),
+        });
+        // Only the default is registered; a ProviderMap like this used to refuse `demo`.
+        let map = ProviderMap::new(default.clone());
+        let selection = ModelSelection::new("demo", "overridden-model");
+        let _ = map
+            .stream(&request(Some(selection)), CancellationToken::new())
+            .await
+            .expect("the default identity resolves to the default provider");
+        assert_eq!(
+            default.seen.lock().unwrap().as_slice(),
+            &[Some("overridden-model".to_string())],
+            "the per-request model still reaches the adapter"
         );
     }
 

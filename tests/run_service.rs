@@ -31,6 +31,9 @@ fn request(tools: ToolCatalog) -> RunRequest {
         pricing: Default::default(),
         provider_details: json!({}),
         cwd: None,
+        model: None,
+        provider: None,
+        effort: None,
     }
 }
 

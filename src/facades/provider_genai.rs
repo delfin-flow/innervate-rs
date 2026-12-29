@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::components::accumulator::Accumulator;
 use crate::contracts::provider::{Provider, ProviderEvent, ProviderIdentity, ProviderStream};
+use crate::domain::effort::Effort;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::{StopReason, PROVIDER_ERROR_STOP_REASON};
 use crate::domain::message::{MessageContent, Role};
@@ -36,7 +37,7 @@ use crate::domain::tool::ToolCatalog;
 use crate::domain::usage::Usage;
 
 use genai::chat::{
-    ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent, Tool as GenaiTool,
+    ChatMessage, ChatOptions, ChatRequest, ChatStreamEvent, ReasoningEffort, Tool as GenaiTool,
     ToolCall as GenaiToolCall, ToolResponse as GenaiToolResponse, Usage as GenaiUsage,
 };
 use genai::resolver::{AuthData, AuthResolver};
@@ -124,7 +125,7 @@ impl Provider for GenaiProvider {
             let chat_request = build_chat_request(request)?;
             // `capture_usage` gives the End event its counters; tool calls are NOT captured
             // (the fragment trap) — the accumulator owns them.
-            let options = ChatOptions::default().with_capture_usage(true);
+            let options = chat_options(request);
             let model = self.model_for(request).to_string();
 
             let response = self
@@ -253,6 +254,35 @@ fn retry_wait_ms(error: &genai::Error) -> u64 {
 // ---------------------------------------------------------------------------
 // Request construction
 // ---------------------------------------------------------------------------
+
+/// Build the per-turn `genai` chat options (D29): usage capture always, and the requested
+/// reasoning effort when the selection carries one. An absent effort sends no
+/// `reasoning_effort` at all (the provider default).
+fn chat_options(request: &ModelRequest) -> ChatOptions {
+    let mut options = ChatOptions::default().with_capture_usage(true);
+    if let Some(effort) = request
+        .selection
+        .as_ref()
+        .and_then(|selection| selection.effort)
+    {
+        options = options.with_reasoning_effort(map_effort(effort));
+    }
+    options
+}
+
+/// The pure neutral→genai effort mapping (D29): `off` is explicit no-reasoning (`Zero`);
+/// the remaining words map one-to-one.
+fn map_effort(effort: Effort) -> ReasoningEffort {
+    match effort {
+        Effort::Off => ReasoningEffort::Zero,
+        Effort::Minimal => ReasoningEffort::Minimal,
+        Effort::Low => ReasoningEffort::Low,
+        Effort::Medium => ReasoningEffort::Medium,
+        Effort::High => ReasoningEffort::High,
+        Effort::XHigh => ReasoningEffort::XHigh,
+        Effort::Max => ReasoningEffort::Max,
+    }
+}
 
 /// Build the `genai` request from the neutral one: messages, the task-scoped tool catalogue
 /// (omitted entirely when empty — the expert/no-tools path) and the system prompt (genai
@@ -908,6 +938,42 @@ mod tests {
             Some(ModelSelection::new("genai", "cheap-model")),
         );
         assert_eq!(request.selection.as_ref().unwrap().model, "cheap-model");
+    }
+
+    #[test]
+    fn effort_maps_onto_genai_reasoning_effort() {
+        for (effort, expected) in [
+            (Effort::Off, "zero"),
+            (Effort::Minimal, "minimal"),
+            (Effort::Low, "low"),
+            (Effort::Medium, "medium"),
+            (Effort::High, "high"),
+            (Effort::XHigh, "xhigh"),
+            (Effort::Max, "max"),
+        ] {
+            assert_eq!(
+                map_effort(effort).variant_name(),
+                expected,
+                "effort {effort}"
+            );
+        }
+        assert!(matches!(map_effort(Effort::Off), ReasoningEffort::Zero));
+    }
+
+    #[test]
+    fn chat_options_carry_the_selection_effort_only_when_set() {
+        let without = request_with(ToolCatalog::new(), None);
+        let options = chat_options(&without);
+        assert_eq!(options.capture_usage, Some(true));
+        assert!(options.reasoning_effort.is_none());
+
+        let selection = ModelSelection::new("genai", "test-model").with_effort(Some(Effort::High));
+        let with = request_with(ToolCatalog::new(), Some(selection));
+        let options = chat_options(&with);
+        assert!(matches!(
+            options.reasoning_effort,
+            Some(ReasoningEffort::High)
+        ));
     }
 
     #[test]

@@ -495,6 +495,10 @@ mod tests {
         vec![
             SessionEntryKind::Input(Message::user("hi")),
             SessionEntryKind::ProviderSelected(ModelSelection::new("demo", "demo-model")),
+            SessionEntryKind::ProviderSelected(
+                ModelSelection::new("demo", "demo-model")
+                    .with_effort(Some(crate::domain::effort::Effort::Medium)),
+            ),
             SessionEntryKind::PolicyRecorded(PolicySnapshot::default()),
             SessionEntryKind::Assistant(Message::assistant_text("hello")),
             SessionEntryKind::ToolCall(ToolCall {

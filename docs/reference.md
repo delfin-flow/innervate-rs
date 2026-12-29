@@ -11,7 +11,7 @@ work; every action is reachable from the CLI.
 
 | Command | What it does |
 |---|---|
-| `innervate run [PROMPT]` | Run a prompt (the primary command — also the default when no subcommand is given). Prompt from the positional argument, `--prompt`, or stdin; a run with no prompt is a usage error, never a hang. |
+| `innervate run [PROMPT]` | Run a prompt (the primary command — also the default when no subcommand is given). Prompt from the positional argument, `--prompt`, or stdin; a run with no prompt is a usage error, never a hang. Takes `--model`/`--provider`/`--effort` (D29) and forwards them to `runs.start`. |
 | `innervate start` (`-s`, `--start`) | Run the runtime in the foreground (the daemon). Canonical spelling is `start`; `--start` is a hidden alias. |
 | `innervate stop` | Shut the runtime down, cancelling in-flight runs. |
 | `innervate cancel <run_id>` | Cancel one run (distinct from `stop`: same event outcome, smaller blast radius). |
@@ -25,6 +25,24 @@ Read commands (`status`, `tools`, `sessions`, `replay`) and `run` take `--json`.
 one event or result per line, `schema_version` in every envelope — and never interleaves with human
 rendering. Human mode puts the rendered result on stdout and progress on stderr; stdout stays
 pipeable.
+
+`--config <PATH>` is a **global** flag: `start --config <path>` and `-p --config <path>` load that
+file instead of the XDG default (also `mcp serve --config <path>`). `run` and the other client
+commands never read a config file themselves — the daemon owns the configuration for those
+commands.
+
+**Per-run selection (D29).** `-p` (and the bare-prompt form) and `run` accept:
+
+| Flag | Effect |
+|---|---|
+| `--model <MODEL>` | Override the model for this run. The loop records it in `provider_selected` and prices usage against it. |
+| `--provider <PROVIDER>` | Override the provider for this run; **requires `--model`** (without it: usage error, exit 2). An unknown provider fails the run closed with `capability_missing` (exit 7). |
+| `--effort <EFFORT>` | Override the reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (case-insensitive). An unknown word is a usage error naming the valid words (exit 2). |
+
+The config's `provider_effort` is the boot default; a per-run `--effort` overrides it. The one-shot
+folds the default into its `RunRequest`; the daemon applies its boot default when `runs.start`
+omits `effort`. An absent effort sends no `reasoning_effort` to the provider (the provider
+default). `run` forwards optional `model`, `provider` and `effort` strings in `runs.start` params.
 
 `run` also takes the approval flags (mutually exclusive, both explicit host choices):
 
@@ -51,7 +69,9 @@ text out of a pipe (R1/R20).
   before any buffer of that size is allocated.
 - **Handshake (R6).** Negotiates protocol version, instance id, features and max frame at connect.
   A protocol version mismatch returns `unsupported_version`.
-- **Requests (R5).** `runs.start`, `runs.attach { run_id, from_seq }`, `runs.cancel`,
+- **Requests (R5).** `runs.start { prompt, model?, provider?, effort? }` (the last three are
+  optional additive D29 overrides; a malformed `effort` is a protocol error naming the field),
+  `runs.attach { run_id, from_seq }`, `runs.cancel`,
   `runtime.stop`, `runtime.status`, `tools.list`, `sessions.list`, `approval.respond
   { run_id, call_id, token, outcome }`. Every run event carries the per-run `seq`; `runs.attach`
   replays from `from_seq` so a client resumes mid-run or receives the terminal snapshot. An
@@ -101,6 +121,7 @@ the component that needs it.
 provider = "demo"                    # "demo" (default) or "genai" (needs the feature, see below)
 provider_model_id = "claude-sonnet"  # a real model id requires INNERVATE_PROVIDER_KEY in the env
 provider_base_url = "http://127.0.0.1:11434/v1"  # a local model server; INNERVATE_PROVIDER_BASE_URL overrides
+provider_effort = "medium"           # boot default effort: off|minimal|low|medium|high|xhigh|max (D29)
 policy_profile_path = "/path/to/policy.toml"
 session_store = "memory"             # "memory" (default) or "file" — see Session storage (R26)
 confinement = "off"                  # "off" (default) or "landlock"; INNERVATE_CONFINEMENT overrides
@@ -122,6 +143,11 @@ max_cost_micros = 5000000         # cumulative cost cap in integer micro-units (
 # cache_read = 125000
 # cache_write = 0
 ```
+
+`provider_effort` is the boot default reasoning effort (D29): one of `off`, `minimal`, `low`,
+`medium`, `high`, `xhigh`, `max`. An invalid word is a config error naming the offending value
+(exit 3). It applies to every run and one-shot unless a per-run `--effort` (or `runs.start`
+`effort`) overrides it; `provider_model_id`/`provider_base_url` stay the boot model and endpoint.
 
 `provider_retry_budget_ms` is the cumulative wait budget a run may spend on recoverable provider
 limits (D23/S8). The default `0` surfaces a provider limit as `provider_limited` (exit 10) without
@@ -298,7 +324,8 @@ embedder's lifetime and nothing on disk.
   was recorded — plus the additive `entries`, `started_ms`, `updated_ms` and `storage` fields.
 - **`replay <run_id>`.** Reads the log and prints one event envelope per entry, `seq` from 0,
   `run_id` and `schema_version` stamped like the live stream. `--json` emits those envelopes as
-  NDJSON; human mode prints one line per entry. **This reproduces the recorded event order and
+  NDJSON; human mode prints one line per entry (a `provider_selected` line shows the effort when the
+  recorded selection carries one). **This reproduces the recorded event order and
   nothing else**: the log is the audit record, not a recording of the wire stream (no
   `text_delta` fragments, no timings, no interleaving), so replay is deterministic and honest
   about **not** reproducing real timing or races (R26). An unknown run is exit **1**
@@ -348,12 +375,15 @@ fails closed. Usage counters stay `Option` (a counter the provider did not repor
 `0`) with the provider's own usage object kept opaquely in `details`. Cancellation ends the turn as
 `cancelled`, not as a generic failure.
 
-`ModelRequest::selection` carries a typed `{ provider, model }` override for one request (`None` =
-the boot default). A request with an empty `ToolCatalog` publishes **no** `tools` field and streams
-text only: that is the seam the reasoning-only expert capability (D10/R31) composes, so an expert
-runs a cheaper model than its parent without a second adapter. The selection is recorded in the
-session log, never inferred. A request naming an unregistered provider fails closed
-(`capability_missing`) rather than silently running on the default model.
+`ModelRequest::selection` carries a typed `{ provider, model, effort? }` override for one request
+(`None` = the boot default). A request with an empty `ToolCatalog` publishes **no** `tools` field
+and streams text only: that is the seam the reasoning-only expert capability (D10/R31) composes, so
+an expert runs a cheaper model than its parent without a second adapter. The effective selection
+is recorded in the session log (`provider_selected`, with `effort` only when set) and usage is
+priced against it, never inferred from the boot model. A request naming an unregistered provider
+fails closed (`capability_missing`) rather than silently running on the default model. When a
+selection carries `effort`, `off` maps to genai's explicit no-reasoning (`Zero`) and the other
+words map one-to-one to `reasoning_effort`; an absent effort sends no `reasoning_effort`.
 
 ### `fs.*` (the first real tool family)
 

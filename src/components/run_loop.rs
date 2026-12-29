@@ -37,7 +37,7 @@ use crate::domain::message::Message;
 use crate::domain::policy::{PolicyDecision, ResourceLimits};
 use crate::domain::pricing::{cost_micros, PricingTable};
 use crate::domain::provider_limit::ProviderLimit;
-use crate::domain::request::{ModelRequest, RunRequest};
+use crate::domain::request::{ModelRequest, ModelSelection, RunRequest};
 use crate::domain::session::{SessionEntry, SessionEntryKind};
 use crate::domain::tool::{ToolArguments, ToolCall, ToolResult};
 use crate::domain::usage::Usage;
@@ -208,14 +208,23 @@ impl Driver {
         }
 
         // R6's provider axis is recorded, never inferred (D10/R31): the turn's provider and
-        // model are part of the audit log beside the messages they produced.
+        // model are part of the audit log beside the messages they produced. D29 resolves the
+        // effective selection once per run: a per-run override, else the boot identity.
         let identity = self.provider.provider_identity();
+        let provider = request
+            .provider
+            .clone()
+            .unwrap_or_else(|| identity.provider.clone());
+        let model = request
+            .model
+            .clone()
+            .unwrap_or_else(|| identity.model.clone());
+        let effective = ModelSelection::new(provider, model).with_effort(request.effort);
+        let has_override =
+            request.provider.is_some() || request.model.is_some() || request.effort.is_some();
         self.session.append(SessionEntry {
             timestamp_ms: now_ms(self.clock.as_ref()),
-            kind: SessionEntryKind::ProviderSelected(crate::domain::request::ModelSelection::new(
-                identity.provider.clone(),
-                identity.model.clone(),
-            )),
+            kind: SessionEntryKind::ProviderSelected(effective.clone()),
         });
 
         // R26: the snapshot the loop authorises against, recorded once per run. A decision
@@ -273,9 +282,10 @@ impl Driver {
                     tools: request.tools.clone(),
                     budget: request.budget.clone(),
                     provider_details: request.provider_details.clone(),
-                    // A run streams from its boot-selected provider; an expert call overrides
-                    // the model per request (D10/R31).
-                    selection: None,
+                    // A run streams from its boot-selected provider; a per-run override
+                    // (D29) is carried as the effective selection, and an expert call overrides
+                    // the model per request (D10/R31). No override keeps `None` as before.
+                    selection: has_override.then(|| effective.clone()),
                 };
                 // R25/S11: bytes in = the serialised outgoing request messages, counted when
                 // the request leaves the loop. A missing measurement fails closed.
@@ -516,8 +526,8 @@ impl Driver {
                 &request.pricing,
                 max_total_tokens,
                 max_cost_micros,
-                &identity.provider,
-                &identity.model,
+                &effective.provider,
+                &effective.model,
                 &turn_usage,
             ) {
                 Ok(turn_cost) => {
@@ -838,12 +848,12 @@ impl Driver {
                             .as_ref()
                             .and_then(|meta| meta.get("provider"))
                             .and_then(serde_json::Value::as_str)
-                            .unwrap_or(identity.provider.as_str());
+                            .unwrap_or(effective.provider.as_str());
                         let model = meta
                             .as_ref()
                             .and_then(|meta| meta.get("model"))
                             .and_then(serde_json::Value::as_str)
-                            .unwrap_or(identity.model.as_str());
+                            .unwrap_or(effective.model.as_str());
                         match validate_usage_report(
                             &request.pricing,
                             max_total_tokens,

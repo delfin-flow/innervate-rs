@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use crate::contracts::transport::Transport;
 use crate::domain::approval::{ApprovalAnswer, ApprovalOutcome, ApprovalRequest};
 use crate::domain::effect::Effect;
+use crate::domain::effort::Effort;
 use crate::domain::error::ErrorCode;
 use crate::domain::event::RunEventKind;
 use crate::domain::exit::Exit;
@@ -245,14 +246,29 @@ impl Client {
         prompt: &str,
         json_mode: bool,
         mode: ApprovalMode,
+        model: Option<&str>,
+        provider: Option<&str>,
+        effort: Option<Effort>,
     ) -> Result<Exit, ClientError> {
         let mode = mode.resolve(std::io::stdin().is_terminal());
         let mut standing: Vec<StandingApproval> = Vec::new();
         let id = self.next_id();
+        let mut params = serde_json::Map::new();
+        params.insert("prompt".to_string(), json!(prompt));
+        // D29: additive optional params; absent stays absent so older daemons see the old shape.
+        if let Some(model) = model {
+            params.insert("model".to_string(), json!(model));
+        }
+        if let Some(provider) = provider {
+            params.insert("provider".to_string(), json!(provider));
+        }
+        if let Some(effort) = effort {
+            params.insert("effort".to_string(), json!(effort.to_string()));
+        }
         self.send(Envelope::request(
             id,
             "runs.start",
-            Some(json!({ "prompt": prompt })),
+            Some(Value::Object(params)),
         ))
         .await?;
 

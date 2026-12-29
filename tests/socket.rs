@@ -116,6 +116,7 @@ async fn socket_path_replays_the_in_process_suite() {
         sessions: Arc::new(MemorySession::default()),
         modules: Arc::new(innervate_rs::components::containment::ModuleStatus::new()),
         diagnostics: Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
+        provider_effort: None,
     }));
 
     let listener = UnixListener::bind(&socket_path).expect("bind");

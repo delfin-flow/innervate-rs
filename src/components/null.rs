@@ -467,6 +467,9 @@ mod tests {
                     pricing: Default::default(),
                     provider_details: serde_json::Value::Null,
                     cwd: None,
+                    model: None,
+                    provider: None,
+                    effort: None,
                 },
                 CancellationToken::new(),
             )

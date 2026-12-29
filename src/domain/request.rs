@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use super::budget::Budget;
 use super::config::Limits;
+use super::effort::Effort;
 use super::message::Message;
 use super::policy::PolicySnapshot;
 use super::pricing::PricingTable;
@@ -19,6 +20,9 @@ use super::tool::ToolCatalog;
 pub struct ModelSelection {
     pub provider: String,
     pub model: String,
+    /// Optional reasoning effort for this selection (D29); `None` = provider default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
 }
 
 impl ModelSelection {
@@ -26,7 +30,14 @@ impl ModelSelection {
         Self {
             provider: provider.into(),
             model: model.into(),
+            effort: None,
         }
+    }
+
+    /// Attach (or clear) the effort for this selection (D29).
+    pub fn with_effort(mut self, effort: Option<Effort>) -> Self {
+        self.effort = effort;
+        self
     }
 }
 
@@ -66,4 +77,11 @@ pub struct RunRequest {
     /// filesystem facade use the process working directory; a host embedding the library sets it
     /// explicitly so a relative path never depends on how the process was started.
     pub cwd: Option<String>,
+    /// Per-run model override (D29); `None` = the boot provider's model.
+    pub model: Option<String>,
+    /// Per-run provider override (D29); `None` = the boot provider identity.
+    pub provider: Option<String>,
+    /// Per-run reasoning effort override (D29); `None` = no effort sent (provider default),
+    /// unless a host folds its config default into the request.
+    pub effort: Option<Effort>,
 }
