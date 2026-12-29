@@ -143,3 +143,5 @@ CLI mirror of every config option; cli implies provider-genai (S16, D31/D32)`), 
 `src/commands/{dispatch,start,oneshot}.rs`, `src/domain/config.rs`, `src/facades/config.rs`,
 `src/boot.rs`, `Cargo.toml`, `justfile`, `tests/integration/src/{selection,sessions-continuation}.test.ts`,
 and `docs/reference.md` + `README.md`.
+
+Usage: 21072564 tokens total; $1.598726
