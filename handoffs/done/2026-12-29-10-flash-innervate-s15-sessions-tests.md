@@ -1,6 +1,6 @@
 # S15 tests — long conversations (session transcript) red-first integration tests
 
-Status: open
+Status: done
 Date: 2026-12-29
 Model: flash
 Agent/Skill: developer
@@ -88,3 +88,16 @@ flash — black-box test writing over existing helpers; the contract is D30 and 
    flag), not a harness error.
 3. Commit red: `test(sessions): S15 long-conversation integration tests (red until implementation)`.
    Do not implement the feature — that is handoff `11`.
+
+## Result
+
+Added `sessions-continuation.test.ts` with 8 black-box integration cases covering D30 (one-shot
+file-store continuation, memory-store refusal exit 3, model/effort per-run non-stickiness, daemon
+file/memory continuation, malformed id exit 2 with nothing written, daemon `session_busy`, and
+conversation transcript `0600`/`0700` privacy). Ran `just integration`: all 8 new cases fail for
+the right reason (clap exit 2 on the unknown `--session` flag) and the other 147 tests pass; no
+implementation was added.
+
+Committed red as `1f7f358`.
+
+Output: `/development/innervate/tests/integration/src/sessions-continuation.test.ts`
