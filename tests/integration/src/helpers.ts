@@ -159,10 +159,11 @@ const daemons: Daemon[] = [];
 
 export async function startDaemon(
   env: Record<string, string>,
-  opts: { config?: string; cwd?: string; bin?: string } = {},
+  opts: { config?: string; cwd?: string; bin?: string; extraArgs?: string[] } = {},
 ): Promise<Daemon> {
   const args = ["start"];
   if (opts.config) args.push("--config", opts.config);
+  if (opts.extraArgs) args.push(...opts.extraArgs);
   // `bin` lets a suite run a differently-built binary (the provider feature build) without
   // changing the global `INNERVATE_BIN` other suites rely on.
   const child = spawn(opts.bin ?? innervateBin(), args, {
