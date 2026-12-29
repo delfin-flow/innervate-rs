@@ -102,3 +102,5 @@ Added the opt-in S12 live provider smoke suite and `just live` recipe in commit 
   live endpoint run was skipped, not executed.
 - Output location: `/development/innervate` (source commit `b210d5d`) and this note in
   `handoffs/done/`.
+
+Usage: 1953772 tokens total; $0.068888

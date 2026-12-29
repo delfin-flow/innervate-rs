@@ -88,3 +88,5 @@ daemon surface into a follow-up note rather than widening one run.
 Implemented D30 end to end: `ConversationStore` with the per-process memory store and the atomic/private NDJSON file facade, `RunLoop` session load/save with fail-closed typed errors (save only on clean `RunFinished`), CLI `--session` on `-p`/`run` (client-side id validation, memory-store config refusal for `-p`), daemon `runs.start.session_id` with one-active-run-per-session `session_busy`, boot wiring from `session_store`, `docs/reference.md` coverage, and owning-module unit tests (store, loop, runtime). All checks green: `just check`, `cargo build --locked`, `cargo test --no-default-features`, `just integration` (155 tests including `sessions-continuation.test.ts`), and `just panic-free`.
 
 Output: committed in `/development/innervate` as `03b03e7` (`feat(session): long conversations — engine-owned session transcript (S15, D30)`), covering `src/contracts/conversation.rs`, `src/components/conversation.rs`, `src/facades/conversation_file.rs`, the loop/runtime/CLI wiring, tests and `docs/reference.md`.
+
+Usage: 7136277 tokens total; $0.144132

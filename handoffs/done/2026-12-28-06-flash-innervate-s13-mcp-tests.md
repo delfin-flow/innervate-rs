@@ -111,3 +111,5 @@ Added the red-first S13 MCP edge-adapter integration tests in commit `671d505`
   import `[[mcp_server]]` exits 3 (strict config `unknown field mcp_server`). `just hygiene` green.
 - Output location: `/development/innervate` (source commit `671d505`), plus this note in
   `handoffs/done/`.
+
+Usage: 1685426 tokens total; $0.064822

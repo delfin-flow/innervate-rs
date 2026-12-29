@@ -84,3 +84,5 @@ Implemented the MCP edge adapter (S13, R19/D28) in commit `02c3a44`
   tests, including the 9 S13 MCP cases); `just panic-free` clean.
 - Output location: `/development/innervate` (source commit `02c3a44`) and this note in
   `handoffs/done/`.
+
+Usage: 11926317 tokens total; $0.227964

@@ -61,7 +61,7 @@ is the boundary, not the loop.
 
 ## 2. Long conversations and per-run model/effort switching
 
-Planned as S14 (D29) and S15 (D30): per-run model/provider/effort overrides across the crate,
+Delivered as S14 (D29) and S15 (D30): per-run model/provider/effort overrides across the crate,
 daemon and CLI, and an engine-owned conversation transcript that a later run continues with
 `--session <id>` — including switching the model/effort between runs of one conversation. The
 provider returns completion ids, not conversation handles; the transcript is innervate's.

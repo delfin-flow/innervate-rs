@@ -32,14 +32,18 @@ crate into engine plus opt-in surfaces (`cli`/`demo`/`provider-genai`, default f
 D25/D26), made config strict (`deny_unknown_fields`, D27), and added `-p` one-shot; **S10b** added
 the CI workflow running the full gate on push/PR and cleaned up the roadmap and docs. **S11**
 re-added and enforced R25's resource budgets — cumulative byte caps at the turn boundary and
-subprocess CPU/memory rlimits in the process supervisor.
+subprocess CPU/memory rlimits in the process supervisor. **S12** added the opt-in live provider
+smoke (`just live`, OpenRouter free tier, skipped without a key); **S13** added the feature-gated
+MCP edge adapter (`mcp` + `rmcp`: import `[[mcp_server]]` tools as `mcp.<server>.<tool>`, export
+via `innervate mcp serve`, loop unchanged, D28); **S14** added per-run model/provider/effort
+selection across crate, daemon and CLI (`Effort`, `provider_effort`, `--model`/`--provider`/`--effort`,
+`runs.start` params, effective-model pricing/audit, D29); **S15** added long conversations — an
+engine-owned session transcript (`ConversationStore` memory/file, `--session`/`session_id`,
+`session_busy`, per-run model/effort switch, D30).
 
-The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **274 Rust tests**),
-`just panic-free`, and `just integration` (TypeScript, 26 files / **128 tests**). Remaining
-backlog: **S12** — opt-in live provider smoke on a `:free` model (`just live`, never part of the
-gate); **S13** — feature-gated MCP edge adapter over `rmcp` (publish + consume, loop stays
-MCP-agnostic); **S14** — per-run model/provider/effort overrides across crate, daemon and CLI
-(D29); **S15** — long conversations: an engine-owned session transcript (D30).
+The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **301 Rust tests** with
+`cli,demo,mcp`), `just panic-free`, and `just integration` (TypeScript, 31 files / **155 tests**;
+the opt-in live suite is excluded). No card remains queued in the roadmap.
 
 ## Story cards
 
@@ -66,10 +70,10 @@ MCP-agnostic); **S14** — per-run model/provider/effort overrides across crate,
 | ✅ | S10a — Production readiness: surfaces + strict config + `-p` | `cli`/`demo` feature split (D25/D26), strict config (D27), `-p` one-shot, production-readiness integration tests (strict config, `-p`, feature split) | `just check` + `just integration` green on all three binary builds; engine build omits serve/demo; `-p` runs with no daemon; unknown key → exit 3 |
 | ✅ | S10b — Production readiness: CI + docs | CI workflow on push/PR (R29, `cargo-nextest`); README/quick-start with a real-provider + `[pricing]` example; roadmap/docs cleanup (S7 card + followup log, current-state rewrite, follow-up drift) | CI runs the full gate on push; README quick-start reflects the engine + surfaces model; roadmap has no S7 gap and fresh counts |
 | ✅ | S11 — R25 resource budgets (bytes, subprocess CPU/memory) | `max_bytes_in`/`max_bytes_out` enforced at the turn boundary; `max_subprocess_cpu_ms`/`max_subprocess_memory_bytes` as rlimits in the process supervisor; typed `budget_exceeded` terminal + session entries | scripted-server byte-budget fixture stops the run before the next request; a subprocess under a memory/CPU rlimit is refused or terminated and reaped; `just check` + `just integration` green |
-| ⬜ | S12 — Live provider smoke (OpenRouter free tier) | opt-in `just live` target gated on a key, never part of `just check`/`just integration`; happy path + real usage counters + a spend-cap exercise against a `:free` model | skips (not fails) without a key; exit 0 and provider-reported usage on a real endpoint; spend cap behaves against real usage |
-| ⬜ | S13 — MCP edge adapter (R19) | feature-gated MCP server (publish registered tools) and client (consume external tools) over `rmcp`; the loop stays MCP-agnostic (it only knows `Tool`); stdio integration test in the TS suite | a scripted MCP round-trip passes; MCP lifecycle never shapes run state; `just check` + `just integration` green |
-| ⬜ | S14 — Per-run model, provider and effort selection | `Effort` type + `provider_effort` config; `--config` on `-p`; `--model`/`--provider`/`--effort` on `-p` and `run`; `runs.start` params; crate `RunRequest` overrides; adapter `reasoning_effort`; pricing + audit against the effective selection (D29) | `-p --model`/`--effort` and daemon `run --model`/`--effort` record the effective selection in `ProviderSelected`; override pricing uses the effective model's rates; unknown effort → exit 2; `--provider` without `--model` → exit 2; unknown provider → `capability_missing`; `just check` + `just integration` green |
-| ⬜ | S15 — Long conversations (session transcript) | `ConversationStore` contract (memory + file), `RunRequest.session_id`, loop load/append/save, `--session` on `-p`/`run`, daemon `session_id` + `session_busy`, model/effort switch per run (D30) | two runs on one session carry the transcript (`replay` shows the history); failed run leaves it unchanged; memory store refused for `-p --session`; malformed id → exit 2; concurrent same-session run → `session_busy`; `just check` + `just integration` green |
+| ✅ | S12 — Live provider smoke (OpenRouter free tier) | opt-in `just live` target gated on a key, never part of `just check`/`just integration`; happy path + real usage counters + a spend-cap exercise against a `:free` model | skips (not fails) without a key; exit 0 and provider-reported usage on a real endpoint; spend cap behaves against real usage |
+| ✅ | S13 — MCP edge adapter (R19) | feature-gated MCP server (publish registered tools) and client (consume external tools) over `rmcp`; the loop stays MCP-agnostic (it only knows `Tool`); stdio integration test in the TS suite | a scripted MCP round-trip passes; MCP lifecycle never shapes run state; `just check` + `just integration` green |
+| ✅ | S14 — Per-run model, provider and effort selection | `Effort` type + `provider_effort` config; `--config` on `-p`; `--model`/`--provider`/`--effort` on `-p` and `run`; `runs.start` params; crate `RunRequest` overrides; adapter `reasoning_effort`; pricing + audit against the effective selection (D29) | `-p --model`/`--effort` and daemon `run --model`/`--effort` record the effective selection in `ProviderSelected`; override pricing uses the effective model's rates; unknown effort → exit 2; `--provider` without `--model` → exit 2; unknown provider → `capability_missing`; `just check` + `just integration` green |
+| ✅ | S15 — Long conversations (session transcript) | `ConversationStore` contract (memory + file), `RunRequest.session_id`, loop load/append/save, `--session` on `-p`/`run`, daemon `session_id` + `session_busy`, model/effort switch per run (D30) | two runs on one session carry the transcript (`replay` shows the history); failed run leaves it unchanged; memory store refused for `-p --session`; malformed id → exit 2; concurrent same-session run → `session_busy`; `just check` + `just integration` green |
 
 ## Follow-ups
 
@@ -99,6 +103,10 @@ are a separate, private artifact referenced by stem only.
 | `19-s10a-surfaces-strict-config.md` | S10a — `cli`/`demo` feature split, strict config (D27), `-p` one-shot |
 | `20-s10b-ci-and-docs.md` | S10b — CI workflow (R29), roadmap/docs cleanup |
 | `21-s11-resource-budgets.md` | S11 — R25 byte budgets at the turn boundary, subprocess CPU/memory rlimits |
+| `22-s12-live-smoke.md` | S12 — opt-in `just live` OpenRouter free-tier smoke, live suite structure |
+| `23-s13-mcp-adapter.md` | S13 — `mcp` feature, `[[mcp_server]]` import, `mcp serve` export, stdio tests (D28) |
+| `24-s14-selection.md` | S14 — `Effort`, `provider_effort`, per-run `--model`/`--provider`/`--effort`, effective pricing/audit (D29) |
+| `25-s15-long-sessions.md` | S15 — `ConversationStore`, `--session`/`session_id`, `session_busy` (D30) |
 
 The model notes for S4f–S6c ran in order (stems):
 `…-06-flash-innervate-s4f-approval-cli` (delivered),
@@ -110,26 +118,23 @@ The model notes for S4f–S6c ran in order (stems):
 `2026-12-01-12-flash-innervate-s6c-boot-phases` (delivered).
 
 The S10a/S10b/S11 model notes are delivered (`…-01-…-s10a-production-readiness`,
-`…-02-…-s10b-ci-and-docs`, `…-03-…-s11-r25-resource-budgets-tests`, `…-04-…-s11-r25-resource-budgets`).
-No model note remains queued for the delivered set; queued next (stems, run order) are the S12/S13
-notes: `2026-12-28-05-flash-innervate-s12-live-smoke` (S12 opt-in live suite),
-`2026-12-28-06-flash-innervate-s13-mcp-tests` (S13 red-first tests) and
-`2026-12-28-07-flash-innervate-s13-mcp-adapter` (S13 implementation); then the S14/S15 notes
-(run in order — S15 depends on S14): `2026-12-29-08-flash-innervate-s14-selection-tests`,
-`2026-12-29-09-flash-innervate-s14-selection-impl`,
-`2026-12-29-10-flash-innervate-s15-sessions-tests`,
-`2026-12-29-11-flash-innervate-s15-sessions-impl`.
+`…-02-…-s10b-ci-and-docs`, `…-03-…-s11-r25-resource-budgets-tests`, `…-04-…-s11-r25-resource-budgets`),
+as are the S12–S15 notes (`…-05-…-s12-live-smoke`, `…-06-…-s13-mcp-tests`,
+`…-07-…-s13-mcp-adapter`, `…-08-…-s14-selection-tests`, `…-09-…-s14-selection-impl`,
+`…-10-…-s15-sessions-tests`, `…-11-…-s15-sessions-impl`). No handoff remains queued.
 
 ## Test coverage
 
 `tests/integration` (pnpm + Vitest, black-box against the built binary) now covers every capability
-family end to end — **26 files / 128 tests**: cli, daemon lifecycle, run/streaming, protocol,
+family end to end — **31 files / 155 tests**: cli, daemon lifecycle, run/streaming, protocol,
 protocol edges (truncated body, unknown method, attach beyond the end, seq contiguity, concurrent
 runs, frame boundary), approvals, fs, process/reaping, subprocess rlimits, `tools --policy-profile`,
 budgets and deadlines, experts, tools over the daemon, cancellation semantics, session depth (replay with tool
 records, corrupt tail vs middle), configuration precedence and strict-config refusals, `-p`
-one-shot, the feature-split no-demo binary, plus the agentic-loop provider-limit, spend-limit and
-byte-budget scenarios. The Rust side stays the contract lock (**274 tests**).
+one-shot, the feature-split no-demo binary, per-run selection, long conversations, MCP import/export,
+plus the agentic-loop provider-limit, spend-limit and byte-budget scenarios. The opt-in live suite
+(`src/live/`, `just live`) is excluded from the gate. The Rust side stays the contract lock
+(**301 tests** with `cli,demo,mcp`).
 
 Findings from writing that suite, all fixed in the same change:
 

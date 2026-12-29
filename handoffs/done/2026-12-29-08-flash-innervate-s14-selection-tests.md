@@ -108,3 +108,5 @@ Added the red-first S14/D29 selection integration suite:
 137 integration tests pass. Committed red as `796fa6b`
 (`test(selection): S14 model/provider/effort selection integration tests (red until implementation)`).
 No feature implementation was done (handoff `09`).
+
+Usage: 1490754 tokens total; $0.115662

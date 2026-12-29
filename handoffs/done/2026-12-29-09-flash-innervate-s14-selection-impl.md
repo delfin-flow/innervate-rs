@@ -129,3 +129,5 @@ suite green:
 Code and docs: `/development/innervate` commit
 `6fecb49` (`feat(cli): per-run model/provider/effort selection across crate, daemon and CLI (S14, D29)`).
 Handoff note: `/development/innervate/handoffs/done/2026-12-29-09-flash-innervate-s14-selection-impl.md`.
+
+Usage: 7258071 tokens total; $0.143159

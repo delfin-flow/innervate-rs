@@ -7,7 +7,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D30 — Long conversations: an engine-owned session transcript
 
-- **Date:** 2026-12-29 · **Status:** accepted (test contract; implementation follows, after D29)
+- **Date:** 2026-12-29 · **Status:** accepted (implemented)
 - **Context.** Chat-completions endpoints (the `genai` chat stream) are **stateless**: the provider
   returns a completion id, never a conversation handle; every turn must resend the full message
   history. "Session ids" therefore belong to innervate, not the provider — a future provider-side
@@ -52,7 +52,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D29 — Per-run model, provider and effort overrides across the three surfaces
 
-- **Date:** 2026-12-29 · **Status:** accepted (test contract; implementation follows)
+- **Date:** 2026-12-29 · **Status:** accepted (implemented)
 - **Decision:**
   1. **Effort.** New domain enum `Effort` with the words `off`, `minimal`, `low`, `medium`, `high`,
      `xhigh`, `max` (serde snake_case; CLI case-insensitive). The `genai` adapter maps it onto
@@ -91,7 +91,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D28 — MCP is an edge adapter: import MCP tools, export innervate tools, loop unchanged
 
-- **Date:** 2026-12-28 · **Status:** accepted (test contract; implementation follows)
+- **Date:** 2026-12-28 · **Status:** accepted (implemented)
 - **Decision:** MCP (R19) is an optional edge adapter behind a Cargo feature **`mcp`** (optional
   `rmcp` dependency; default features stay `[]`). The loop, `contracts/` and `domain/` stay
   MCP-free: the loop only knows `Tool`, and MCP lifecycle never shapes run state.
