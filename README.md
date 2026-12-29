@@ -42,10 +42,10 @@ hygiene guard; `just live` exercises a real OpenRouter endpoint when a key is pr
 ## Quick start
 
 ```sh
-cargo build --release                                   # engine library only (default features = [])
-cargo build --release --features cli,demo               # binary + zero-key demo provider/tools
-cargo build --release --features cli,provider-genai     # binary + real genai adapter
-cargo build --release --features cli,provider-genai,mcp # + MCP edge adapter
+cargo build --release                          # engine library only (default features = [])
+cargo build --release --features cli           # binary + real genai adapter (`cli` implies it)
+cargo build --release --features cli,demo      # + zero-key demo provider/tools
+cargo build --release --features cli,demo,mcp  # + MCP edge adapter
 ```
 
 Demo smoke (no key, no daemon): `innervate -p "TEXT hi"`. Real provider — key from the environment
@@ -69,10 +69,22 @@ output = 2000000
 ```
 
 ```sh
-innervate -p "Explain the failing test"   # one-shot in-process; --model/--effort/--session per run
-innervate start                           # daemon in the foreground
-innervate run "Summarise the diff"        # one prompt through the daemon
+innervate config init                    # write a valid, fully commented example to the XDG default
+innervate config validate                # check it (file + env + CLI mirrors), exit 0/3
+
+innervate -p "Explain the failing test"   # one-shot in-process; --provider/--model/--effort are config mirrors here
+innervate start                           # daemon in the foreground (config mirrors accepted)
+innervate run "Summarise the diff"        # one prompt through the daemon (--model/--provider/--effort are per-run)
 innervate status; innervate sessions; innervate replay <run_id>
+```
+
+No config file at all? Every option is also a CLI flag, so a real provider one-shot needs only the
+key in the environment (D31):
+
+```sh
+export INNERVATE_PROVIDER_KEY=...
+innervate -p --provider genai --model open_router::<vendor>/<model>:free \
+  --provider-base-url https://openrouter.ai/api/v1/ "Explain the failing test"
 ```
 
 Read next: [`docs/proposal.md`](docs/proposal.md) · [`docs/reference.md`](docs/reference.md) · [`docs/decisions.md`](docs/decisions.md) ·

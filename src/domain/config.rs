@@ -304,6 +304,42 @@ impl AppConfig {
         }
     }
 
+    /// D31 consistency rules (boot and `config validate`): `provider = "genai"` must name its
+    /// model (no silent demo fallback), `provider = "demo"` refuses a model id (it would be
+    /// ignored), the in-flight cap is at least one, and pricing completeness still holds.
+    pub fn validate(&self) -> Result<(), Error> {
+        match self.provider {
+            ProviderSelection::Genai => {
+                let has_model = self
+                    .provider_model_id
+                    .as_deref()
+                    .map(|model| !model.trim().is_empty())
+                    .unwrap_or(false);
+                if !has_model {
+                    return Err(config_error(
+                        "provider = \"genai\" requires provider_model_id".to_string(),
+                    ));
+                }
+            }
+            ProviderSelection::Demo => {
+                if self.provider_model_id.is_some() {
+                    return Err(config_error(
+                        "provider = \"demo\" refuses provider_model_id (the demo provider \
+                         ignores a model id)"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+        if self.limits.max_outstanding_calls == Some(0) {
+            return Err(config_error(
+                "max_outstanding_calls must be at least 1".to_string(),
+            ));
+        }
+        self.validate_pricing()?;
+        Ok(())
+    }
+
     /// D24 startup completeness check: when `max_cost_micros` is set, every model the config
     /// can call (the boot model and each configured expert) must have a pricing entry.
     pub fn validate_pricing(&self) -> Result<(), Error> {
@@ -345,6 +381,13 @@ impl AppConfig {
         }
         Ok(())
     }
+}
+
+fn config_error(message: String) -> Error {
+    Error::with_detail(
+        ErrorCode::Internal,
+        json!({ "kind": "config", "message": message }),
+    )
 }
 
 #[cfg(test)]
@@ -462,5 +505,67 @@ mod tests {
         };
         let cfg = AppConfig::resolve(&[(ConfigLayer::File, file), (ConfigLayer::Env, env)]);
         assert_eq!(cfg.experts, vec![profile]);
+    }
+
+    #[test]
+    fn validate_refuses_genai_without_a_model() {
+        let cfg = AppConfig {
+            provider: ProviderSelection::Genai,
+            provider_model_id: None,
+            ..AppConfig::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert_eq!(err.detail().unwrap()["kind"], "config");
+        assert!(err.detail().unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("provider_model_id"));
+
+        let empty = AppConfig {
+            provider: ProviderSelection::Genai,
+            provider_model_id: Some("  ".into()),
+            ..AppConfig::default()
+        };
+        assert!(
+            empty.validate().is_err(),
+            "a blank model id is still missing"
+        );
+    }
+
+    #[test]
+    fn validate_refuses_demo_with_a_model_id() {
+        let cfg = AppConfig {
+            provider: ProviderSelection::Demo,
+            provider_model_id: Some("demo-alt".into()),
+            ..AppConfig::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert_eq!(err.detail().unwrap()["kind"], "config");
+    }
+
+    #[test]
+    fn validate_refuses_a_zero_in_flight_cap() {
+        let cfg = AppConfig {
+            limits: Limits {
+                max_outstanding_calls: Some(0),
+                ..Limits::default()
+            },
+            ..AppConfig::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert!(err.detail().unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("max_outstanding_calls"));
+    }
+
+    #[test]
+    fn a_valid_genai_config_passes_validate() {
+        let cfg = AppConfig {
+            provider: ProviderSelection::Genai,
+            provider_model_id: Some("open_router::x/y:free".into()),
+            ..AppConfig::default()
+        };
+        cfg.validate().expect("genai with a model is consistent");
     }
 }

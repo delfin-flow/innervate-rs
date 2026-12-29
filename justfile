@@ -59,24 +59,25 @@ build:
 
 # --- integration -------------------------------------------------------------
 
-# The three binaries the black-box suite drives (demo, genai, no-demo); shared by both integration recipes.
+# The two binaries the black-box suite drives (demo+genai via `cli`, no-demo); shared by both
+# integration recipes. D32: `cli` implies `provider-genai`, so the demo build already carries the
+# real adapter — the demo/genai distinction is config `provider`, not adapter availability.
 build-integration: build
-    cargo build --locked --features cli,demo,provider-genai,mcp --target-dir target/genai
     cargo build --locked --features cli --target-dir target/nodemo
 
 # The whole black-box suite (R28) — nothing skipped. First run only: pnpm --dir tests/integration install
 integration: build-integration
     INNERVATE_BIN="$(pwd)/target/debug/innervate" \
-    INNERVATE_PROVIDER_BIN="$(pwd)/target/genai/debug/innervate" \
+    INNERVATE_PROVIDER_BIN="$(pwd)/target/debug/innervate" \
     INNERVATE_NODEMO_BIN="$(pwd)/target/nodemo/debug/innervate" \
     pnpm --dir tests/integration test
 
 # The focused agentic-loop run: only the suites that drive the scripted local model server
-# (tests/integration/{server,scenarios,src/provider}). Builds the same three binaries as the full
+# (tests/integration/{server,scenarios,src/provider}). Builds the same two binaries as the full
 # gate, then runs just that directory — no duplicate full run.
 integration-llm: build-integration
     INNERVATE_BIN="$(pwd)/target/debug/innervate" \
-    INNERVATE_PROVIDER_BIN="$(pwd)/target/genai/debug/innervate" \
+    INNERVATE_PROVIDER_BIN="$(pwd)/target/debug/innervate" \
     INNERVATE_NODEMO_BIN="$(pwd)/target/nodemo/debug/innervate" \
     pnpm --dir tests/integration vitest run src/provider
 
@@ -90,5 +91,5 @@ live:
         exit 0
     fi
     just build-integration
-    INNERVATE_PROVIDER_BIN="$(pwd)/target/genai/debug/innervate" \
+    INNERVATE_PROVIDER_BIN="$(pwd)/target/debug/innervate" \
     pnpm --dir tests/integration vitest run --config vitest.live.config.ts

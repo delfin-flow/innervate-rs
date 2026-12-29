@@ -48,7 +48,7 @@ pub struct DaemonSetup {
 /// an error here, before the socket is bound and before any run is served.
 pub fn prepare_with_config(config: &AppConfig) -> Result<DaemonSetup, CliError> {
     config
-        .validate_pricing()
+        .validate()
         .map_err(|e| CliError::config(human_message(&e)))?;
     if credential_missing(config) {
         return Err(CliError::config(format!(

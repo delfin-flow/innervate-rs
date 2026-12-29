@@ -5,6 +5,7 @@
 //! argument parsing.
 
 pub mod banner;
+pub mod config;
 pub mod dispatch;
 pub mod error;
 #[cfg(feature = "mcp")]
@@ -12,10 +13,18 @@ pub mod mcp;
 pub mod oneshot;
 pub mod start;
 
-use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
+use clap::{Parser, Subcommand};
+use serde::Deserialize;
+
+use crate::commands::error::{human_message, CliError};
+use crate::domain::config::{ConfigOverrides, ProviderSelection, SessionStoreKind};
+use crate::domain::confinement::ConfinementMode;
 use crate::domain::effort::Effort;
+use crate::domain::expert::ExpertProfile;
+use crate::domain::pricing::{PriceRates, PricingTable};
+use crate::domain::request::ModelSelection;
 
 #[derive(Parser)]
 #[command(
@@ -52,7 +61,12 @@ pub struct Cli {
     #[arg(long, value_name = "ID")]
     pub session: Option<String>,
 
-    /// Per-run model/provider/effort overrides (also accepted by `run`).
+    /// Config mirrors (D31): every config option as a CLI flag, the highest config layer on
+    /// `start`, `-p` and `config validate`.
+    #[command(flatten)]
+    pub config_args: ConfigArgs,
+
+    /// Per-run model/provider/effort overrides (D29; config mirrors on `start`/`-p`).
     #[command(flatten)]
     pub selection: SelectionArgs,
 
@@ -61,14 +75,15 @@ pub struct Cli {
 }
 
 /// Shared per-run selection flags (D29). Flattened into the top-level CLI (so `-p` and the
-/// bare-prompt form accept them) and into `run`.
+/// bare-prompt form accept them), into `start` (as config mirrors, D31) and into `run` (as
+/// per-run overrides).
 #[derive(clap::Args, Clone, Debug, Default)]
 pub struct SelectionArgs {
     /// Override the model for this run.
     #[arg(long, value_name = "MODEL")]
     pub model: Option<String>,
 
-    /// Override the provider for this run (requires --model).
+    /// Override the provider for this run (requires --model on `run`).
     #[arg(long, value_name = "PROVIDER")]
     pub provider: Option<String>,
 
@@ -77,9 +92,397 @@ pub struct SelectionArgs {
     pub effort: Option<Effort>,
 }
 
+impl SelectionArgs {
+    /// The first set selection flag, for a usage diagnostic.
+    pub fn first_flag(&self) -> Option<String> {
+        if self.model.is_some() {
+            return Some("--model".to_string());
+        }
+        if self.provider.is_some() {
+            return Some("--provider".to_string());
+        }
+        if self.effort.is_some() {
+            return Some("--effort".to_string());
+        }
+        None
+    }
+
+    /// Whether any selection flag is set.
+    pub fn has_any(&self) -> bool {
+        self.first_flag().is_some()
+    }
+}
+
+/// The CLI mirror of every config option (D31). Flattened into the top-level `Cli` (for `-p`/
+/// the bare prompt) and into `StartArgs`/`config validate`. A repeated structured flag replaces
+/// the file's whole block for that option.
+#[derive(clap::Args, Clone, Debug, Default)]
+pub struct ConfigArgs {
+    /// A local model server base URL (`provider_base_url`).
+    #[arg(long = "provider-base-url", value_name = "URL")]
+    pub provider_base_url: Option<String>,
+
+    /// Path to a host-owned policy profile (`policy_profile_path`).
+    #[arg(long = "policy-profile", value_name = "PATH")]
+    pub policy_profile: Option<PathBuf>,
+
+    /// Where sessions are stored (`session_store`): memory or file.
+    #[arg(long = "session-store", value_name = "KIND", value_parser = parse_session_store)]
+    pub session_store: Option<SessionStoreKind>,
+
+    /// Kernel confinement backend (`confinement`): off or landlock.
+    #[arg(long = "confinement", value_name = "MODE", value_parser = parse_confinement)]
+    pub confinement: Option<ConfinementMode>,
+
+    /// Maximum turns per run (`[limits] max_turns`).
+    #[arg(long = "max-turns", value_name = "N")]
+    pub max_turns: Option<u64>,
+    /// Maximum tool calls per run (`[limits] max_tool_calls`).
+    #[arg(long = "max-tool-calls", value_name = "N")]
+    pub max_tool_calls: Option<u64>,
+    /// Maximum tool calls in flight at once (`[limits] max_outstanding_calls`).
+    #[arg(long = "max-outstanding-calls", value_name = "N")]
+    pub max_outstanding_calls: Option<u64>,
+    /// Bounded approval wait in milliseconds (`[limits] approval_wait_ms`).
+    #[arg(long = "approval-wait-ms", value_name = "MS")]
+    pub approval_wait_ms: Option<u64>,
+    /// Whole-run wall deadline in milliseconds (`[limits] run_deadline_ms`).
+    #[arg(long = "run-deadline-ms", value_name = "MS")]
+    pub run_deadline_ms: Option<u64>,
+    /// Per-tool wall deadline in milliseconds (`[limits] tool_deadline_ms`).
+    #[arg(long = "tool-deadline-ms", value_name = "MS")]
+    pub tool_deadline_ms: Option<u64>,
+    /// Cumulative provider-limit wait budget (`[limits] provider_retry_budget_ms`).
+    #[arg(long = "provider-retry-budget-ms", value_name = "MS")]
+    pub provider_retry_budget_ms: Option<u64>,
+    /// Cumulative token cap (`[limits] max_total_tokens`).
+    #[arg(long = "max-total-tokens", value_name = "N")]
+    pub max_total_tokens: Option<u64>,
+    /// Cumulative cost cap in micro-units (`[limits] max_cost_micros`).
+    #[arg(long = "max-cost-micros", value_name = "N")]
+    pub max_cost_micros: Option<u64>,
+    /// Cumulative provider input bytes (`[limits] max_bytes_in`).
+    #[arg(long = "max-bytes-in", value_name = "N")]
+    pub max_bytes_in: Option<u64>,
+    /// Cumulative provider output bytes (`[limits] max_bytes_out`).
+    #[arg(long = "max-bytes-out", value_name = "N")]
+    pub max_bytes_out: Option<u64>,
+    /// Per-subprocess CPU rlimit in milliseconds (`[limits] max_subprocess_cpu_ms`).
+    #[arg(long = "max-subprocess-cpu-ms", value_name = "MS")]
+    pub max_subprocess_cpu_ms: Option<u64>,
+    /// Per-subprocess virtual-memory rlimit in bytes (`[limits] max_subprocess_memory_bytes`).
+    #[arg(long = "max-subprocess-memory-bytes", value_name = "N")]
+    pub max_subprocess_memory_bytes: Option<u64>,
+
+    /// One `[pricing]` entry as JSON: `{provider, model, input?, output?, cache_read?,
+    /// cache_write?}`. Replaces the file's whole `[pricing]` block.
+    #[arg(long = "price", value_name = "JSON", value_parser = parse_price)]
+    price: Vec<PriceJson>,
+
+    /// One `[[expert]]` profile as JSON. Replaces the file's whole `[[expert]]` block.
+    #[arg(long = "expert", value_name = "JSON", value_parser = parse_expert)]
+    expert: Vec<ExpertJson>,
+
+    /// One `[[mcp_server]]` table as JSON: `{name, command, args?}` (only with the `mcp`
+    /// feature). Replaces the file's whole `[[mcp_server]]` block.
+    #[cfg(feature = "mcp")]
+    #[arg(long = "mcp-server", value_name = "JSON", value_parser = parse_mcp_server)]
+    mcp_server: Vec<McpServerJson>,
+}
+
+impl ConfigArgs {
+    /// The first set mirror flag, for a usage diagnostic.
+    pub fn first_flag(&self) -> Option<String> {
+        if self.provider_base_url.is_some() {
+            return Some("--provider-base-url".to_string());
+        }
+        if self.policy_profile.is_some() {
+            return Some("--policy-profile".to_string());
+        }
+        if self.session_store.is_some() {
+            return Some("--session-store".to_string());
+        }
+        if self.confinement.is_some() {
+            return Some("--confinement".to_string());
+        }
+        if self.max_turns.is_some() {
+            return Some("--max-turns".to_string());
+        }
+        if self.max_tool_calls.is_some() {
+            return Some("--max-tool-calls".to_string());
+        }
+        if self.max_outstanding_calls.is_some() {
+            return Some("--max-outstanding-calls".to_string());
+        }
+        if self.approval_wait_ms.is_some() {
+            return Some("--approval-wait-ms".to_string());
+        }
+        if self.run_deadline_ms.is_some() {
+            return Some("--run-deadline-ms".to_string());
+        }
+        if self.tool_deadline_ms.is_some() {
+            return Some("--tool-deadline-ms".to_string());
+        }
+        if self.provider_retry_budget_ms.is_some() {
+            return Some("--provider-retry-budget-ms".to_string());
+        }
+        if self.max_total_tokens.is_some() {
+            return Some("--max-total-tokens".to_string());
+        }
+        if self.max_cost_micros.is_some() {
+            return Some("--max-cost-micros".to_string());
+        }
+        if self.max_bytes_in.is_some() {
+            return Some("--max-bytes-in".to_string());
+        }
+        if self.max_bytes_out.is_some() {
+            return Some("--max-bytes-out".to_string());
+        }
+        if self.max_subprocess_cpu_ms.is_some() {
+            return Some("--max-subprocess-cpu-ms".to_string());
+        }
+        if self.max_subprocess_memory_bytes.is_some() {
+            return Some("--max-subprocess-memory-bytes".to_string());
+        }
+        if !self.price.is_empty() {
+            return Some("--price".to_string());
+        }
+        if !self.expert.is_empty() {
+            return Some("--expert".to_string());
+        }
+        #[cfg(feature = "mcp")]
+        if !self.mcp_server.is_empty() {
+            return Some("--mcp-server".to_string());
+        }
+        None
+    }
+
+    /// Whether any mirror flag is set.
+    pub fn has_any(&self) -> bool {
+        self.first_flag().is_some()
+    }
+
+    /// Fold the mirror flags (plus the shared `--provider`/`--model`/`--effort` selection) into
+    /// the CLI config layer. Structured blocks replace the file's whole block; a duplicate key is
+    /// a config error (exit 3); a malformed `--provider` is a usage error (exit 2).
+    pub fn to_overrides(&self, selection: &SelectionArgs) -> Result<ConfigOverrides, CliError> {
+        let provider = match selection.provider.as_deref() {
+            Some("demo") => Some(ProviderSelection::Demo),
+            Some("genai") => Some(ProviderSelection::Genai),
+            Some(other) => {
+                return Err(CliError::usage(format!(
+                    "--provider must be `demo` or `genai`, not `{other}`"
+                )))
+            }
+            None => None,
+        };
+        let pricing = if self.price.is_empty() {
+            None
+        } else {
+            Some(build_pricing(&self.price)?)
+        };
+        let experts = if self.expert.is_empty() {
+            None
+        } else {
+            Some(build_experts(&self.expert)?)
+        };
+        Ok(ConfigOverrides {
+            provider_model_id: selection.model.clone(),
+            provider_base_url: self.provider_base_url.clone(),
+            provider,
+            provider_effort: selection.effort,
+            policy_profile_path: self
+                .policy_profile
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
+            session_store: self.session_store,
+            max_turns: self.max_turns,
+            max_tool_calls: self.max_tool_calls,
+            max_outstanding_calls: self.max_outstanding_calls,
+            approval_wait_ms: self.approval_wait_ms,
+            run_deadline_ms: self.run_deadline_ms,
+            tool_deadline_ms: self.tool_deadline_ms,
+            provider_retry_budget_ms: self.provider_retry_budget_ms,
+            max_total_tokens: self.max_total_tokens,
+            max_cost_micros: self.max_cost_micros,
+            max_bytes_in: self.max_bytes_in,
+            max_bytes_out: self.max_bytes_out,
+            max_subprocess_cpu_ms: self.max_subprocess_cpu_ms,
+            max_subprocess_memory_bytes: self.max_subprocess_memory_bytes,
+            pricing,
+            confinement: self.confinement,
+            experts,
+        })
+    }
+
+    /// Build and validate the CLI `[[mcp_server]]` block (D28/D31). A malformed name or a
+    /// duplicate name is a config error (exit 3).
+    #[cfg(feature = "mcp")]
+    pub fn to_mcp_servers(&self) -> Result<Vec<crate::facades::config::McpServerConfig>, CliError> {
+        let mut servers: Vec<crate::facades::config::McpServerConfig> = Vec::new();
+        for entry in &self.mcp_server {
+            let server = crate::facades::config::McpServerConfig {
+                name: entry.name.clone(),
+                command: entry.command.clone(),
+                args: entry.args.clone(),
+            };
+            server
+                .validate()
+                .map_err(|e| CliError::config(human_message(&e)))?;
+            if servers.iter().any(|other| other.name == server.name) {
+                return Err(CliError::config(format!(
+                    "invalid mcp_server `{}`: name is configured twice",
+                    server.name
+                )));
+            }
+            servers.push(server);
+        }
+        Ok(servers)
+    }
+}
+
 /// Parse an effort word for clap, naming the valid words on failure (usage error, exit 2).
 fn parse_effort(value: &str) -> Result<Effort, String> {
     value.parse()
+}
+
+fn parse_session_store(value: &str) -> Result<SessionStoreKind, String> {
+    match value {
+        "memory" => Ok(SessionStoreKind::Memory),
+        "file" => Ok(SessionStoreKind::File),
+        other => Err(format!("must be `memory` or `file`, not `{other}`")),
+    }
+}
+
+fn parse_confinement(value: &str) -> Result<ConfinementMode, String> {
+    match value {
+        "off" => Ok(ConfinementMode::Off),
+        "landlock" => Ok(ConfinementMode::Landlock),
+        other => Err(format!("must be `off` or `landlock`, not `{other}`")),
+    }
+}
+
+/// One `--price` JSON object (D31): the same keys as a `[pricing]` table.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PriceJson {
+    provider: String,
+    model: String,
+    #[serde(default)]
+    input: Option<u64>,
+    #[serde(default)]
+    output: Option<u64>,
+    #[serde(default)]
+    cache_read: Option<u64>,
+    #[serde(default)]
+    cache_write: Option<u64>,
+}
+
+/// One `--expert` JSON object (D31): one `[[expert]]` table's keys.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpertJson {
+    name: String,
+    charter: String,
+    not_for: String,
+    system_prompt: String,
+    provider: String,
+    model: String,
+    #[serde(default = "default_max_material_bytes")]
+    max_material_bytes: usize,
+    #[serde(default = "default_max_output_bytes")]
+    max_output_bytes: usize,
+    #[serde(default = "default_expert_timeout_ms")]
+    timeout_ms: u64,
+}
+
+/// One `--mcp-server` JSON object (D31): `{name, command, args?}`.
+#[cfg(feature = "mcp")]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpServerJson {
+    name: String,
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+}
+
+fn default_max_material_bytes() -> usize {
+    32 * 1024
+}
+
+fn default_max_output_bytes() -> usize {
+    4 * 1024
+}
+
+fn default_expert_timeout_ms() -> u64 {
+    60_000
+}
+
+fn parse_price(value: &str) -> Result<PriceJson, String> {
+    serde_json::from_str(value).map_err(|e| e.to_string())
+}
+
+fn parse_expert(value: &str) -> Result<ExpertJson, String> {
+    serde_json::from_str(value).map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "mcp")]
+fn parse_mcp_server(value: &str) -> Result<McpServerJson, String> {
+    serde_json::from_str(value).map_err(|e| e.to_string())
+}
+
+/// Build the CLI `[pricing]` block; a repeated provider+model is a config error (exit 3).
+fn build_pricing(entries: &[PriceJson]) -> Result<PricingTable, CliError> {
+    let mut table = PricingTable::default();
+    for entry in entries {
+        if table.rates(&entry.provider, &entry.model).is_some() {
+            return Err(CliError::config(format!(
+                "pricing: duplicate price entry for provider `{}` model `{}`",
+                entry.provider, entry.model
+            )));
+        }
+        table.insert(
+            &entry.provider,
+            &entry.model,
+            PriceRates {
+                input: entry.input.unwrap_or(0),
+                output: entry.output.unwrap_or(0),
+                cache_read: entry.cache_read.unwrap_or(0),
+                cache_write: entry.cache_write.unwrap_or(0),
+            },
+        );
+    }
+    Ok(table)
+}
+
+/// Build and validate the CLI `[[expert]]` block; a bad profile or a duplicate name is a config
+/// error (exit 3).
+fn build_experts(entries: &[ExpertJson]) -> Result<Vec<ExpertProfile>, CliError> {
+    let mut profiles: Vec<ExpertProfile> = Vec::new();
+    for entry in entries {
+        let profile = ExpertProfile {
+            name: entry.name.clone(),
+            charter: entry.charter.clone(),
+            not_for: entry.not_for.clone(),
+            system_prompt: entry.system_prompt.clone(),
+            selection: ModelSelection::new(entry.provider.clone(), entry.model.clone()),
+            max_material_bytes: entry.max_material_bytes,
+            max_output_bytes: entry.max_output_bytes,
+            timeout_ms: entry.timeout_ms,
+        };
+        profile
+            .validate()
+            .map_err(|e| CliError::config(human_message(&e)))?;
+        if profiles.iter().any(|other| other.name == profile.name) {
+            return Err(CliError::config(format!(
+                "invalid expert `{}`: name is configured twice",
+                profile.name
+            )));
+        }
+        profiles.push(profile);
+    }
+    Ok(profiles)
 }
 
 #[derive(Subcommand)]
@@ -87,7 +490,7 @@ pub enum Command {
     /// Run a prompt (the primary command; also the default when no subcommand is given).
     Run(RunArgs),
     /// Run the runtime in the foreground (the daemon; bind the control socket and serve).
-    Start,
+    Start(Box<StartArgs>),
     /// Shut the runtime down, cancelling in-flight runs.
     Stop,
     /// Cancel one run (distinct from `stop`: same event, smaller blast radius).
@@ -110,9 +513,56 @@ pub enum Command {
         #[arg(value_name = "RUN_ID")]
         run_id: String,
     },
+    /// Create or check the configuration file (D31).
+    Config(ConfigCommand),
     /// MCP edge adapter (D28): serve the registered tool catalogue over stdio.
     #[cfg(feature = "mcp")]
     Mcp(McpArgs),
+}
+
+/// The `start` subcommand accepts the same config mirrors as the top-level `-p`/bare-prompt path.
+#[derive(clap::Args)]
+pub struct StartArgs {
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    #[command(flatten)]
+    pub selection: SelectionArgs,
+}
+
+/// The `config` subcommand (D31): `init` writes a valid commented example, `validate` checks the
+/// resolved config strictly.
+#[derive(clap::Args)]
+pub struct ConfigCommand {
+    #[command(subcommand)]
+    pub action: ConfigAction,
+}
+
+#[derive(Subcommand)]
+pub enum ConfigAction {
+    /// Write a valid, fully commented example config (refuses to overwrite without --force).
+    Init(ConfigInitArgs),
+    /// Load and validate the resolved config (file + env + CLI mirrors), exit 0/3.
+    Validate(Box<ConfigValidateArgs>),
+}
+
+#[derive(clap::Args)]
+pub struct ConfigInitArgs {
+    /// Target path (default: $XDG_CONFIG_HOME/innervate/config.toml).
+    #[arg(long, value_name = "PATH")]
+    pub path: Option<PathBuf>,
+    /// Overwrite an existing file.
+    #[arg(long)]
+    pub force: bool,
+}
+
+#[derive(clap::Args)]
+pub struct ConfigValidateArgs {
+    /// Config mirrors join the validation's CLI layer.
+    #[command(flatten)]
+    pub config: ConfigArgs,
+    /// `--provider`/`--model`/`--effort` join the validation's CLI layer.
+    #[command(flatten)]
+    pub selection: SelectionArgs,
 }
 
 #[cfg(feature = "mcp")]
@@ -163,4 +613,151 @@ pub struct RunArgs {
     /// Per-run model/provider/effort overrides (D29).
     #[command(flatten)]
     pub selection: SelectionArgs,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn selection(model: Option<&str>, provider: Option<&str>) -> SelectionArgs {
+        SelectionArgs {
+            model: model.map(str::to_string),
+            provider: provider.map(str::to_string),
+            effort: None,
+        }
+    }
+
+    #[test]
+    fn mirror_flags_build_the_cli_layer() {
+        let args = ConfigArgs {
+            max_turns: Some(1),
+            session_store: Some(SessionStoreKind::File),
+            ..ConfigArgs::default()
+        };
+        let overrides = args
+            .to_overrides(&selection(Some("openai::x"), Some("genai")))
+            .expect("overrides");
+        assert_eq!(overrides.provider, Some(ProviderSelection::Genai));
+        assert_eq!(overrides.provider_model_id.as_deref(), Some("openai::x"));
+        assert_eq!(overrides.max_turns, Some(1));
+        assert_eq!(overrides.session_store, Some(SessionStoreKind::File));
+        assert!(overrides.pricing.is_none());
+        assert!(overrides.experts.is_none());
+    }
+
+    #[test]
+    fn a_non_enum_provider_is_a_usage_error() {
+        let args = ConfigArgs::default();
+        let err = args
+            .to_overrides(&selection(None, Some("bogus")))
+            .unwrap_err();
+        assert_eq!(err.exit, crate::domain::exit::Exit::Usage);
+    }
+
+    #[test]
+    fn price_flags_replace_the_whole_block_and_refuse_duplicates() {
+        let args = ConfigArgs {
+            price: vec![
+                PriceJson {
+                    provider: "genai".into(),
+                    model: "openai::x".into(),
+                    input: Some(100),
+                    output: None,
+                    cache_read: None,
+                    cache_write: None,
+                },
+                PriceJson {
+                    provider: "genai".into(),
+                    model: "openai::y".into(),
+                    input: None,
+                    output: Some(200),
+                    cache_read: None,
+                    cache_write: None,
+                },
+            ],
+            ..ConfigArgs::default()
+        };
+        let overrides = args.to_overrides(&selection(None, None)).expect("pricing");
+        let table = overrides.pricing.expect("a pricing block");
+        assert!(table.rates("genai", "openai::x").is_some());
+        assert!(table.rates("genai", "openai::y").is_some());
+
+        let dup = ConfigArgs {
+            price: vec![
+                PriceJson {
+                    provider: "genai".into(),
+                    model: "openai::x".into(),
+                    input: None,
+                    output: None,
+                    cache_read: None,
+                    cache_write: None,
+                },
+                PriceJson {
+                    provider: "genai".into(),
+                    model: "openai::x".into(),
+                    input: None,
+                    output: None,
+                    cache_read: None,
+                    cache_write: None,
+                },
+            ],
+            ..ConfigArgs::default()
+        };
+        let err = dup.to_overrides(&selection(None, None)).unwrap_err();
+        assert_eq!(err.exit, crate::domain::exit::Exit::Config);
+    }
+
+    #[test]
+    fn expert_flags_replace_the_whole_block_and_validate() {
+        let args = ConfigArgs {
+            expert: vec![ExpertJson {
+                name: "review".into(),
+                charter: "review".into(),
+                not_for: "retrieval".into(),
+                system_prompt: "prompt".into(),
+                provider: "demo".into(),
+                model: "demo-model".into(),
+                max_material_bytes: 1024,
+                max_output_bytes: 512,
+                timeout_ms: 1000,
+            }],
+            ..ConfigArgs::default()
+        };
+        let overrides = args.to_overrides(&selection(None, None)).expect("expert");
+        assert_eq!(overrides.experts.as_ref().map(Vec::len), Some(1));
+
+        let bad = ConfigArgs {
+            expert: vec![ExpertJson {
+                name: "Bad_Name".into(),
+                charter: "review".into(),
+                not_for: "retrieval".into(),
+                system_prompt: "prompt".into(),
+                provider: "demo".into(),
+                model: "demo-model".into(),
+                max_material_bytes: 1024,
+                max_output_bytes: 512,
+                timeout_ms: 1000,
+            }],
+            ..ConfigArgs::default()
+        };
+        let err = bad.to_overrides(&selection(None, None)).unwrap_err();
+        assert_eq!(err.exit, crate::domain::exit::Exit::Config);
+    }
+
+    #[test]
+    fn structured_json_parsing_rejects_unknown_and_missing_fields() {
+        assert!(parse_price("{\"provider\":\"genai\",\"model\":\"x\",\"bogus\":1}").is_err());
+        assert!(
+            parse_price("{\"provider\":\"genai\"}").is_err(),
+            "model is required"
+        );
+        assert!(
+            parse_expert("{\"name\":\"x\"}").is_err(),
+            "expert fields are required"
+        );
+        #[cfg(feature = "mcp")]
+        assert!(
+            parse_mcp_server("{\"name\":\"x\",\"command\":\"/bin/true\",\"bogus\":1}").is_err()
+        );
+    }
 }

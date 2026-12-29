@@ -39,6 +39,9 @@ pub async fn run(
     effort: Option<Effort>,
     session_id: Option<String>,
 ) -> Result<Exit, CliError> {
+    config
+        .validate()
+        .map_err(|e| CliError::config(human_message(&e)))?;
     if credential_missing(config) {
         return Err(CliError::config(format!(
             "a provider model is configured but {PROVIDER_KEY_ENV} is not set in the environment"

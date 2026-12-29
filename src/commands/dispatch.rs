@@ -29,9 +29,6 @@ pub async fn run(
                 "the one-shot requires host configuration",
             )));
         };
-        if let Err(error) = validate_selection(&cli.selection) {
-            return finish(Err(error));
-        }
         if let Err(error) = validate_session(cli.session.as_deref()) {
             return finish(Err(error));
         }
@@ -41,14 +38,17 @@ pub async fn run(
                  cannot continue a transcript across invocations",
             )));
         }
+        // D31: on `-p` the `--provider`/`--model`/`--effort` selection is a config mirror, already
+        // folded into `config` by `main`. The run uses the boot provider/model and the boot
+        // default effort.
         return finish_run(
             crate::commands::oneshot::run(
                 config,
                 &prompt,
                 cli.json,
-                cli.selection.model.clone(),
-                cli.selection.provider.clone(),
-                cli.selection.effort.or(config.provider_effort),
+                None,
+                None,
+                config.provider_effort,
                 cli.session.clone(),
             )
             .await,
@@ -62,7 +62,7 @@ pub async fn run(
     let selection = cli.selection.clone();
     let cli_session = cli.session.clone();
     match cli.command {
-        Some(Command::Start) => finish(serve_daemon(daemon).await),
+        Some(Command::Start(_)) => finish(serve_daemon(daemon).await),
         Some(Command::Run(mut args)) => {
             if args.session.is_none() {
                 args.session = cli_session;
@@ -84,6 +84,13 @@ pub async fn run(
         ),
         Some(Command::Sessions) => finish(run_control(cli.json, "sessions.list", None).await),
         Some(Command::Replay { run_id }) => finish(replay(cli.json, &run_id)),
+        Some(Command::Config(_)) => {
+            // `main` handles `config init`/`config validate` before dispatch; reaching this is a
+            // programming error, never a user path.
+            finish(Err(CliError::internal(
+                "config must be handled before dispatch",
+            )))
+        }
         #[cfg(feature = "mcp")]
         Some(Command::Mcp(args)) => finish(mcp_serve(host_config.as_ref(), &args).await),
         None => match cli.prompt {

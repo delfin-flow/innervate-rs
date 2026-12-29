@@ -246,68 +246,67 @@ describe("long conversations: session transcripts (D30)", () => {
   it("keeps model/effort overrides per run across a session (D29 x D30)", async () => {
     await withTestEnv(async (env) => {
       const config = await fileConfig(env);
+      const daemon = await startDaemon(env.env, { config });
+      try {
+        const run1 = cli(
+          [
+            "--json",
+            "run",
+            "--session",
+            "gamma",
+            "--model",
+            "demo-alt",
+            "--effort",
+            "high",
+            "TEXT one",
+          ],
+          env.env,
+        );
+        expect(
+          run1.status,
+          `D30: the overridden session run exits 0 (stderr: ${run1.stderr})`,
+        ).toBe(0);
+        const runId = runIdOf(run1.stdout);
+        expect(runId, "D30: the overridden run exposes its run_id").toBeDefined();
 
-      const run1 = cli(
-        [
-          "--json",
-          "--config",
-          config,
-          "--session",
-          "gamma",
-          "--model",
-          "demo-alt",
-          "--effort",
-          "high",
-          "-p",
-          "TEXT one",
-        ],
-        env.env,
-      );
-      expect(
-        run1.status,
-        `D30: the overridden session run exits 0 (stderr: ${run1.stderr})`,
-      ).toBe(0);
-      const runId = runIdOf(run1.stdout);
-      expect(runId, "D30: the overridden run exposes its run_id").toBeDefined();
+        const replay1 = cli(["replay", runId!, "--json"], env.env);
+        expect(replay1.status, "D30: replay of the overridden run succeeds").toBe(0);
+        const selected1 = providerSelected(replay1.stdout);
+        expect(selected1, "D30: replay records provider_selected").toBeDefined();
+        expect(selected1?.model, "D29: the per-run model override is recorded").toBe("demo-alt");
+        expect(selected1?.effort, "D29: the per-run effort override is recorded").toBe("high");
 
-      const replay1 = cli(["replay", runId!, "--json"], env.env);
-      expect(replay1.status, "D30: replay of the overridden run succeeds").toBe(0);
-      const selected1 = providerSelected(replay1.stdout);
-      expect(selected1, "D30: replay records provider_selected").toBeDefined();
-      expect(selected1?.model, "D29: the per-run model override is recorded").toBe("demo-alt");
-      expect(selected1?.effort, "D29: the per-run effort override is recorded").toBe("high");
+        const run2 = cli(["--json", "run", "--session", "gamma", "TEXT two"], env.env);
+        expect(
+          run2.status,
+          `D30: the continued run without overrides exits 0 (stderr: ${run2.stderr})`,
+        ).toBe(0);
+        const runId2 = runIdOf(run2.stdout);
+        expect(runId2, "D30: the continued run exposes its run_id").toBeDefined();
 
-      const run2 = cli(
-        ["--json", "--config", config, "--session", "gamma", "-p", "TEXT two"],
-        env.env,
-      );
-      expect(
-        run2.status,
-        `D30: the continued run without overrides exits 0 (stderr: ${run2.stderr})`,
-      ).toBe(0);
-      const runId2 = runIdOf(run2.stdout);
-      expect(runId2, "D30: the continued run exposes its run_id").toBeDefined();
-
-      const replay2 = cli(["replay", runId2!, "--json"], env.env);
-      expect(replay2.status, "D30: replay of the continued run succeeds").toBe(0);
-      const selected2 = providerSelected(replay2.stdout);
-      expect(selected2, "D30: replay records provider_selected").toBeDefined();
-      expect(
-        selected2?.model,
-        "D30: overrides are never sticky — the next run is back on the boot model",
-      ).toBe("demo-model");
-      expect(
-        selected2,
-        "D30: overrides are never sticky — the next run carries no effort override",
-      ).not.toHaveProperty("effort");
-      expect(
-        inputMessages(replay2.stdout),
-        "D30: the continued run still carries the transcript across the selection switch",
-      ).toEqual([
-        { role: "User", text: "TEXT one" },
-        { role: "Assistant", text: "one" },
-        { role: "User", text: "TEXT two" },
-      ]);
+        const replay2 = cli(["replay", runId2!, "--json"], env.env);
+        expect(replay2.status, "D30: replay of the continued run succeeds").toBe(0);
+        const selected2 = providerSelected(replay2.stdout);
+        expect(selected2, "D30: replay records provider_selected").toBeDefined();
+        expect(
+          selected2?.model,
+          "D30: overrides are never sticky — the next run is back on the boot model",
+        ).toBe("demo-model");
+        expect(
+          selected2,
+          "D30: overrides are never sticky — the next run carries no effort override",
+        ).not.toHaveProperty("effort");
+        expect(
+          inputMessages(replay2.stdout),
+          "D30: the continued run still carries the transcript across the selection switch",
+        ).toEqual([
+          { role: "User", text: "TEXT one" },
+          { role: "Assistant", text: "one" },
+          { role: "User", text: "TEXT two" },
+        ]);
+      } finally {
+        await stopDaemon(daemon);
+      }
     });
   });
 

@@ -1,13 +1,17 @@
-//! Per-run model/provider/effort selection (D29) across the one-shot and daemon surfaces.
+//! Per-run model/provider/effort selection (D29) and the config-mirror shift on the one-shot
+//! surface (D31).
 //!
-//! Contract (D29):
+//! Contract:
 //! - `-p` honours an explicit `--config <path>` (and `start --config` keeps working);
-//! - `--model`/`--effort` record the effective selection in `ProviderSelected` during replay;
-//! - a config `provider_effort` is the boot default, overridden per run by `--effort`;
-//! - an unknown `--effort` word or `--provider` without `--model` is a usage error (exit 2);
-//! - an unknown provider fails closed (`capability_missing`, exit 7);
-//! - daemon `run` forwards the overrides to `runs.start`;
-//! - an invalid config `provider_effort` is a config error (exit 3).
+//! - on `-p`/`start`, `--provider`/`--model`/`--effort` are **config mirrors** (D31): `--provider
+//!   genai` alone is legal, and `--model` with the demo provider is refused (exit 3);
+//! - on `run` they remain per-run overrides (D29): recorded in `ProviderSelected`, forwarded in
+//!   `runs.start`, `--provider` still requires `--model`, and an unknown provider fails closed
+//!   (`capability_missing`, exit 7);
+//! - a config `provider_effort` is the boot default, overridden by `--effort` (a mirror on `-p`,
+//!   a per-run override on `run`);
+//! - an unknown `--effort` word is a usage error (exit 2); an invalid config `provider_effort` is
+//!   a config error (exit 3).
 
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -56,13 +60,6 @@ function runIdOf(stdout: string): string | undefined {
     .map((envelope) => envelope.run_id)
     .find((value) => typeof value === "string");
   return found as string | undefined;
-}
-
-function transcript(stdout: string): string {
-  return events(stdout)
-    .filter((event) => event.kind === "text_delta")
-    .map((event) => String(event.text ?? ""))
-    .join("");
 }
 
 function providerSelected(stdout: string): JsonRecord | undefined {
@@ -122,23 +119,22 @@ describe("per-run model/provider/effort selection (D29)", () => {
     });
   });
 
-  it("one-shot --model records the effective model in ProviderSelected", async () => {
+  it("one-shot treats --model as a config mirror, not a per-run override (D31)", async () => {
     await withTestEnv(async (env) => {
       const config = await demoConfig(env.dir);
       const result = runCli(
         ["--json", "--config", config, "-p", "TEXT hello", "--model", "demo-alt"],
         { env: env.env },
       );
-      expect(result.status, "D29: a per-run model override completes the run").toBe(0);
-      expect(transcript(result.stdout), "D29: the answer is delivered unchanged").toBe("hello");
-
-      const runId = runIdOf(result.stdout);
-      expect(runId, "D29: the run exposes its run_id for replay").toBeDefined();
-      const selected = replaySelected(env.env, runId!);
-      expect(selected, "D29: replay records provider_selected").toBeDefined();
-      expect(selected?.provider, "D29: the effective provider is the boot identity").toBe("demo");
-      expect(selected?.model, "D29: replay records the effective overridden model").toBe(
-        "demo-alt",
+      expect(
+        result.status,
+        "D31: -p --model with the demo provider is refused (demo ignores a model id)",
+      ).toBe(3);
+      expect(result.stderr, "D31: the refusal names the demo/model inconsistency").toMatch(
+        /demo/i,
+      );
+      expect(result.stderr, "D31: the refusal names the demo/model inconsistency").toMatch(
+        /model/i,
       );
     });
   });
@@ -202,10 +198,13 @@ describe("per-run model/provider/effort selection (D29)", () => {
     });
   });
 
-  it("rejects --provider without --model as a usage error", async () => {
+  it("rejects --provider without --model as a usage error on run (D29)", async () => {
     await withTestEnv(async (env) => {
-      const result = runCli(["-p", "TEXT hi", "--provider", "demo"], { env: env.env });
-      expect(result.status, "D29: --provider without --model is a usage error (exit 2)").toBe(2);
+      const result = runCli(["run", "--provider", "demo", "TEXT hi"], { env: env.env });
+      expect(
+        result.status,
+        "D29: --provider without --model on run is a usage error (exit 2)",
+      ).toBe(2);
       expect(
         result.stderr,
         "D29: the usage error explains that --provider requires --model",
@@ -213,29 +212,24 @@ describe("per-run model/provider/effort selection (D29)", () => {
     });
   });
 
-  it("fails closed for an unknown provider override", async () => {
+  it("fails closed for an unknown provider override on run (D29)", async () => {
     await withTestEnv(async (env) => {
       const config = await demoConfig(env.dir);
-      const result = runCli(
-        [
-          "--json",
-          "--config",
-          config,
-          "-p",
-          "TEXT hi",
-          "--provider",
-          "nope",
-          "--model",
-          "m",
-        ],
-        { env: env.env },
-      );
-      expect(result.status, "D29: an unknown provider fails closed (exit 7)").toBe(7);
-      const end = terminal(result.stdout);
-      expect(end?.kind, "D29: the unknown provider fails the run").toBe("run_failed");
-      expect(end?.error?.code, "D29: an unknown provider is capability_missing").toBe(
-        "capability_missing",
-      );
+      const daemon = await startDaemon(env.env, { config });
+      try {
+        const result = runCli(
+          ["--json", "run", "--provider", "nope", "--model", "m", "TEXT hi"],
+          { env: env.env },
+        );
+        expect(result.status, "D29: an unknown provider fails closed (exit 7)").toBe(7);
+        const end = terminal(result.stdout);
+        expect(end?.kind, "D29: the unknown provider fails the run").toBe("run_failed");
+        expect(end?.error?.code, "D29: an unknown provider is capability_missing").toBe(
+          "capability_missing",
+        );
+      } finally {
+        await stopDaemon(daemon);
+      }
     });
   });
 

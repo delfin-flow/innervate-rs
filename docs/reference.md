@@ -12,13 +12,15 @@ work; every action is reachable from the CLI.
 | Command | What it does |
 |---|---|
 | `innervate run [PROMPT]` | Run a prompt (the primary command — also the default when no subcommand is given). Prompt from the positional argument, `--prompt`, or stdin; a run with no prompt is a usage error, never a hang. Takes `--session` (D30) and `--model`/`--provider`/`--effort` (D29) and forwards them to `runs.start`. |
-| `innervate start` (`-s`, `--start`) | Run the runtime in the foreground (the daemon). Canonical spelling is `start`; `--start` is a hidden alias. |
+| `innervate start` (`-s`, `--start`) | Run the runtime in the foreground (the daemon). Canonical spelling is `start`; `--start` is a hidden alias. Accepts the config mirror flags (D31). |
 | `innervate stop` | Shut the runtime down, cancelling in-flight runs. |
 | `innervate cancel <run_id>` | Cancel one run (distinct from `stop`: same event outcome, smaller blast radius). |
 | `innervate status` | Show the runtime status: instance id, **socket path**, protocol version, confinement, module roster, runs. A client also prints `target instance <id> at <socket>` on stderr before its result (D19) — two runtimes are never ambiguous. |
 | `innervate tools [--policy-profile <path>]` | List the tool catalogue: the full registered set, or — with a profile — exactly the tools that profile's `allowed_tools` would let a run use (R12/R13). An unreadable profile is a typed error, never a silent full catalogue. |
 | `innervate sessions` | List the runs the daemon knows, plus the runs its session store recorded (with `session_store = "file"` they survive a restart). |
 | `innervate replay <run_id>` | Re-emit a recorded run's session entries as events, in the order they were appended — no provider, no tools, no clock (R26). |
+| `innervate config init [--path <path>] [--force]` | Write a valid, fully commented example config (D31). Creates parent directories; refuses to overwrite an existing file without `--force` (exit 3); prints the path. |
+| `innervate config validate [--config <path>]` | Load and validate the resolved config strictly (D31): file + env + any CLI mirror flags. A missing file is an error (exit 3); valid prints `config ok: <path>` with warnings on stderr; invalid exits 3 naming the offending key/model/path. |
 | `innervate mcp serve [--config <path>] [--policy-profile <path>]` | Publish the registered tool catalogue as a stdio MCP server (needs the `mcp` feature; D28). `tools/list` mirrors `tools [--policy-profile]`; `tools/call` runs through policy, the real supervisors and the transform with no daemon, socket or run loop. |
 
 Read commands (`status`, `tools`, `sessions`, `replay`) and `run` take `--json`. `run --json` emits NDJSON —
@@ -31,7 +33,7 @@ file instead of the XDG default (also `mcp serve --config <path>`). `run` and th
 commands never read a config file themselves — the daemon owns the configuration for those
 commands.
 
-**Per-run selection (D29).** `-p` (and the bare-prompt form) and `run` accept:
+**Per-run selection (D29).** `run` (and the bare-prompt form) accept per-run overrides:
 
 | Flag | Effect |
 |---|---|
@@ -39,10 +41,44 @@ commands.
 | `--provider <PROVIDER>` | Override the provider for this run; **requires `--model`** (without it: usage error, exit 2). An unknown provider fails the run closed with `capability_missing` (exit 7). |
 | `--effort <EFFORT>` | Override the reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (case-insensitive). An unknown word is a usage error naming the valid words (exit 2). |
 
-The config's `provider_effort` is the boot default; a per-run `--effort` overrides it. The one-shot
-folds the default into its `RunRequest`; the daemon applies its boot default when `runs.start`
-omits `effort`. An absent effort sends no `reasoning_effort` to the provider (the provider
-default). `run` forwards optional `model`, `provider` and `effort` strings in `runs.start` params.
+The config's `provider_effort` is the boot default; on `run` a per-run `--effort` overrides it. The
+daemon applies its boot default when `runs.start` omits `effort`. An absent effort sends no
+`reasoning_effort` to the provider (the provider default). `run` forwards optional `model`,
+`provider` and `effort` strings in `runs.start` params.
+
+**Config mirrors (D31).** Every config option has a CLI flag, resolved as the highest config layer
+(`CLI > env > file > default`) on the commands that load config: `start`, `-p` and
+`config validate`. On these surfaces `--provider`/`--model`/`--effort` are config mirrors too —
+`--provider genai` alone is legal (the model comes from `--model` or the file), and with no config
+file at all `innervate -p --provider genai --model open_router::<vendor>/<model>:free "…"` works.
+A mirror flag before a client subcommand (e.g. `innervate --max-turns 1 status`) is a usage error
+(exit 2) — it is never silently ignored.
+
+| Flag | Config key |
+|---|---|
+| `--provider <demo|genai>` | `provider` |
+| `--model <MODEL>` | `provider_model_id` |
+| `--provider-base-url <URL>` | `provider_base_url` |
+| `--effort <EFFORT>` | `provider_effort` |
+| `--policy-profile <PATH>` | `policy_profile_path` |
+| `--session-store <memory|file>` | `session_store` |
+| `--confinement <off|landlock>` | `confinement` |
+| `--max-turns`, `--max-tool-calls`, `--max-outstanding-calls`, `--approval-wait-ms`, `--run-deadline-ms`, `--tool-deadline-ms`, `--provider-retry-budget-ms`, `--max-total-tokens`, `--max-cost-micros`, `--max-bytes-in`, `--max-bytes-out`, `--max-subprocess-cpu-ms`, `--max-subprocess-memory-bytes` | the matching `[limits]` key |
+
+Structured options take one JSON object per repeated flag, with the same keys as the TOML table;
+a repeated set **replaces** the file's whole block for that option. Malformed JSON, an unknown
+field or a missing required field is a usage error (exit 2) naming the flag; a duplicate key
+(provider+model, expert name, mcp server name) is a config error (exit 3):
+
+```sh
+# --price → {provider, model, input?, output?, cache_read?, cache_write?}
+# --expert → one [[expert]] table
+# --mcp-server → {name, command, args?}   (only with the `mcp` feature)
+innervate -p --provider genai --model open_router::<vendor>/<model>:free \
+  --provider-base-url https://openrouter.ai/api/v1/ \
+  --price '{"provider":"genai","model":"open_router::<vendor>/<model>:free","input":0,"output":0}' \
+  --max-turns 10 "Explain the diff"
+```
 
 **Conversation sessions (D30).** `-p` (and the bare-prompt form) and `run` accept
 `--session <id>` to continue a named transcript across runs (see Conversation sessions below).
@@ -128,6 +164,20 @@ The transport is behind the `Transport` contract, so socket specifics never reac
 path given with `--config`. Precedence is CLI flag > env > file > default. Credentials are **never**
 in the file (R21): a real provider's key is read from the environment (`INNERVATE_PROVIDER_KEY`) by
 the component that needs it.
+
+**Consistency (D31).** `start` and `config validate` refuse a config that `start` could not boot
+with: `provider = "genai"` without `provider_model_id` (no silent demo fallback),
+`provider = "demo"` with a `provider_model_id`, `max_outstanding_calls = 0`, a pricing gap for a
+model when `max_cost_micros` is set, a strict-schema violation, or a broken/empty-boundary policy
+reference — all exit 3 naming the offending key/model/path. A missing `INNERVATE_PROVIDER_KEY`
+for a real provider is a warning at `config validate` time; `start` still refuses it.
+
+**`config` subcommand (D31).** `innervate config init [--path <path>] [--force]` writes a valid,
+fully commented example covering every option to `--path` or the XDG default, creating parents and
+refusing to overwrite without `--force` (exit 3). `innervate config validate [--config <path>]`
+loads the file strictly (a missing file is an error), merges env + any CLI mirror flags, runs the
+consistency checks, and prints `config ok: <path>` (exit 0) with warnings on stderr, or exits 3.
+Both honour `--json` (the standard result envelope; validate carries `{valid, path, warnings}`).
 
 ```toml
 # innervate/config.toml — all fields optional
@@ -386,10 +436,10 @@ command.
 ## Provider and tools
 
 The shipped default is still the deterministic **demo provider** — no key, no network, no provider
-dependency in a plain `cargo build`. The real **`genai` adapter** sits behind the
-`provider-genai` feature and is selected in config; the **demo tool catalogue** (`echo`, `secret`,
-`slow`, `spawn`) stays registered beside the real tool families either way. The demo provider maps
-the prompt to a script:
+dependency in a plain engine build (`cargo build` with no features). The real **`genai` adapter**
+sits behind the `provider-genai` feature — implied by `cli` (D32), so every CLI build carries it —
+and is selected in config; the **demo tool catalogue** (`echo`, `secret`, `slow`, `spawn`) stays
+registered beside the real tool families either way. The demo provider maps the prompt to a script:
 
 | Prompt | Behaviour |
 |---|---|
@@ -405,9 +455,10 @@ The optional `mcp` feature compiles the MCP import/export adapter over `rmcp` (D
 domain remain MCP-free; imported tools are ordinary `Tool` implementations and export reuses the
 same policy, supervisors and transform. See Configuration → MCP servers and the CLI table above.
 
-### Real provider (`--features provider-genai`)
+### Real provider (`--features cli`, which implies `provider-genai`)
 
-Build with the feature and select it in config:
+Build with the `cli` feature (which implies `provider-genai`, D32) and select the provider in
+config:
 
 ```toml
 provider = "genai"
@@ -652,7 +703,7 @@ roadmap/               ROADMAP.md + followups/
 | `nix` | the *safe* wrapper around `killpg` for the process supervisor — `libc` needs `unsafe`, which the crate denies (R16/R23) |
 | `cap-std` | dirfd-relative (capability-relative) file-system access for the `fs.*` tools — the checks apply to the object actually opened (R15) |
 | `reqwest` (no default features: `rustls`, `stream`) | the `http.get` transport. Chosen because R18 needs exactly three things a smaller client does not offer together: redirects can be disabled, a resolved `SocketAddr` can be pinned for one host (the connect-time egress decision), and the body streams so it can be cut at the cap. No proxy, cookie or HTTP/2 feature is enabled |
-| `genai` (optional, `provider-genai`) | the real provider protocol (D6/R10), pinned at 0.7.6 — the version whose streaming fragment shape the spike proved. `default-features = false` keeps the system proxy out (R18's network posture) and retains rustls. Compiled only with `--features provider-genai`; the demo provider remains the default |
+| `genai` (optional, `provider-genai`) | the real provider protocol (D6/R10), pinned at 0.7.6 — the version whose streaming fragment shape the spike proved. `default-features = false` keeps the system proxy out (R18's network posture) and retains rustls. Compiled with `--features provider-genai` (implied by `cli`, D32); the demo provider remains the default |
 | `landlock` | the safe front end to the Landlock LSM (R15/D12): `restrict_self`, path-beneath rules and an honest compatibility report, with no `unsafe` in our code. The syscall fallback would need `unsafe`, which the crate denies |
 | `rmcp` (optional, `mcp`) | the MCP edge adapter (R19/D28): stdio client and server transport for import (`[[mcp_server]]`) and export (`innervate mcp serve`). Built with `default-features = false` and only the client/server + stdio transport features; the loop, contracts and domain stay MCP-free |
 | `assert_cmd` + `predicates` (dev) | the Rust binary surface lock (R29) |

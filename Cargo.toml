@@ -79,8 +79,10 @@ panic = "unwind"
 # D25: the published crate is the engine. Default features are empty; the CLI host surface and
 # the demo stand-in tools are opt-in features (D25/D26).
 #
-# The CLI host surface (commands, socket transport/client/runtime, one-shot -p, clap).
-cli = ["dep:clap"]
+# The CLI host surface (commands, socket transport/client/runtime, one-shot -p, clap). D32: `cli`
+# implies `provider-genai`, so a CLI build always carries the real adapter (the demo/genai
+# distinction is the config `provider`, not adapter availability).
+cli = ["dep:clap", "provider-genai"]
 # D26: the demo stand-in tools and the demo provider's scripted TOOL/TOOLS modes.
 demo = []
 # The real provider adapter (S4e/D6). Off by default: the demo provider is the shipped default,
@@ -89,6 +91,8 @@ provider-genai = ["dep:genai"]
 # R19/D28: the MCP edge adapter (import `[[mcp_server]]` tools, export `innervate mcp serve`).
 # Off by default: the loop, contracts and domain stay MCP-free.
 mcp = ["dep:rmcp"]
+# D32: one feature turns the whole host surface on (CLI + demo tools + MCP).
+full = ["cli", "demo", "mcp"]
 
 [lints.rust]
 unsafe_code = "deny"

@@ -169,7 +169,7 @@ fn bootstrap_impl(
     config: &AppConfig,
     #[cfg(feature = "mcp")] mcp_servers: &[crate::facades::config::McpServerConfig],
 ) -> Result<(), Error> {
-    config.validate_pricing()?;
+    config.validate()?;
     let diagnostics: Arc<dyn Diagnostics> = Arc::new(StderrDiagnostics::for_process());
     app::register(Arc::clone(&diagnostics));
     let status = Arc::new(ModuleStatus::new());

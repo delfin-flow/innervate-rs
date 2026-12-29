@@ -17,7 +17,8 @@
 use clap::Parser;
 use std::process::ExitCode;
 
-use innervate_rs::commands::Command;
+use innervate_rs::commands::error::{human_message, CliError};
+use innervate_rs::commands::{Cli, Command, ConfigArgs, SelectionArgs};
 use innervate_rs::domain::config::AppConfig;
 use innervate_rs::facades::config::FileConfig;
 
@@ -31,6 +32,18 @@ struct HostConfig {
 
 fn main() -> ExitCode {
     let cli = innervate_rs::commands::Cli::parse();
+
+    // D31: config-mirror/selection flags are only meaningful where config is loaded. A mirror
+    // flag before a client subcommand is silently ignored otherwise; fail it loudly instead.
+    if let Err(error) = reject_misplaced_config_flags(&cli) {
+        return error.report().into();
+    }
+
+    // D31: `config init`/`config validate` are pure file/loader operations — no bootstrap, no
+    // daemon, no socket.
+    if let Some(Command::Config(config_command)) = &cli.command {
+        return innervate_rs::commands::config::run(cli.json, cli.config.clone(), config_command);
+    }
 
     // Bootstrap registers the capabilities (the daemon needs them; a client command is harmless to
     // bootstrap and keeps one entry path). The host's config is loaded **once** for a daemon start
@@ -115,21 +128,21 @@ fn main() -> ExitCode {
     exit
 }
 
-/// Load the host's config once (`--config` for a daemon start, else the XDG default).
+/// Load the host's config once (`--config` for a daemon start, else the XDG default), folding the
+/// CLI mirror layer (D31) in above env and file.
 ///
 /// The loader's errors are the CLI's config class (exit 3), even though the domain envelope only
 /// carries a generic internal code.
-fn load_host_config(
-    cli: &innervate_rs::commands::Cli,
-) -> Result<HostConfig, innervate_rs::commands::error::CliError> {
-    let config_path = cli.config.clone();
-    let loaded = FileConfig::new(config_path)
-        .load_bundle()
-        .map_err(|error| {
-            innervate_rs::commands::error::CliError::config(
-                innervate_rs::commands::error::human_message(&error),
-            )
-        })?;
+fn load_host_config(cli: &Cli) -> Result<HostConfig, CliError> {
+    let (config_args, selection) = effective_config_args(cli);
+    let overrides = config_args.to_overrides(&selection)?;
+    let loaded = FileConfig::new(cli.config.clone())
+        .load_bundle_with_cli(
+            overrides,
+            #[cfg(feature = "mcp")]
+            config_args.to_mcp_servers()?,
+        )
+        .map_err(|error| CliError::config(human_message(&error)))?;
     Ok(HostConfig {
         config: loaded.config,
         #[cfg(feature = "mcp")]
@@ -137,18 +150,57 @@ fn load_host_config(
     })
 }
 
+/// The mirror/selection flags for this invocation: the `start` subcommand's own args when it is a
+/// subcommand, else the top-level `-p`/bare-prompt/`--start` path (D31).
+fn effective_config_args(cli: &Cli) -> (ConfigArgs, SelectionArgs) {
+    match &cli.command {
+        Some(Command::Start(start)) => (start.config.clone(), start.selection.clone()),
+        _ => (cli.config_args.clone(), cli.selection.clone()),
+    }
+}
+
+/// D31: a mirror/selection flag must not be silently ignored. Mirror flags only apply where config
+/// is loaded (`-p`, the `--start` alias, `start`'s own args, `config validate`); the `--model`/
+/// `--provider`/`--effort` selection is per-run on the bare prompt and a config mirror on `-p`/
+/// `start`. A flag in the wrong place is a usage error (exit 2) naming the flag.
+fn reject_misplaced_config_flags(cli: &Cli) -> Result<(), CliError> {
+    if cli.config_args.has_any() {
+        let no_subcommand = cli.command.is_none();
+        let loads_config = cli.oneshot.is_some() || cli.start_flag;
+        if !(no_subcommand && loads_config) {
+            let flag = cli
+                .config_args
+                .first_flag()
+                .unwrap_or_else(|| "--config".to_string());
+            return Err(CliError::usage(format!(
+                "{flag} is a config mirror and only applies to `start`, `-p` and `config validate`"
+            )));
+        }
+    }
+    if cli.selection.has_any() && cli.command.is_some() {
+        let flag = cli
+            .selection
+            .first_flag()
+            .unwrap_or_else(|| "--model".to_string());
+        return Err(CliError::usage(format!(
+            "{flag} before a subcommand is not allowed; put it after the subcommand"
+        )));
+    }
+    Ok(())
+}
+
 /// Whether this invocation serves the daemon (`start` or the hidden `--start` alias).
-fn is_daemon_start(cli: &innervate_rs::commands::Cli) -> bool {
-    cli.start_flag || matches!(cli.command, Some(Command::Start))
+fn is_daemon_start(cli: &Cli) -> bool {
+    cli.start_flag || matches!(cli.command, Some(Command::Start(_)))
 }
 
 /// Whether this invocation is the in-process one-shot (`-p`, D25).
-fn is_oneshot(cli: &innervate_rs::commands::Cli) -> bool {
+fn is_oneshot(cli: &Cli) -> bool {
     cli.oneshot.is_some()
 }
 
 /// Commands that read the host config file (`start`, `-p`, `mcp serve`).
-fn needs_host_config(cli: &innervate_rs::commands::Cli) -> bool {
+fn needs_host_config(cli: &Cli) -> bool {
     if is_daemon_start(cli) || is_oneshot(cli) {
         return true;
     }

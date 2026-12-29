@@ -74,26 +74,36 @@ pub struct LoadedConfig {
 }
 
 impl FileConfig {
-    /// Load the config and the optional MCP server table in one read (D28). A strict schema
-    /// violation in either is a config error naming the offending key.
+    /// Load the config and the optional MCP server table in one read (D28) with no CLI layer.
     pub fn load_bundle(&self) -> Result<LoadedConfig, Error> {
+        #[cfg(feature = "mcp")]
+        {
+            self.load_bundle_with_cli(ConfigOverrides::default(), Vec::new())
+        }
+        #[cfg(not(feature = "mcp"))]
+        {
+            self.load_bundle_with_cli(ConfigOverrides::default())
+        }
+    }
+
+    /// Load with the CLI mirror layer (D31) resolved above env and file, and — behind the `mcp`
+    /// feature — CLI MCP servers that replace the file's whole `[[mcp_server]]` block. A strict
+    /// schema violation in either is a config error naming the offending key.
+    pub fn load_bundle_with_cli(
+        &self,
+        cli_overrides: ConfigOverrides,
+        #[cfg(feature = "mcp")] cli_mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<LoadedConfig, Error> {
         let path = self.resolve_path();
         match std::fs::read_to_string(&path) {
             Ok(contents) => {
                 let raw: RawConfig = toml::from_str(&contents).map_err(|e| {
                     config_error(format!("malformed config {}: {e}", path.display()))
                 })?;
-                // R20: a zero in-flight cap is invalid configuration, refused when the file is
-                // read (exit 3) rather than surfacing as a run-time internal error.
-                if raw.limits.max_outstanding_calls == Some(0) {
-                    return Err(config_error(
-                        "max_outstanding_calls must be at least 1".to_string(),
-                    ));
-                }
                 let experts = parse_experts(&raw.expert)?;
                 #[cfg(feature = "mcp")]
-                let mcp_servers = parse_mcp_servers(&raw.mcp_server)?;
-                let overrides = ConfigOverrides {
+                let file_mcp_servers = parse_mcp_servers(&raw.mcp_server)?;
+                let file_overrides = ConfigOverrides {
                     provider_model_id: raw.provider_model_id,
                     provider_base_url: raw.provider_base_url,
                     provider: raw.provider,
@@ -117,13 +127,20 @@ impl FileConfig {
                     confinement: raw.confinement,
                     experts: Some(experts),
                 };
-                // The env layer is resolved beside the file layer (R15): a deployment can turn
-                // confinement on without editing the host's config.
+                // The CLI layer outranks env outranks file (D31); the env layer stays beside the
+                // file layer so a deployment can turn confinement on without editing the file.
                 let config = AppConfig::resolve(&[
+                    (ConfigLayer::Cli, cli_overrides),
                     (ConfigLayer::Env, env_overrides()?),
-                    (ConfigLayer::File, overrides),
+                    (ConfigLayer::File, file_overrides),
                 ]);
-                config.validate_pricing()?;
+                config.validate()?;
+                #[cfg(feature = "mcp")]
+                let mcp_servers = if cli_mcp_servers.is_empty() {
+                    file_mcp_servers
+                } else {
+                    cli_mcp_servers
+                };
                 Ok(LoadedConfig {
                     config,
                     #[cfg(feature = "mcp")]
@@ -137,12 +154,15 @@ impl FileConfig {
                         path.display()
                     )))
                 } else {
-                    let config = AppConfig::resolve(&[(ConfigLayer::Env, env_overrides()?)]);
-                    config.validate_pricing()?;
+                    let config = AppConfig::resolve(&[
+                        (ConfigLayer::Cli, cli_overrides),
+                        (ConfigLayer::Env, env_overrides()?),
+                    ]);
+                    config.validate()?;
                     Ok(LoadedConfig {
                         config,
                         #[cfg(feature = "mcp")]
-                        mcp_servers: Vec::new(),
+                        mcp_servers: cli_mcp_servers,
                     })
                 }
             }
@@ -465,6 +485,40 @@ mod tests {
         std::fs::write(&path, b"session_store = \"memory\"\n").unwrap();
         let cfg = FileConfig::new(Some(path)).load().expect("config");
         assert_eq!(cfg.session_store, SessionStoreKind::Memory);
+    }
+
+    #[test]
+    fn the_cli_layer_outranks_env_and_file() {
+        let dir = std::env::temp_dir().join(format!("innervate-cfg-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            b"provider = \"demo\"\nprovider_base_url = \"http://file/v1\"\n[limits]\nmax_turns = 5\n",
+        )
+        .unwrap();
+
+        let cli = ConfigOverrides {
+            max_turns: Some(1),
+            provider_base_url: Some("http://cli/v1".into()),
+            ..ConfigOverrides::default()
+        };
+
+        #[cfg(feature = "mcp")]
+        let loaded = FileConfig::new(Some(path.clone()))
+            .load_bundle_with_cli(cli, Vec::new())
+            .expect("config");
+        #[cfg(not(feature = "mcp"))]
+        let loaded = FileConfig::new(Some(path.clone()))
+            .load_bundle_with_cli(cli)
+            .expect("config");
+
+        assert_eq!(loaded.config.limits.max_turns, Some(1), "CLI beats file");
+        assert_eq!(
+            loaded.config.provider_base_url.as_deref(),
+            Some("http://cli/v1"),
+            "CLI beats file for the base url too"
+        );
     }
 
     #[test]
