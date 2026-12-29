@@ -18,14 +18,13 @@ or run it as a small CLI/daemon.
 
 - **Engine, not a framework.** One provider-neutral run loop (an explicit state machine); no
   planning graphs, memory/RAG product, workflow engine or multi-tenancy.
-- **Host-owned capability surface.** The host registers what exists: `fs.*` (dirfd-relative),
+- **Host-owned capabilities.** The host registers what exists — `fs.*` (dirfd-relative),
   `process.run`/`git.read` (argv-only, allow-listed, group-killed), `http.get` (connect-time
-  egress), reasoning-only `[[expert]]` tools, MCP tools (`[[mcp_server]]`), or your own `Tool`
-  impls. Nothing the host did not register can be granted.
-- **Policy, approvals, audit.** Per-run policy snapshot (roots, tools, caps, egress, kernel
-  confinement), fail-closed approvals (human `y`/`a`/`n` or explicit audited auto-approve),
-  transformed results, an append-only per-run session log with deterministic replay, and
-  long-conversation transcripts (`--session`).
+  egress), `[[expert]]` reasoning tools, MCP tools (`[[mcp_server]]`), your own `Tool` impls —
+  and gates them with a per-run policy snapshot (roots, tools, caps, egress, Landlock).
+- **Policy, approvals, audit.** Fail-closed approvals (human `y`/`a`/`n` or explicit audited
+  auto-approve), transformed results, an append-only per-run session log with deterministic
+  replay, and long-conversation transcripts (`--session`).
 - **Budgets.** Turns, tool calls, fan-out, wall/tool deadlines, provider retry budget, token and
   cost caps against a host-owned integer price table, bytes in/out, subprocess CPU/memory
   rlimits; provider rate limits and quota refusals are a recoverable state, not a crash.
@@ -64,11 +63,9 @@ provider = "genai"
 provider_model_id = "open_router::<vendor>/<model>"   # also openai::…, deepseek::…
 provider_base_url = "https://openrouter.ai/api/v1/"
 provider_effort = "high"                              # off|minimal|low|medium|high|xhigh|max
-
 [limits]
 max_total_tokens = 100000
 max_cost_micros = 5000000
-
 [pricing."genai"."open_router::<vendor>/<model>"]     # host-owned, micro-units per 1M tokens
 input = 1000000
 output = 2000000
@@ -81,16 +78,8 @@ innervate run "Summarise the diff"        # one prompt through the daemon
 innervate status; innervate sessions; innervate replay <run_id>
 ```
 
-## Where to read next
+Read next: [`docs/proposal.md`](docs/proposal.md) (design) · [`docs/reference.md`](docs/reference.md)
+(exact surface) · [`docs/decisions.md`](docs/decisions.md) · [`roadmap/ROADMAP.md`](roadmap/ROADMAP.md)
+(status) · [`docs/use-cases.md`](docs/use-cases.md) · [`AGENTS.md`](AGENTS.md) (working rules).
 
-| Question | Read |
-|---|---|
-| How does it work? | [`docs/proposal.md`](docs/proposal.md) (authoritative design) |
-| Why was it decided that way? | [`docs/decisions.md`](docs/decisions.md) |
-| Exact CLI / protocol / config / tool surface | [`docs/reference.md`](docs/reference.md) |
-| What is done, what is next | [`roadmap/ROADMAP.md`](roadmap/ROADMAP.md) |
-| Intended uses / future direction | [`docs/use-cases.md`](docs/use-cases.md) |
-| Working rules (tests, structure, gates) | [`AGENTS.md`](AGENTS.md) |
-
-Development: `just check` (fmt, clippy, hygiene, tests), `just integration` (black-box suite),
-`just panic-free`, `just live` (opt-in real-endpoint smoke; skips without a key).
+Development: `just check`, `just integration`, `just panic-free`, `just live` (opt-in smoke).
