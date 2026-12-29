@@ -61,6 +61,7 @@ that amends any of them.
 | D28 | MCP is an edge adapter (`mcp` feature): import `[[mcp_server]]` tools as `mcp.<server>.<tool>`, export via `innervate mcp serve`; loop unchanged |
 | D29 | per-run model/provider/effort overrides across crate, daemon and CLI (`provider_effort`, `--model`/`--provider`/`--effort`, `runs.start` params) |
 | D30 | long conversations: engine-owned session transcript (`ConversationStore`, `--session`/`session_id`), model/effort switchable per run |
+| D31 | `config init`/`config validate`; every config option has a CLI mirror (CLI > env > file > default); config consistency rules |
 
 ## reference.md
 

@@ -5,6 +5,71 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D31 — `config` subcommand; every config option has a CLI mirror (CLI > env > file > default)
+
+- **Date:** 2026-12-29 · **Status:** accepted (test contract; implementation follows)
+- **Decision:**
+  1. **Precedence is real.** The existing `ConfigLayer::Cli` layer is populated: on the commands
+     that load config (`start`, `-p`/bare prompt, `config validate`) the CLI mirror flags are
+     merged as the highest layer over `Env > File > Default`. Per-run flags on `run` (D29) are
+     unchanged. `--config` remains global; `run`/client commands still use the daemon's config.
+  2. **Every scalar config option has a CLI mirror** (same semantics, kebab-case):
+     `--provider <demo|genai>`, `--model <MODEL>` (`provider_model_id`), `--provider-base-url`,
+     `--effort` (`provider_effort`), `--policy-profile <PATH>`, `--session-store <memory|file>`,
+     `--confinement <off|landlock>`, and the thirteen `[limits]` flags
+     (`--max-turns`, `--max-tool-calls`, `--max-outstanding-calls`, `--approval-wait-ms`,
+     `--run-deadline-ms`, `--tool-deadline-ms`, `--provider-retry-budget-ms`, `--max-total-tokens`,
+     `--max-cost-micros`, `--max-bytes-in`, `--max-bytes-out`, `--max-subprocess-cpu-ms`,
+     `--max-subprocess-memory-bytes`).
+  3. **Structured options** take one JSON object per repeated flag with the same keys as the TOML
+     table: `--price '<json>'` (`{provider, model, input?, output?, cache_read?, cache_write?}`),
+     `--expert '<json>'` (one `[[expert]]`), `--mcp-server '<json>'` (`{name, command, args?}`; only
+     compiled with `mcp`). A set of repeated flags **replaces** the file's whole block for that
+     option (field-level layer semantics; no per-entry merge). Malformed JSON, an unknown field or
+     a missing required field is a usage error (exit 2) naming the flag. Duplicate keys
+     (provider+model, expert name, mcp name) are a configuration error (exit 3).
+  4. **Semantics on `start`/`-p` vs `run`.** On `start`, `-p` and the bare-prompt form,
+     `--provider`/`--model`/`--effort` are **config mirrors**: `--provider genai` alone is legal
+     (the model comes from `--model` or the config), and with no config file at all
+     `INNERVATE_PROVIDER_KEY=… innervate -p --provider genai --model open_router::… --json "…"`
+     works. On `run` they remain per-run overrides forwarded in `runs.start` (D29: `--provider`
+     still requires `--model`). Config-mirror flags given to a client command (e.g.
+     `innervate --max-turns 1 status`, or before a subcommand) are a usage error (exit 2) — they
+     only apply where config is loaded. `--config` remains global.
+  5. **Config consistency rules (boot and `config validate`).** New `AppConfig::validate`:
+     - `provider = "genai"` requires `provider_model_id` (no silent demo fallback);
+     - `provider = "demo"` with `provider_model_id` set is refused (`demo` ignores a model id);
+     - existing rules: strict schema (D27), `max_outstanding_calls >= 1`, expert/cap validation,
+       pricing completeness for the boot and expert models when `max_cost_micros` is set (D24),
+       policy profile readability when `policy_profile_path` is set.
+     Missing `INNERVATE_PROVIDER_KEY` when a real provider is configured is an **environment**
+     note (warning), not a config error; `start` keeps its existing credential refusal.
+  6. **`innervate config` subcommands.**
+     - `config init [--path <PATH>] [--force]` — writes a valid, fully commented example config
+       to `--path` or the XDG default (`$XDG_CONFIG_HOME/innervate/config.toml`), creating parent
+       directories; every option is shown (provider/model/base-url/effort, policy path,
+       session_store, confinement, all `[limits]`, `[pricing]`, `[[expert]]`, `[[mcp_server]]`).
+       Refuses to overwrite an existing file without `--force` (exit 3); success prints the path
+       and exits 0. The generated file passes `config validate`.
+     - `config validate [--config <PATH>]` — loads the file strictly at `--config` or the XDG
+       default (a missing file is an error here, exit 3 — no defaults fallback) and validates the
+       **resolved** config (file + env + any CLI mirror flags on the command) per point 5,
+       including the referenced policy profile. Valid: exit 0 and a one-line `config ok: <path>`
+       plus warnings on stderr; invalid: exit 3 with the offending key/model in the message.
+       With `--json` both commands emit the standard result envelope
+       (`{"schema_version":1,"type":"result","result":{…}}`; validate carries
+       `{valid, path, warnings}`).
+- **Why:** a smoke run must not need a config file, and a real config must be creatable and
+  checkable without guessing; config and CLI must never disagree on what an option means. Making
+  the CLI a real config layer reuses the precedence machinery and removes the config-only
+  corner where `-p --model …` silently ran on the demo provider.
+- **What it forecloses:** a config option without a CLI mirror; a CLI flag that is silently
+  ignored by the command it was given to; `--provider`/`--model` meaning different things on the
+  same command line; boot falling back to demo on a misconfigured `provider = genai`; a validator
+  that accepts a config `start` would refuse.
+
+---
+
 ## D30 — Long conversations: an engine-owned session transcript
 
 - **Date:** 2026-12-29 · **Status:** accepted (implemented)

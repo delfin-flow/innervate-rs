@@ -43,7 +43,8 @@ engine-owned session transcript (`ConversationStore` memory/file, `--session`/`s
 
 The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **301 Rust tests** with
 `cli,demo,mcp`), `just panic-free`, and `just integration` (TypeScript, 31 files / **155 tests**;
-the opt-in live suite is excluded). No card remains queued in the roadmap.
+the opt-in live suite is excluded). Queued: **S16** — `config init`/`config validate` and a CLI
+mirror for every config option, CLI > env > file > default (D31).
 
 ## Story cards
 
@@ -74,6 +75,7 @@ the opt-in live suite is excluded). No card remains queued in the roadmap.
 | ✅ | S13 — MCP edge adapter (R19) | feature-gated MCP server (publish registered tools) and client (consume external tools) over `rmcp`; the loop stays MCP-agnostic (it only knows `Tool`); stdio integration test in the TS suite | a scripted MCP round-trip passes; MCP lifecycle never shapes run state; `just check` + `just integration` green |
 | ✅ | S14 — Per-run model, provider and effort selection | `Effort` type + `provider_effort` config; `--config` on `-p`; `--model`/`--provider`/`--effort` on `-p` and `run`; `runs.start` params; crate `RunRequest` overrides; adapter `reasoning_effort`; pricing + audit against the effective selection (D29) | `-p --model`/`--effort` and daemon `run --model`/`--effort` record the effective selection in `ProviderSelected`; override pricing uses the effective model's rates; unknown effort → exit 2; `--provider` without `--model` → exit 2; unknown provider → `capability_missing`; `just check` + `just integration` green |
 | ✅ | S15 — Long conversations (session transcript) | `ConversationStore` contract (memory + file), `RunRequest.session_id`, loop load/append/save, `--session` on `-p`/`run`, daemon `session_id` + `session_busy`, model/effort switch per run (D30) | two runs on one session carry the transcript (`replay` shows the history); failed run leaves it unchanged; memory store refused for `-p --session`; malformed id → exit 2; concurrent same-session run → `session_busy`; `just check` + `just integration` green |
+| ⬜ | S16 — `config` subcommand + CLI mirrors every config option | `config init` (commented valid example) and `config validate` (strict + consistency + referenced policy + pricing completeness); CLI config layer over env/file for every option (scalar flags, JSON structured flags for pricing/experts/mcp servers); `AppConfig::validate` (genai needs a model, demo refuses a model); `start`/`-p` boot from CLI flags with no config file; client commands refuse config-mirror flags (D31) | zero-config `-p --provider genai --model …` reaches the credential check (exit 3) not the demo provider; `config init` → `config validate` exit 0; unknown key / genai-without-model / demo-with-model / pricing gap / bad policy path → exit 3 naming it; CLI --max-turns overrides the file; `just check` + `just integration` green |
 
 ## Follow-ups
 
@@ -121,7 +123,9 @@ The S10a/S10b/S11 model notes are delivered (`…-01-…-s10a-production-readine
 `…-02-…-s10b-ci-and-docs`, `…-03-…-s11-r25-resource-budgets-tests`, `…-04-…-s11-r25-resource-budgets`),
 as are the S12–S15 notes (`…-05-…-s12-live-smoke`, `…-06-…-s13-mcp-tests`,
 `…-07-…-s13-mcp-adapter`, `…-08-…-s14-selection-tests`, `…-09-…-s14-selection-impl`,
-`…-10-…-s15-sessions-tests`, `…-11-…-s15-sessions-impl`). No handoff remains queued.
+`…-10-…-s15-sessions-tests`, `…-11-…-s15-sessions-impl`). Queued next (run in order):
+`2026-12-29-12-flash-innervate-s16-config-cli-tests` (red-first tests) and
+`2026-12-29-13-v4-pro-innervate-s16-config-cli-impl` (implementation, D31).
 
 ## Test coverage
 
