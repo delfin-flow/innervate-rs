@@ -66,7 +66,28 @@ daemon and CLI, and an engine-owned conversation transcript that a later run con
 `--session <id>` — including switching the model/effort between runs of one conversation. The
 provider returns completion ids, not conversation handles; the transcript is innervate's.
 
-## 3. Other candidate directions (recorded, not committed)
+## 3. A containerised agent service (docker + innervate)
+
+A disposable container supplies the capability environment and OS isolation; innervate (library
+or daemon) is the engine; a thin host HTTP service accepts a job — e.g. an uploaded zip — unpacks
+it into a per-job workspace (`/work/<job>`), runs the loop with a policy snapshot whose
+`allowed_roots` is that workspace, and returns the produced archive.
+
+- Capabilities come from the image and the policy: `fs.*` scoped to the workspace; `process.run`
+  allow-listing the image's tools (`zip`/`unzip`, `python3` with preinstalled libraries,
+  `pandoc`/`libreoffice`); or deterministic `Tool` wrappers for the same operations registered
+  through the crate. The tool descriptions and charters are the instructions the model sees.
+- R17 note: a general interpreter (`python3 -c`, `sh -c`) is effectively script execution. In a
+  disposable, workspace-scoped, network-limited container that is the intended sandbox, but a
+  narrow wrapper tool is preferred where the operation is fixed.
+- The chat-like web UI is a consumer: it streams `RunEvent`s over its own transport and does file
+  upload/download outside innervate; long jobs use a conversation session (D30) and per-run
+  model/effort overrides (D29). Multi-tenancy = one container per job/tenant, or per-tenant
+  workspaces + policy snapshots — innervate itself has no auth, tenancy or HTTP transport.
+- The host may prepend a system `Message` in `RunRequest.messages` today (the crate path); a
+  config/CLI run-level system prompt is not exposed yet.
+
+## 4. Other candidate directions (recorded, not committed)
 
 - A thin CLI/assistant experience built as a **separate consumer** of `innervate-rs` (D25 — no
   TUI inside the engine crate).

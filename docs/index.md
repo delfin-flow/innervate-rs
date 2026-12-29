@@ -83,4 +83,5 @@ that amends any of them.
 | Innervate's role; tools are host capabilities, not engine code | `## Innervate's role, stated plainly` |
 | Internal expert service over private workspaces (future) | `## 1. Internal expert service over private workspaces` |
 | Long conversations and model/effort switching (S14/S15) | `## 2. Long conversations and per-run model/effort switching` |
-| Other candidate directions | `## 3. Other candidate directions (recorded, not committed)` |
+| A containerised agent service (docker + innervate) | `## 3. A containerised agent service (docker + innervate)` |
+| Other candidate directions | `## 4. Other candidate directions (recorded, not committed)` |
