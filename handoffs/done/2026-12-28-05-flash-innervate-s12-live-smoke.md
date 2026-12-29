@@ -1,6 +1,6 @@
 # S12 — Live provider smoke (OpenRouter free tier, opt-in `just live`)
 
-Status: open
+Status: done
 Date: 2026-12-28
 Model: flash
 Agent/Skill: developer
@@ -77,3 +77,28 @@ URL) is already fixed and tested.
 3. Run `just live` without a key (must skip/exit 0) and, if a key is available, once against the
    real endpoint; record whether the run passed or skipped in the result.
 4. Commit `test(live): opt-in live provider smoke on OpenRouter free tier (S12)`.
+
+## Result
+
+Added the opt-in S12 live provider smoke suite and `just live` recipe in commit `b210d5d`
+(`test(live): opt-in live provider smoke on OpenRouter free tier (S12)`).
+
+- `tests/integration/vitest.live.config.ts` + `tests/integration/src/live/provider-smoke.test.ts`:
+  three sandboxed one-shot (`--json -p`) cases against a real OpenRouter `:free` model — happy
+  path with provider-reported usage, token cap (`max_total_tokens = 1`) on a real tool turn, and
+  cost cap (`max_cost_micros = 1`) checked against the recomputed D24 ceiling formula. A missing
+  tool call fails with a message naming the model instead of passing silently. OpenRouter uses
+  genai 0.7.6's actual `open_router::` namespace (the `openrouter::` override spelling is accepted
+  as an alias), with `INNERVATE_LIVE_MODEL` and `INNERVATE_PROVIDER_KEY` from the environment.
+- `tests/integration/vitest.config.ts` excludes `src/live/**` (R30: live tests never gate PRs).
+- `justfile` adds `just live`: skips with `live smoke skipped: INNERVATE_PROVIDER_KEY not set`
+  and exit 0 when the key is unset; otherwise builds via `build-integration` and runs the live
+  config against `target/genai/debug/innervate`.
+- `tests/integration/src/helpers.ts` lets `runCliBin` take a `cwd` so the one-shot sandbox resolves
+  relative `input.txt` inside its temp root; `tests/integration/README.md` documents the recipe.
+- Validation: `just live` without a key skipped (exit 0); live config without a key skipped all 3
+  tests (exit 0); `just check` green (274 Rust tests); `just integration` green (26 files / 128
+  tests, live suite excluded). No `INNERVATE_PROVIDER_KEY` was available on this host, so the
+  live endpoint run was skipped, not executed.
+- Output location: `/development/innervate` (source commit `b210d5d`) and this note in
+  `handoffs/done/`.
