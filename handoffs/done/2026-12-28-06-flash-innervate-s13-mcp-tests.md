@@ -1,6 +1,6 @@
 # S13 tests — MCP edge adapter red-first integration tests (R19, D28)
 
-Status: open
+Status: done
 Date: 2026-12-28
 Model: flash
 Agent/Skill: developer
@@ -91,3 +91,23 @@ flash — writing JSON-RPC-driving tests over a fixture server; the contract is 
 2. Run `just integration` and confirm each fails for the right reason (unknown subcommand /
    unknown config key), not a harness error.
 3. Commit red: `test(mcp): S13 MCP edge-adapter integration tests (red until implementation)`.
+
+## Result
+
+Added the red-first S13 MCP edge-adapter integration tests in commit `671d505`
+(`test(mcp): S13 MCP edge-adapter integration tests (red until implementation)`).
+
+- `tests/integration/src/mcp-fixture-server.mjs`: line-delimited JSON-RPC 2.0 fixture server
+  (`initialize`, `notifications/initialized`, `tools/list` with `echo`, `tools/call` echo/fail,
+  `MCP_CALL_LOG` marker and `MCP_PID_FILE` pid publishing).
+- `tests/integration/src/mcp-import.test.ts`: five `[[mcp_server]]` cases — catalogue + run,
+  policy gate (and no server call marker), `mcp_tool_error` mapping, dead-server D17 containment,
+  and stop reaping the fixture process.
+- `tests/integration/src/mcp-export.test.ts`: four `innervate mcp serve` cases — handshake +
+  catalogue, tool call returning file bytes as MCP text, `--policy-profile` narrowing list/call,
+  and typed `policy_denied` refusal on an escape attempt.
+- Validation: `just integration` — 26 existing suites pass (128 tests), the two new suites fail
+  for the intended reasons only: export `mcp serve` exits 2 (unknown argument `serve`, usage),
+  import `[[mcp_server]]` exits 3 (strict config `unknown field mcp_server`). `just hygiene` green.
+- Output location: `/development/innervate` (source commit `671d505`), plus this note in
+  `handoffs/done/`.
