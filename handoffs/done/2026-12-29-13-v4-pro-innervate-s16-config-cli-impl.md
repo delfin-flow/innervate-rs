@@ -1,6 +1,6 @@
 # S16 — `config` subcommand + CLI mirrors every config option (D31) + provider feature (D32)
 
-Status: open
+Status: done
 Date: 2026-12-29
 Model: v4-pro
 Agent/Skill: developer
@@ -118,3 +118,28 @@ and report rather than widen.
 1. Implement D31 points 1–6 and D32 (point 7).
 2. Make `12` green; add the owning-module unit tests; run the full gate and the feature builds.
 3. Commit `feat(config): config init/validate + CLI mirror of every config option; cli implies provider-genai (S16, D31/D32)`.
+
+## Result
+
+Implemented D31 + D32 end to end. D31: `AppConfig::validate` consistency rules
+(genai-requires-model, demo-refuses-model, `max_outstanding_calls >= 1`, pricing completeness)
+wired into boot/`prepare_with_config`/one-shot; the loader's `load_bundle_with_cli` resolving
+`Cli > Env > File > Default` with CLI `[[mcp_server]]` block replacement; a shared `ConfigArgs`
+mirror struct (13 `[limits]` scalars + `--price`/`--expert`/`--mcp-server` JSON structured flags —
+exit 2 parse errors, exit 3 duplicate keys) flattened into the top-level CLI and `start`; the
+`config init`/`config validate` subcommand with a valid commented template that round-trips through
+the loader; placement guards refusing mirror flags on client commands; docs updated
+(`docs/reference.md`, `README.md`) and the D29/D30 one-shot assertions moved to the `run` surface.
+D32: `cli = ["dep:clap", "provider-genai"]` + `full = ["cli", "demo", "mcp"]`; the justfile drops
+the separate `target/genai` build and points `INNERVATE_PROVIDER_BIN` at `target/debug/innervate`.
+
+Gates green: `just check`, `just integration` (177 tests), `cargo build --locked`,
+`cargo test --locked --no-default-features`, `cargo build --locked --features cli`, `just live`
+(skips without key), hygiene and panic-free.
+
+Output: committed in `/development/innervate` as `ff7476e` (`feat(config): config init/validate +
+CLI mirror of every config option; cli implies provider-genai (S16, D31/D32)`), covering
+`src/commands/config.rs` (new), `src/commands/mod.rs`, `src/main.rs`,
+`src/commands/{dispatch,start,oneshot}.rs`, `src/domain/config.rs`, `src/facades/config.rs`,
+`src/boot.rs`, `Cargo.toml`, `justfile`, `tests/integration/src/{selection,sessions-continuation}.test.ts`,
+and `docs/reference.md` + `README.md`.
