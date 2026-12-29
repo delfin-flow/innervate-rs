@@ -18,9 +18,16 @@ use clap::Parser;
 use std::process::ExitCode;
 
 use innervate_rs::commands::{Cli, Command};
-use innervate_rs::contracts::config::Config;
 use innervate_rs::domain::config::AppConfig;
 use innervate_rs::facades::config::FileConfig;
+
+/// What `main` read once from the host's config file: the engine config plus, behind `mcp`, the
+/// configured MCP server tables (D28). Both boot and `start`/`mcp serve` use this same value.
+struct HostConfig {
+    config: AppConfig,
+    #[cfg(feature = "mcp")]
+    mcp_servers: Vec<innervate_rs::facades::config::McpServerConfig>,
+}
 
 fn main() -> ExitCode {
     let cli = innervate_rs::commands::Cli::parse();
@@ -29,7 +36,7 @@ fn main() -> ExitCode {
     // bootstrap and keeps one entry path). The host's config is loaded **once** for a daemon start
     // and handed to both boot (the provider selection) and the pre-run step (policy, confinement,
     // limits). Every other command uses the configuration-free default.
-    let host_config = if is_daemon_start(&cli) || is_oneshot(&cli) {
+    let host_config = if needs_host_config(&cli) {
         match load_host_config(&cli) {
             Ok(config) => Some(config),
             Err(error) => return error.report().into(),
@@ -38,7 +45,16 @@ fn main() -> ExitCode {
         None
     };
     let started = match &host_config {
-        Some(config) => innervate_rs::boot::bootstrap_with_config(config),
+        Some(host) => {
+            #[cfg(feature = "mcp")]
+            {
+                innervate_rs::boot::bootstrap_with_config_and_mcp(&host.config, &host.mcp_servers)
+            }
+            #[cfg(not(feature = "mcp"))]
+            {
+                innervate_rs::boot::bootstrap_with_config(&host.config)
+            }
+        }
         None => innervate_rs::boot::bootstrap(),
     };
     if let Err(error) = started {
@@ -53,7 +69,7 @@ fn main() -> ExitCode {
     // requires confinement and a kernel without Landlock fails here, before the socket binds.
     let daemon = if is_daemon_start(&cli) {
         match &host_config {
-            Some(config) => match innervate_rs::commands::start::prepare_with_config(config) {
+            Some(host) => match innervate_rs::commands::start::prepare_with_config(&host.config) {
                 Ok(setup) => Some(setup),
                 Err(error) => return error.report().into(),
             },
@@ -83,26 +99,46 @@ fn main() -> ExitCode {
             .into();
         }
     };
-    runtime.block_on(innervate_rs::commands::dispatch::run(
+    let exit = runtime.block_on(innervate_rs::commands::dispatch::run(
         cli,
         daemon,
-        host_config,
-    ))
+        host_config.map(|host| host.config),
+    ));
+    // D28/D17: the adapter owns every spawned MCP child; kill and reap them before the process
+    // exits (covers `stop`, `-p`, `mcp serve` and early exits alike).
+    #[cfg(feature = "mcp")]
+    if let Ok(mcp) = innervate_rs::registry::app::get::<
+        std::sync::Arc<innervate_rs::components::mcp::McpRuntime>,
+    >() {
+        mcp.shutdown();
+    }
+    exit
 }
 
 /// Load the host's config once (`--config` for a daemon start, else the XDG default).
 ///
 /// The loader's errors are the CLI's config class (exit 3), even though the domain envelope only
 /// carries a generic internal code.
-fn load_host_config(cli: &Cli) -> Result<AppConfig, innervate_rs::commands::error::CliError> {
+fn load_host_config(cli: &Cli) -> Result<HostConfig, innervate_rs::commands::error::CliError> {
     let config_path = match &cli.command {
         Some(Command::Start(args)) => args.config.clone(),
+        #[cfg(feature = "mcp")]
+        Some(Command::Mcp(args)) => match &args.action {
+            innervate_rs::commands::McpAction::Serve(serve) => serve.config.clone(),
+        },
         _ => None,
     };
-    FileConfig::new(config_path).load().map_err(|error| {
-        innervate_rs::commands::error::CliError::config(
-            innervate_rs::commands::error::human_message(&error),
-        )
+    let loaded = FileConfig::new(config_path)
+        .load_bundle()
+        .map_err(|error| {
+            innervate_rs::commands::error::CliError::config(
+                innervate_rs::commands::error::human_message(&error),
+            )
+        })?;
+    Ok(HostConfig {
+        config: loaded.config,
+        #[cfg(feature = "mcp")]
+        mcp_servers: loaded.mcp_servers,
     })
 }
 
@@ -114,4 +150,16 @@ fn is_daemon_start(cli: &Cli) -> bool {
 /// Whether this invocation is the in-process one-shot (`-p`, D25).
 fn is_oneshot(cli: &Cli) -> bool {
     cli.oneshot.is_some()
+}
+
+/// Commands that read the host config file (`start`, `-p`, `mcp serve`).
+fn needs_host_config(cli: &Cli) -> bool {
+    if is_daemon_start(cli) || is_oneshot(cli) {
+        return true;
+    }
+    #[cfg(feature = "mcp")]
+    if matches!(cli.command, Some(Command::Mcp(_))) {
+        return true;
+    }
+    false
 }

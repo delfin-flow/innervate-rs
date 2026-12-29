@@ -54,6 +54,11 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "s
 # spike's fragment shape (0.7.6) and must not float without re-checking that shape.
 genai = { version = "0.7.6", optional = true, default-features = false, features = ["rustls-tls"] }
 
+# R19/D28: the MCP edge adapter (import + export) over rmcp, the official Rust SDK. Optional and
+# feature-gated so default builds stay MCP-free; `default-features = false` keeps the transport
+# set to the two the adapter uses: a stdio child-process client and a stdio server.
+rmcp = { version = "3.17.1", optional = true, default-features = false, features = ["client", "server", "transport-child-process", "transport-io"] }
+
 [dev-dependencies]
 # Declared now so note 03's tests/cli.rs binary suite compiles from the start (R29).
 assert_cmd = "2"
@@ -81,6 +86,9 @@ demo = []
 # The real provider adapter (S4e/D6). Off by default: the demo provider is the shipped default,
 # and the existing suites stay provider-free.
 provider-genai = ["dep:genai"]
+# R19/D28: the MCP edge adapter (import `[[mcp_server]]` tools, export `innervate mcp serve`).
+# Off by default: the loop, contracts and domain stay MCP-free.
+mcp = ["dep:rmcp"]
 
 [lints.rust]
 unsafe_code = "deny"

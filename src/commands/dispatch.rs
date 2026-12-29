@@ -23,15 +23,12 @@ pub async fn run(
     host_config: Option<AppConfig>,
 ) -> ExitCode {
     if let Some(prompt) = cli.oneshot.clone() {
-        let config = match host_config {
-            Some(config) => config,
-            None => {
-                return finish(Err(CliError::internal(
-                    "the one-shot requires host configuration",
-                )));
-            }
+        let Some(config) = host_config.as_ref() else {
+            return finish(Err(CliError::internal(
+                "the one-shot requires host configuration",
+            )));
         };
-        return finish_run(crate::commands::oneshot::run(&config, &prompt, cli.json).await);
+        return finish_run(crate::commands::oneshot::run(config, &prompt, cli.json).await);
     }
 
     if cli.start_flag {
@@ -56,6 +53,8 @@ pub async fn run(
         ),
         Some(Command::Sessions) => finish(run_control(cli.json, "sessions.list", None).await),
         Some(Command::Replay { run_id }) => finish(replay(cli.json, &run_id)),
+        #[cfg(feature = "mcp")]
+        Some(Command::Mcp(args)) => finish(mcp_serve(host_config.as_ref(), &args).await),
         None => match cli.prompt {
             Some(prompt) => finish_run(
                 run_prompt(
@@ -71,6 +70,22 @@ pub async fn run(
             ),
             None => ExitCode::from(Exit::Usage),
         },
+    }
+}
+
+/// `mcp serve` uses the config `main` loaded once (and booted with), never re-reads it.
+#[cfg(feature = "mcp")]
+async fn mcp_serve(
+    host_config: Option<&AppConfig>,
+    args: &crate::commands::McpArgs,
+) -> Result<(), CliError> {
+    let Some(config) = host_config else {
+        return Err(CliError::internal("mcp serve requires host configuration"));
+    };
+    match &args.action {
+        crate::commands::McpAction::Serve(serve_args) => {
+            crate::commands::mcp::serve_command(config, serve_args).await
+        }
     }
 }
 

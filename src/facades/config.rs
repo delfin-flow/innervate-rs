@@ -62,8 +62,20 @@ impl FileConfig {
     }
 }
 
-impl Config for FileConfig {
-    fn load(&self) -> Result<AppConfig, Error> {
+/// The file loader's complete result: the engine config plus, behind the `mcp` feature, the
+/// configured MCP servers. The MCP specs stay out of `AppConfig` so `domain/` remains MCP-free
+/// (D28); `boot` receives them beside the config.
+#[derive(Debug)]
+pub struct LoadedConfig {
+    pub config: AppConfig,
+    #[cfg(feature = "mcp")]
+    pub mcp_servers: Vec<McpServerConfig>,
+}
+
+impl FileConfig {
+    /// Load the config and the optional MCP server table in one read (D28). A strict schema
+    /// violation in either is a config error naming the offending key.
+    pub fn load_bundle(&self) -> Result<LoadedConfig, Error> {
         let path = self.resolve_path();
         match std::fs::read_to_string(&path) {
             Ok(contents) => {
@@ -78,6 +90,8 @@ impl Config for FileConfig {
                     ));
                 }
                 let experts = parse_experts(&raw.expert)?;
+                #[cfg(feature = "mcp")]
+                let mcp_servers = parse_mcp_servers(&raw.mcp_server)?;
                 let overrides = ConfigOverrides {
                     provider_model_id: raw.provider_model_id,
                     provider_base_url: raw.provider_base_url,
@@ -108,7 +122,11 @@ impl Config for FileConfig {
                     (ConfigLayer::File, overrides),
                 ]);
                 config.validate_pricing()?;
-                Ok(config)
+                Ok(LoadedConfig {
+                    config,
+                    #[cfg(feature = "mcp")]
+                    mcp_servers,
+                })
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if self.explicit_path.is_some() {
@@ -119,7 +137,11 @@ impl Config for FileConfig {
                 } else {
                     let config = AppConfig::resolve(&[(ConfigLayer::Env, env_overrides()?)]);
                     config.validate_pricing()?;
-                    Ok(config)
+                    Ok(LoadedConfig {
+                        config,
+                        #[cfg(feature = "mcp")]
+                        mcp_servers: Vec::new(),
+                    })
                 }
             }
             Err(e) => Err(config_error(format!(
@@ -127,6 +149,63 @@ impl Config for FileConfig {
                 path.display()
             ))),
         }
+    }
+}
+
+impl Config for FileConfig {
+    fn load(&self) -> Result<AppConfig, Error> {
+        self.load_bundle().map(|loaded| loaded.config)
+    }
+}
+
+/// One `[[mcp_server]]` table (D28): a directly spawned MCP stdio server whose advertised tools
+/// become `mcp.<name>.<tool>` tools. Kept in the config facade, never in `domain/`.
+#[cfg(feature = "mcp")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerConfig {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+#[cfg(feature = "mcp")]
+impl McpServerConfig {
+    /// Validate one table: the name is the catalogue prefix and must be `[a-z0-9-]+`; the
+    /// command is a non-empty argv[0] with no NUL; args are strings with no NUL.
+    pub fn validate(&self) -> Result<(), Error> {
+        let fail = |field: &str, reason: &str| {
+            Error::with_detail(
+                ErrorCode::Internal,
+                serde_json::json!({
+                    "kind": "config",
+                    "mcp_server": self.name,
+                    "field": field,
+                    "reason": reason,
+                    "message": format!(
+                        "invalid mcp_server `{}`: {field} {reason}",
+                        self.name
+                    ),
+                }),
+            )
+        };
+        if self.name.is_empty()
+            || !self
+                .name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            return Err(fail("name", "must match [a-z0-9-]+"));
+        }
+        if self.command.trim().is_empty() {
+            return Err(fail("command", "must not be empty"));
+        }
+        if self.command.contains('\0') {
+            return Err(fail("command", "must not contain a NUL byte"));
+        }
+        if self.args.iter().any(|arg| arg.contains('\0')) {
+            return Err(fail("args", "must not contain a NUL byte"));
+        }
+        Ok(())
     }
 }
 
@@ -209,6 +288,11 @@ struct RawConfig {
     /// no environment variable for an expert profile.
     #[serde(default)]
     expert: Vec<RawExpert>,
+    /// `[[mcp_server]]` array tables (D28). Present only with the `mcp` feature: with the
+    /// feature off the key is unknown and strict config refuses it (D27, fail closed).
+    #[cfg(feature = "mcp")]
+    #[serde(default)]
+    mcp_server: Vec<RawMcpServer>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -260,6 +344,40 @@ fn default_max_output_bytes() -> usize {
 
 fn default_expert_timeout_ms() -> u64 {
     60_000
+}
+
+/// One raw `[[mcp_server]]` table (D28). Strict: an unknown key is a config error (D27).
+#[cfg(feature = "mcp")]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawMcpServer {
+    name: String,
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+}
+
+/// Build and validate the configured MCP servers. Every failure names the offending server
+/// and is an `internal` config error (R20: a half-written server table never starts).
+#[cfg(feature = "mcp")]
+fn parse_mcp_servers(raw: &[RawMcpServer]) -> Result<Vec<McpServerConfig>, Error> {
+    let mut servers: Vec<McpServerConfig> = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let server = McpServerConfig {
+            name: entry.name.clone(),
+            command: entry.command.clone(),
+            args: entry.args.clone(),
+        };
+        server.validate()?;
+        if servers.iter().any(|other| other.name == server.name) {
+            return Err(config_error(format!(
+                "invalid mcp_server `{}`: name is configured twice",
+                server.name
+            )));
+        }
+        servers.push(server);
+    }
+    Ok(servers)
 }
 
 /// Build and validate the configured profiles. Every failure names the offending expert and
@@ -540,5 +658,72 @@ model = "demo-model"
         let error = FileConfig::new(Some(path)).load().unwrap_err();
         assert_eq!(error.code(), ErrorCode::Internal);
         assert_eq!(error.detail().unwrap()["kind"], "config");
+    }
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn mcp_server_tables_parse_and_default_args() {
+        let path = write_temp_config(
+            "mcp-ok",
+            r#"
+[[mcp_server]]
+name = "fixture-1"
+command = "/usr/bin/node"
+"#,
+        );
+        let loaded = FileConfig::new(Some(path)).load_bundle().expect("config");
+        assert_eq!(loaded.mcp_servers.len(), 1);
+        let server = &loaded.mcp_servers[0];
+        assert_eq!(server.name, "fixture-1");
+        assert_eq!(server.command, "/usr/bin/node");
+        assert!(server.args.is_empty());
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn a_malformed_mcp_server_names_the_offender() {
+        let path = write_temp_config(
+            "mcp-bad-name",
+            r#"
+[[mcp_server]]
+name = "Bad_Name"
+command = "/usr/bin/node"
+"#,
+        );
+        let error = FileConfig::new(Some(path)).load_bundle().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Internal);
+        assert_eq!(error.detail().unwrap()["kind"], "config");
+        assert!(error.detail().unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Bad_Name"));
+
+        let path = write_temp_config(
+            "mcp-unknown",
+            r#"
+[[mcp_server]]
+name = "fixture"
+command = "/usr/bin/node"
+unexpected_key = "x"
+"#,
+        );
+        let error = FileConfig::new(Some(path)).load_bundle().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Internal);
+        assert!(error.to_string().contains("unexpected_key"));
+
+        let path = write_temp_config(
+            "mcp-dupe",
+            r#"
+[[mcp_server]]
+name = "fixture"
+command = "/usr/bin/node"
+
+[[mcp_server]]
+name = "fixture"
+command = "/usr/bin/node"
+"#,
+        );
+        let error = FileConfig::new(Some(path)).load_bundle().unwrap_err();
+        assert_eq!(error.code(), ErrorCode::Internal);
+        assert!(error.to_string().contains("fixture"));
     }
 }

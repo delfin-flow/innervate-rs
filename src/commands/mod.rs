@@ -7,6 +7,8 @@
 pub mod banner;
 pub mod dispatch;
 pub mod error;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod oneshot;
 pub mod start;
 
@@ -70,6 +72,34 @@ pub enum Command {
         #[arg(value_name = "RUN_ID")]
         run_id: String,
     },
+    /// MCP edge adapter (D28): serve the registered tool catalogue over stdio.
+    #[cfg(feature = "mcp")]
+    Mcp(McpArgs),
+}
+
+#[cfg(feature = "mcp")]
+#[derive(clap::Args)]
+pub struct McpArgs {
+    #[command(subcommand)]
+    pub action: McpAction,
+}
+
+#[cfg(feature = "mcp")]
+#[derive(Subcommand)]
+pub enum McpAction {
+    /// Serve the registered innervate tools over stdio MCP (no daemon or socket).
+    Serve(McpServeArgs),
+}
+
+#[cfg(feature = "mcp")]
+#[derive(clap::Args)]
+pub struct McpServeArgs {
+    /// Explicit config file path (default: $XDG_CONFIG_HOME/innervate/config.toml).
+    #[arg(long, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+    /// Policy profile overriding the config's `policy_profile_path`.
+    #[arg(long, value_name = "PATH")]
+    pub policy_profile: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]

@@ -19,6 +19,7 @@ work; every action is reachable from the CLI.
 | `innervate tools [--policy-profile <path>]` | List the tool catalogue: the full registered set, or — with a profile — exactly the tools that profile's `allowed_tools` would let a run use (R12/R13). An unreadable profile is a typed error, never a silent full catalogue. |
 | `innervate sessions` | List the runs the daemon knows, plus the runs its session store recorded (with `session_store = "file"` they survive a restart). |
 | `innervate replay <run_id>` | Re-emit a recorded run's session entries as events, in the order they were appended — no provider, no tools, no clock (R26). |
+| `innervate mcp serve [--config <path>] [--policy-profile <path>]` | Publish the registered tool catalogue as a stdio MCP server (needs the `mcp` feature; D28). `tools/list` mirrors `tools [--policy-profile]`; `tools/call` runs through policy, the real supervisors and the transform with no daemon, socket or run loop. |
 
 Read commands (`status`, `tools`, `sessions`, `replay`) and `run` take `--json`. `run --json` emits NDJSON —
 one event or result per line, `schema_version` in every envelope — and never interleaves with human
@@ -185,6 +186,39 @@ zero cap or a duplicated name refuses startup with an `internal` error naming th
 declares `read_only` with `external_network`, `credential_bearing` and `idempotent: false` (a model
 call is not retry-safe), and its provider usage is rolled into the run's `usage` totals (D16).
 
+### MCP servers (`[[mcp_server]]`, `mcp` feature, D28)
+
+With the optional **`mcp`** Cargo feature, `config.toml` may configure external MCP stdio servers
+whose advertised tools are imported as normal innervate tools. Without the feature the key is
+unknown and strict config refuses it (D27, fail closed).
+
+```toml
+[[mcp_server]]
+name = "docs"                        # [a-z0-9-]+; catalogue prefix: mcp.docs.<tool>
+command = "/usr/bin/node"            # argv[0], spawned directly — never through a shell
+args = ["/srv/mcp/docs-server.mjs"]  # optional, default []
+```
+
+Every table is validated at load: a malformed name, empty command, NUL byte or duplicate name
+refuses startup with a config error naming the server. At boot the adapter spawns each server
+with a scrubbed environment (daemon internals and credential-shaped variables removed), performs
+the MCP `initialize` + `tools/list` handshake, and registers each advertised tool as
+`mcp.<server>.<tool>` with the MCP description and `inputSchema`. Imported tools declare the
+conservative effect (`write`, external network, not idempotent) and are gated by policy by name
+like any other tool. A call sends MCP `tools/call`; a successful result is
+`{"content": [<MCP content items verbatim>]}`, and an MCP `isError` result is a typed
+`tool_failed` with detail `{"kind": "mcp_tool_error"}`. A server that fails to start, fails to
+list or dies is logged through the diagnostics contract and contributes no tools (D17 — never a
+daemon crash); the adapter owns every child process and kills/reaps it on shutdown.
+
+`innervate mcp serve` is the export side: it speaks line-delimited JSON-RPC MCP over stdio,
+listing the registered catalogue filtered by `--policy-profile` (or the config's
+`policy_profile_path`), and runs each `tools/call` through canonicalisation, the host policy,
+the real tool and the transform. Success returns the transformed JSON as MCP text content;
+failures return `isError: true` with the innervate error code (`policy_denied`, `tool_failed`, …)
+in the text. An approval-gated call fails closed as `approval_required`. It starts no daemon,
+no socket and no run loop.
+
 The policy profile (referenced above) is the host-owned, immutable-for-the-run snapshot (R13):
 
 ```toml
@@ -283,6 +317,14 @@ the prompt to a script:
 | `TEXT <s>` | one `text_delta` of `<s>`, then `run_finished` |
 | `TOOL <name> <json>` | one tool call to `<name>`, then (after the result) `text_delta("done")` and `run_finished` |
 | anything else | `text_delta("demo")`, then `run_finished` |
+
+### MCP edge adapter (`--features mcp`)
+
+The optional `mcp` feature compiles the MCP import/export adapter over `rmcp` (D28): configure
+`[[mcp_server]]` tables to import external tools as `mcp.<server>.<tool>`, and run
+`innervate mcp serve` to export the registered catalogue over stdio. The run loop, contracts and
+domain remain MCP-free; imported tools are ordinary `Tool` implementations and export reuses the
+same policy, supervisors and transform. See Configuration → MCP servers and the CLI table above.
 
 ### Real provider (`--features provider-genai`)
 
@@ -530,6 +572,7 @@ roadmap/               ROADMAP.md + followups/
 | `reqwest` (no default features: `rustls`, `stream`) | the `http.get` transport. Chosen because R18 needs exactly three things a smaller client does not offer together: redirects can be disabled, a resolved `SocketAddr` can be pinned for one host (the connect-time egress decision), and the body streams so it can be cut at the cap. No proxy, cookie or HTTP/2 feature is enabled |
 | `genai` (optional, `provider-genai`) | the real provider protocol (D6/R10), pinned at 0.7.6 — the version whose streaming fragment shape the spike proved. `default-features = false` keeps the system proxy out (R18's network posture) and retains rustls. Compiled only with `--features provider-genai`; the demo provider remains the default |
 | `landlock` | the safe front end to the Landlock LSM (R15/D12): `restrict_self`, path-beneath rules and an honest compatibility report, with no `unsafe` in our code. The syscall fallback would need `unsafe`, which the crate denies |
+| `rmcp` (optional, `mcp`) | the MCP edge adapter (R19/D28): stdio client and server transport for import (`[[mcp_server]]`) and export (`innervate mcp serve`). Built with `default-features = false` and only the client/server + stdio transport features; the loop, contracts and domain stay MCP-free |
 | `assert_cmd` + `predicates` (dev) | the Rust binary surface lock (R29) |
 
 ## Diagnostics (D19)

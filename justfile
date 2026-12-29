@@ -46,22 +46,22 @@ test:
     #!/usr/bin/env bash
     set -euo pipefail
     if command -v cargo-nextest >/dev/null 2>&1; then
-        cargo nextest run --features cli,demo
+        cargo nextest run --features cli,demo,mcp
     else
         echo "note: cargo-nextest not found — falling back to 'cargo test'." >&2
         echo "      install it with: cargo install cargo-nextest --locked" >&2
-        cargo test --features cli,demo
+        cargo test --features cli,demo,mcp
     fi
 
 # Build with the locked dependency set (the CLI host surface + demo stand-ins; D25/D26).
 build:
-    cargo build --locked --features cli,demo
+    cargo build --locked --features cli,demo,mcp
 
 # --- integration -------------------------------------------------------------
 
 # The three binaries the black-box suite drives (demo, genai, no-demo); shared by both integration recipes.
 build-integration: build
-    cargo build --locked --features cli,demo,provider-genai --target-dir target/genai
+    cargo build --locked --features cli,demo,provider-genai,mcp --target-dir target/genai
     cargo build --locked --features cli --target-dir target/nodemo
 
 # The whole black-box suite (R28) — nothing skipped. First run only: pnpm --dir tests/integration install

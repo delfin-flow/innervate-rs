@@ -53,7 +53,6 @@ use crate::components::tools::http::http_tools;
 use crate::components::tools::process_tools;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
-use crate::contracts::config::Config;
 use crate::contracts::confinement::Confinement;
 use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::contracts::fs::Fs;
@@ -126,8 +125,24 @@ pub fn bootstrap() -> Result<(), Error> {
 /// loaded config; the daemon's `main` loads the file itself and calls [`bootstrap_with_config`],
 /// so a daemon start reads it once.
 pub fn bootstrap_with_config_path(config_path: Option<PathBuf>) -> Result<(), Error> {
-    let config = FileConfig::new(config_path).load()?;
-    bootstrap_with_config(&config)
+    let loaded = FileConfig::new(config_path).load_bundle()?;
+    #[cfg(feature = "mcp")]
+    {
+        bootstrap_with_config_and_mcp(&loaded.config, &loaded.mcp_servers)
+    }
+    #[cfg(not(feature = "mcp"))]
+    {
+        bootstrap_with_config(&loaded.config)
+    }
+}
+
+/// Bootstrap with the host's config and its configured `[[mcp_server]]` tables (D28).
+#[cfg(feature = "mcp")]
+pub fn bootstrap_with_config_and_mcp(
+    config: &AppConfig,
+    mcp_servers: &[crate::facades::config::McpServerConfig],
+) -> Result<(), Error> {
+    bootstrap_impl(config, mcp_servers)
 }
 
 /// The real wiring point: every collaborator is constructed once, here (JigsawFlow §0).
@@ -136,6 +151,20 @@ pub fn bootstrap_with_config_path(config_path: Option<PathBuf>) -> Result<(), Er
 /// what it needs in memory, and the side-effecting preparation happens on the component's first
 /// access.
 pub fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
+    #[cfg(feature = "mcp")]
+    {
+        bootstrap_impl(config, &[])
+    }
+    #[cfg(not(feature = "mcp"))]
+    {
+        bootstrap_impl(config)
+    }
+}
+
+fn bootstrap_impl(
+    config: &AppConfig,
+    #[cfg(feature = "mcp")] mcp_servers: &[crate::facades::config::McpServerConfig],
+) -> Result<(), Error> {
     config.validate_pricing()?;
     let diagnostics: Arc<dyn Diagnostics> = Arc::new(StderrDiagnostics::for_process());
     app::register(Arc::clone(&diagnostics));
@@ -318,6 +347,18 @@ pub fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
             tools = tools.with(tool);
         }
 
+        // D28/R19: import every configured MCP server's advertised tools as ordinary `Tool`s.
+        // A server that fails to start/list is logged and contributes no tools (D17).
+        #[cfg(feature = "mcp")]
+        {
+            let (mcp_tools, mcp_runtime) =
+                crate::components::mcp::spawn_servers(mcp_servers, &diagnostics);
+            for tool in mcp_tools {
+                tools = tools.with(tool);
+            }
+            app::register(mcp_runtime);
+        }
+
         let runtime = Runtime::new(RuntimeWiring {
             run_service: Arc::clone(&run_service),
             approvals: Arc::clone(&approvals),
@@ -335,6 +376,8 @@ pub fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
     // engine contracts; they simply have no daemon runtime consuming them.
     #[cfg(not(feature = "cli"))]
     let _ = (&process, &network, &confinement, &approvals, &run_service);
+    #[cfg(all(feature = "mcp", not(feature = "cli")))]
+    let _ = mcp_servers;
 
     // The construction record, for the daemon's start to log. `runtime.status` reports the live
     // roster (`ModuleStatus`), which also reflects later retirements.

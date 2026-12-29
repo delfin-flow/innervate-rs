@@ -8,6 +8,10 @@ pub mod approval_bridge;
 pub mod client;
 pub mod containment;
 pub mod guarded;
+#[cfg(feature = "mcp")]
+pub mod mcp;
+#[cfg(all(feature = "mcp", feature = "cli"))]
+pub mod mcp_server;
 pub mod module_builder;
 pub mod null;
 pub mod provider_map;
