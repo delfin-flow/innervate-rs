@@ -5,6 +5,90 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D30 — Long conversations: an engine-owned session transcript
+
+- **Date:** 2026-12-29 · **Status:** accepted (test contract; implementation follows, after D29)
+- **Context.** Chat-completions endpoints (the `genai` chat stream) are **stateless**: the provider
+  returns a completion id, never a conversation handle; every turn must resend the full message
+  history. "Session ids" therefore belong to innervate, not the provider — a future provider-side
+  state feature (e.g. a `previous_response_id`-style handle) would be an opaque provider-detail
+  optimisation behind the `Provider` contract, never the session model.
+- **Decision:**
+  1. **Conversation session.** A session is a named, ordered transcript of `Message`s that spans
+     runs. New contract `contracts/conversation.rs`:
+     `ConversationStore::load(session_id) -> Result<Vec<Message>, Error>` and
+     `save(session_id, &[Message]) -> Result<(), Error>` — a memory implementation and a file
+     facade. The file store keeps `$XDG_STATE_HOME/innervate/conversations/<id>.ndjson` with the
+     run-log privacy discipline: id validated `[A-Za-z0-9._-]` before it becomes a filename,
+     `0700` directory / `0600` file, symlink/ownership refusal, atomic whole-transcript write
+     (temp + rename), a torn trailing line dropped on read, middle corruption refused. Durability
+     follows `session_store` (`memory` = daemon-lifetime only; `file` = survives restart). `-p
+     --session` refuses a memory store as a config error (exit 3) — a process-local transcript
+     cannot continue an earlier invocation; the daemon accepts memory inside its lifetime.
+  2. **Run loop.** `RunRequest` gains `session_id: Option<String>`. With `Some(id)` the loop loads
+     the stored transcript and prepends it to the request's messages, then runs as normal; on a
+     clean `RunFinished` it saves the extended transcript (history + tool calls/results + final
+     answer) before emitting the terminal. A failed, cancelled or save-failed run leaves the
+     stored transcript at its last committed state (save failure fails the run closed). A missing
+     session is an empty transcript; an unreadable/corrupt one fails the run (`internal`, detail
+     `kind: "conversation_unreadable"`), never a truncated history. `None` behaves exactly as
+     today. The per-run audit log is unchanged — one run, one log; a continued run's log records
+     the whole input message list it issued.
+  3. **Surfaces (parity).** CLI `--session <id>` on `-p` and `run` (id validated, usage error exit
+     2 on a malformed id); daemon `runs.start` optional `session_id`; crate `RunRequest.session_id`.
+     One active run per session in the daemon: a second start for a live session fails closed
+     with a `session_busy` protocol error; crate embedders serialise their own runs. Switching
+     model/effort between runs of one session is just another per-run override (D29) — the
+     transcript is model-neutral and the selection is per run.
+  4. **Not in scope:** transcript compaction/summarisation, a `conversations` listing/management
+     command, provider-side state handles.
+- **Why:** a long conversation is engine state, not a UI trick; one transcript store in the engine
+  gives `-p`, the daemon and embedders the same continuation semantics, and makes model/effort
+  switching between runs natural.
+- **What it forecloses:** provider-returned session ids as the continuity mechanism; implicit
+  continuation; a failed run mutating a session transcript; concurrent runs mutating one session.
+
+---
+
+## D29 — Per-run model, provider and effort overrides across the three surfaces
+
+- **Date:** 2026-12-29 · **Status:** accepted (test contract; implementation follows)
+- **Decision:**
+  1. **Effort.** New domain enum `Effort` with the words `off`, `minimal`, `low`, `medium`, `high`,
+     `xhigh`, `max` (serde snake_case; CLI case-insensitive). The `genai` adapter maps it onto
+     `ChatOptions::reasoning_effort` (`off` → `Zero`, the rest one-to-one); an absent effort sends
+     no `reasoning_effort` (provider default). It is a provider pass-through setting (R10).
+  2. **Config.** `provider_effort = "<word>"` (optional, top-level, strict schema) is the boot
+     default effort for every run/one-shot; an invalid word is a config error (exit 3).
+     `provider_model_id`/`provider_base_url` stay the boot model/endpoint.
+  3. **Crate.** `ModelSelection` gains an optional `effort` (`#[serde(default, skip_serializing_if
+     = "Option::is_none")]`, `ModelSelection::new` leaves it `None`, `with_effort` sets it).
+     `RunRequest` gains `model: Option<String>`, `provider: Option<String>`, `effort: Option<Effort>`.
+     The loop resolves the effective selection once per run: provider = override or the boot
+     provider identity name; model = override or the boot model; effort = the request's (hosts
+     fold the config default into the request). It prices usage and records `ProviderSelected`
+     against the effective selection (correcting S9's boot-model-only assumption), and passes
+     `Some(effective selection)` on each `ModelRequest` only when an override is present (else
+     `None`, as today). `ProviderMap::resolve` returns the default provider when the selection
+     names its own identity (so a `ProviderMap::new(default)` works); an unknown provider fails
+     closed (`capability_missing`).
+  4. **CLI.** `--config <PATH>` is global and honoured by `start` and `-p` (the daemon owns the
+     config for `run`/client commands). `--model <MODEL>`, `--provider <PROVIDER>`,
+     `--effort <EFFORT>` are accepted by `-p` (and the bare-prompt form) and by `run`; `run`
+     forwards them as optional `runs.start` params (`model`, `provider`, `effort` strings —
+     additive, same protocol version). `--provider` without `--model` is a usage error (exit 2).
+     An unknown `--effort` word is a usage error naming the valid words. An unknown provider fails
+     the run closed (`capability_missing`, exit 7).
+  5. **Parity.** The CLI is a thin interface over `RunService` (in-process for `-p`, socket for
+     `run`); the daemon builds the same `RunRequest` from its config plus request overrides; the
+     crate takes the same fields directly. No surface has an override the others lack.
+- **Why:** model and effort are per-request provider parameters; the request must say what it ran
+  on and the audit must record it; the provider default stays the default.
+- **What it forecloses:** per-provider config blocks; a CLI capability the crate/daemon lacks; an
+  effort word silently ignored; pricing or audit reporting the boot model while another ran.
+
+---
+
 ## D28 — MCP is an edge adapter: import MCP tools, export innervate tools, loop unchanged
 
 - **Date:** 2026-12-28 · **Status:** accepted (test contract; implementation follows)

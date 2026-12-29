@@ -72,4 +72,5 @@ serves the daemon/socket surface. Rust ≥ 1.85 (MSRV); `just check` runs the ga
 | Why was it decided that way? | [`docs/decisions.md`](docs/decisions.md) |
 | Exact CLI / protocol / config / tool surface | [`docs/reference.md`](docs/reference.md) |
 | What is done, what is next | [`roadmap/ROADMAP.md`](roadmap/ROADMAP.md) |
+| Intended uses / future direction | [`docs/use-cases.md`](docs/use-cases.md) |
 | Working rules (tests, structure, gates) | [`AGENTS.md`](AGENTS.md) |

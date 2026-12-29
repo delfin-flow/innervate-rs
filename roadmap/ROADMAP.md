@@ -38,7 +38,8 @@ The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **274 Ru
 `just panic-free`, and `just integration` (TypeScript, 26 files / **128 tests**). Remaining
 backlog: **S12** — opt-in live provider smoke on a `:free` model (`just live`, never part of the
 gate); **S13** — feature-gated MCP edge adapter over `rmcp` (publish + consume, loop stays
-MCP-agnostic).
+MCP-agnostic); **S14** — per-run model/provider/effort overrides across crate, daemon and CLI
+(D29); **S15** — long conversations: an engine-owned session transcript (D30).
 
 ## Story cards
 
@@ -67,6 +68,8 @@ MCP-agnostic).
 | ✅ | S11 — R25 resource budgets (bytes, subprocess CPU/memory) | `max_bytes_in`/`max_bytes_out` enforced at the turn boundary; `max_subprocess_cpu_ms`/`max_subprocess_memory_bytes` as rlimits in the process supervisor; typed `budget_exceeded` terminal + session entries | scripted-server byte-budget fixture stops the run before the next request; a subprocess under a memory/CPU rlimit is refused or terminated and reaped; `just check` + `just integration` green |
 | ⬜ | S12 — Live provider smoke (OpenRouter free tier) | opt-in `just live` target gated on a key, never part of `just check`/`just integration`; happy path + real usage counters + a spend-cap exercise against a `:free` model | skips (not fails) without a key; exit 0 and provider-reported usage on a real endpoint; spend cap behaves against real usage |
 | ⬜ | S13 — MCP edge adapter (R19) | feature-gated MCP server (publish registered tools) and client (consume external tools) over `rmcp`; the loop stays MCP-agnostic (it only knows `Tool`); stdio integration test in the TS suite | a scripted MCP round-trip passes; MCP lifecycle never shapes run state; `just check` + `just integration` green |
+| ⬜ | S14 — Per-run model, provider and effort selection | `Effort` type + `provider_effort` config; `--config` on `-p`; `--model`/`--provider`/`--effort` on `-p` and `run`; `runs.start` params; crate `RunRequest` overrides; adapter `reasoning_effort`; pricing + audit against the effective selection (D29) | `-p --model`/`--effort` and daemon `run --model`/`--effort` record the effective selection in `ProviderSelected`; override pricing uses the effective model's rates; unknown effort → exit 2; `--provider` without `--model` → exit 2; unknown provider → `capability_missing`; `just check` + `just integration` green |
+| ⬜ | S15 — Long conversations (session transcript) | `ConversationStore` contract (memory + file), `RunRequest.session_id`, loop load/append/save, `--session` on `-p`/`run`, daemon `session_id` + `session_busy`, model/effort switch per run (D30) | two runs on one session carry the transcript (`replay` shows the history); failed run leaves it unchanged; memory store refused for `-p --session`; malformed id → exit 2; concurrent same-session run → `session_busy`; `just check` + `just integration` green |
 
 ## Follow-ups
 
@@ -111,7 +114,11 @@ The S10a/S10b/S11 model notes are delivered (`…-01-…-s10a-production-readine
 No model note remains queued for the delivered set; queued next (stems, run order) are the S12/S13
 notes: `2026-12-28-05-flash-innervate-s12-live-smoke` (S12 opt-in live suite),
 `2026-12-28-06-flash-innervate-s13-mcp-tests` (S13 red-first tests) and
-`2026-12-28-07-flash-innervate-s13-mcp-adapter` (S13 implementation).
+`2026-12-28-07-flash-innervate-s13-mcp-adapter` (S13 implementation); then the S14/S15 notes
+(run in order — S15 depends on S14): `2026-12-29-08-flash-innervate-s14-selection-tests`,
+`2026-12-29-09-flash-innervate-s14-selection-impl`,
+`2026-12-29-10-flash-innervate-s15-sessions-tests`,
+`2026-12-29-11-flash-innervate-s15-sessions-impl`.
 
 ## Test coverage
 

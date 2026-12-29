@@ -59,6 +59,8 @@ that amends any of them.
 | D26 | demo tools are a feature, absent from production builds |
 | D27 | configuration is strict: unknown keys fail loudly (exit 3) |
 | D28 | MCP is an edge adapter (`mcp` feature): import `[[mcp_server]]` tools as `mcp.<server>.<tool>`, export via `innervate mcp serve`; loop unchanged |
+| D29 | per-run model/provider/effort overrides across crate, daemon and CLI (`provider_effort`, `--model`/`--provider`/`--effort`, `runs.start` params) |
+| D30 | long conversations: engine-owned session transcript (`ConversationStore`, `--session`/`session_id`), model/effort switchable per run |
 
 ## reference.md
 
@@ -73,3 +75,12 @@ that amends any of them.
 | Source tree | `## Shape` |
 | Crates and why each is there | `## Dependencies` |
 | Process exit codes (R1) | `## Exit codes (R1)` |
+
+## use-cases.md
+
+| Topic | Section |
+|---|---|
+| Innervate's role; tools are host capabilities, not engine code | `## Innervate's role, stated plainly` |
+| Internal expert service over private workspaces (future) | `## 1. Internal expert service over private workspaces` |
+| Long conversations and model/effort switching (S14/S15) | `## 2. Long conversations and per-run model/effort switching` |
+| Other candidate directions | `## 3. Other candidate directions (recorded, not committed)` |
