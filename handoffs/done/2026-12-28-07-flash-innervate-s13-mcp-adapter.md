@@ -1,6 +1,6 @@
 # S13 — MCP edge adapter: import + export over `rmcp` (R19, D28)
 
-Status: open
+Status: done
 Date: 2026-12-28
 Model: flash
 Agent/Skill: developer
@@ -61,3 +61,26 @@ import) and **S13b** (server/export) — the tests in `06` are split the same wa
 2. Make the S13 tests green; keep `just check`, `cargo build --locked`, `cargo test
    --no-default-features` and `just integration` green.
 3. Update `docs/reference.md`. Commit `feat(mcp): MCP edge adapter — import tools, export over stdio (S13, R19/D28)`.
+
+## Result
+
+Implemented the MCP edge adapter (S13, R19/D28) in commit `02c3a44`
+(`feat(mcp): MCP edge adapter — import tools, export over stdio (S13, R19/D28)`).
+
+- `Cargo.toml`/`Cargo.lock`: optional `rmcp` 3.17.1 behind the new `mcp` feature (default features
+  stay `[]`); `justfile` gate builds now use `cli,demo,mcp` and `cli,demo,provider-genai,mcp` while
+  the no-demo build stays `cli`.
+- Import: strict `[[mcp_server]]` parsing/validation in the config facade (unknown key when `mcp`
+  is off), direct child spawn with scrubbed environment, boot `initialize` + `tools/list`
+  discovery, `mcp.<server>.<tool>` tools with MCP description/schema and conservative effect,
+  `tools/call` execution with verbatim content and `mcp_tool_error` mapping, diagnostics logging
+  for dead servers, and child kill/reap shutdown via `McpRuntime`.
+- Export: `innervate mcp serve [--config <path>] [--policy-profile <path>]` stdio server over
+  `rmcp`; catalogue filtered by policy, calls through canonicalisation, host policy, real tools
+  and transform, approval-gated calls failing closed, errors as `isError` with the innervate code.
+- `docs/reference.md`: documented the `mcp` feature, `[[mcp_server]]` and `innervate mcp serve`.
+- Validation: `just check` green (276 Rust tests), `cargo build --locked` green,
+  `cargo test --locked --no-default-features` green, `just integration` green (28 files / 137
+  tests, including the 9 S13 MCP cases); `just panic-free` clean.
+- Output location: `/development/innervate` (source commit `02c3a44`) and this note in
+  `handoffs/done/`.
