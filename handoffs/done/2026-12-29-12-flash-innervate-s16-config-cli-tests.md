@@ -1,6 +1,6 @@
 # S16 tests — `config` subcommand + CLI config mirrors (red-first integration tests)
 
-Status: open
+Status: done
 Date: 2026-12-29
 Model: flash
 Agent/Skill: developer
@@ -105,3 +105,22 @@ flash — test writing over existing helpers; the contract is fixed in D31.
    subcommand / unknown flags → exit 2; zero-config genai → exit 7 today), not harness errors.
 3. Commit red: `test(config): S16 config subcommand + CLI mirrors integration tests (red until implementation)`.
    Do not implement the feature — that is handoff `13`.
+
+## Result
+
+Added the two red-first integration test files and extended `startDaemon` in
+`tests/integration/src/helpers.ts` with `extraArgs?: string[]` (appended to `start`). No feature
+implementation was done.
+
+Ran `just integration`: all existing suites stay green (31 files / 156 tests passed); the 21 new
+contract cases fail red for the expected reasons (unknown `config` subcommand and unknown
+config-mirror flags exit 2; zero-config `-p --provider genai --model …` still reaches the demo
+provider with exit 7; demo + `--model` still exits 0), while the client-command refusal guard
+already passes (exit 2).
+
+Output paths:
+- `/development/innervate/tests/integration/src/config-command.test.ts`
+- `/development/innervate/tests/integration/src/config-mirror.test.ts`
+- `/development/innervate/tests/integration/src/helpers.ts`
+
+Red test commit: `e74df1e` (`test(config): S16 config subcommand + CLI mirrors integration tests (red until implementation)`).
