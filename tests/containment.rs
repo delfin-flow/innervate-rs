@@ -191,6 +191,7 @@ fn run_loop(provider: Arc<dyn Provider>) -> RunLoop {
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         Arc::new(MemorySession::default()),
+        Arc::new(innervate_rs::components::conversation::MemoryConversation::default()),
         Arc::new(FakeFs),
     )
 }
@@ -209,6 +210,7 @@ fn request(tools: innervate_rs::domain::tool::ToolCatalog) -> RunRequest {
         model: None,
         provider: None,
         effort: None,
+        session_id: None,
     }
 }
 
@@ -441,6 +443,7 @@ async fn a_process_panic_still_reaps_the_process_group() {
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         Arc::new(MemorySession::default()),
+        Arc::new(innervate_rs::components::conversation::MemoryConversation::default()),
         fs,
     );
 
@@ -463,6 +466,7 @@ async fn a_process_panic_still_reaps_the_process_group() {
                 model: None,
                 provider: None,
                 effort: None,
+                session_id: None,
             },
             CancellationToken::new(),
         )

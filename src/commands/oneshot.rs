@@ -37,6 +37,7 @@ pub async fn run(
     model: Option<String>,
     provider: Option<String>,
     effort: Option<Effort>,
+    session_id: Option<String>,
 ) -> Result<Exit, CliError> {
     if credential_missing(config) {
         return Err(CliError::config(format!(
@@ -66,6 +67,7 @@ pub async fn run(
         model,
         provider,
         effort,
+        session_id,
     };
 
     let mut stream = run_service.run(request, CancellationToken::new());

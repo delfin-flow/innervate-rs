@@ -84,4 +84,7 @@ pub struct RunRequest {
     /// Per-run reasoning effort override (D29); `None` = no effort sent (provider default),
     /// unless a host folds its config default into the request.
     pub effort: Option<Effort>,
+    /// Named conversation session (D30). `Some(id)` continues the stored transcript of `id`
+    /// and saves the extended transcript on a clean finish; `None` = a stateless run.
+    pub session_id: Option<String>,
 }

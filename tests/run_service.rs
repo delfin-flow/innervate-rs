@@ -34,6 +34,7 @@ fn request(tools: ToolCatalog) -> RunRequest {
         model: None,
         provider: None,
         effort: None,
+        session_id: None,
     }
 }
 
@@ -56,6 +57,7 @@ async fn library_path_runs_end_to_end() {
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         Arc::new(MemorySession::default()),
+        Arc::new(innervate_rs::components::conversation::MemoryConversation::default()),
         Arc::new(FakeFs),
     );
 
@@ -96,6 +98,7 @@ async fn session_records_transformed_results_only() {
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         session.clone(),
+        Arc::new(innervate_rs::components::conversation::MemoryConversation::default()),
         Arc::new(FakeFs),
     );
     let _ = loop_

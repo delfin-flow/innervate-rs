@@ -11,7 +11,7 @@ work; every action is reachable from the CLI.
 
 | Command | What it does |
 |---|---|
-| `innervate run [PROMPT]` | Run a prompt (the primary command — also the default when no subcommand is given). Prompt from the positional argument, `--prompt`, or stdin; a run with no prompt is a usage error, never a hang. Takes `--model`/`--provider`/`--effort` (D29) and forwards them to `runs.start`. |
+| `innervate run [PROMPT]` | Run a prompt (the primary command — also the default when no subcommand is given). Prompt from the positional argument, `--prompt`, or stdin; a run with no prompt is a usage error, never a hang. Takes `--session` (D30) and `--model`/`--provider`/`--effort` (D29) and forwards them to `runs.start`. |
 | `innervate start` (`-s`, `--start`) | Run the runtime in the foreground (the daemon). Canonical spelling is `start`; `--start` is a hidden alias. |
 | `innervate stop` | Shut the runtime down, cancelling in-flight runs. |
 | `innervate cancel <run_id>` | Cancel one run (distinct from `stop`: same event outcome, smaller blast radius). |
@@ -44,6 +44,15 @@ folds the default into its `RunRequest`; the daemon applies its boot default whe
 omits `effort`. An absent effort sends no `reasoning_effort` to the provider (the provider
 default). `run` forwards optional `model`, `provider` and `effort` strings in `runs.start` params.
 
+**Conversation sessions (D30).** `-p` (and the bare-prompt form) and `run` accept
+`--session <id>` to continue a named transcript across runs (see Conversation sessions below).
+The id must be 1–128 characters from `[A-Za-z0-9._-]` and must not start with `.`; a malformed id
+is a client-side usage error (exit **2**) and writes nothing. A one-shot (`-p`) with `--session`
+requires `session_store = "file"` — a memory store cannot continue across process invocations, so
+the combination is a config error (exit **3**). The daemon accepts `--session` on either store
+(memory lasts for the daemon's lifetime), and `run` forwards an optional `session_id` in
+`runs.start`. Model/effort overrides stay per run: they are never sticky across a session.
+
 `run` also takes the approval flags (mutually exclusive, both explicit host choices):
 
 | Flag | Effect |
@@ -69,13 +78,17 @@ text out of a pipe (R1/R20).
   before any buffer of that size is allocated.
 - **Handshake (R6).** Negotiates protocol version, instance id, features and max frame at connect.
   A protocol version mismatch returns `unsupported_version`.
-- **Requests (R5).** `runs.start { prompt, model?, provider?, effort? }` (the last three are
-  optional additive D29 overrides; a malformed `effort` is a protocol error naming the field),
-  `runs.attach { run_id, from_seq }`, `runs.cancel`,
+- **Requests (R5).** `runs.start { prompt, model?, provider?, effort?, session_id? }` (the last
+  four are optional additive D29/D30 fields; a malformed `effort` or `session_id` is a protocol
+  error naming the field), `runs.attach { run_id, from_seq }`, `runs.cancel`,
   `runtime.stop`, `runtime.status`, `tools.list`, `sessions.list`, `approval.respond
   { run_id, call_id, token, outcome }`. Every run event carries the per-run `seq`; `runs.attach`
   replays from `from_seq` so a client resumes mid-run or receives the terminal snapshot. An
   unknown run id returns `run_not_found` (a protocol code, not one of R5's nine machine codes).
+  The daemon allows **one active run per session**: a `runs.start` for a `session_id` that is
+  already live fails closed with `session_busy` (a protocol code) and starts no second run; the
+  slot is released on the live run's terminal event (`run_finished`, `run_failed` or
+  `run_cancelled`).
 - **Approvals (R20).** `ApprovalRequired` goes out, an `approval.respond` comes in, keyed by run id
   + call id + token. The request carries the tool, the **canonical** resource, the effect class and
   the policy's reason, so a human decides on the object the policy authorised rather than on the
@@ -330,6 +343,45 @@ embedder's lifetime and nothing on disk.
   `text_delta` fragments, no timings, no interleaving), so replay is deterministic and honest
   about **not** reproducing real timing or races (R26). An unknown run is exit **1**
   (`session_not_recorded`); a malformed run id is exit **2**; neither panics.
+
+## Conversation sessions (D30)
+
+A conversation session is a named, ordered transcript of `Message`s that spans runs. The
+provider protocol is stateless — every turn resends the full message history — so the transcript
+is engine-owned: the contract is `ConversationStore` (`load(session_id)` / `save(session_id,
+&[Message])`), with a process-memory implementation and a file facade. It is **separate from the
+per-run audit log** (R26) and from the `sessions` command: the audit log is one append-only
+record per run id, while a conversation is one transcript per session id that a run loads at
+start and saves at a clean finish. `sessions` lists runs; there is no conversation listing
+command.
+
+- **Run-loop behaviour.** With `RunRequest.session_id = Some(id)`, the loop validates the id (an
+  invalid id fails the run as `internal` with detail `{"kind":"session_invalid_id"}`), loads the
+  stored transcript (a corrupt/unreadable one fails closed as `internal` with detail
+  `{"kind":"conversation_unreadable"}`, never starting from a truncated history), prepends it to
+  the request's messages, and runs normally. The audit log records that whole input list as
+  today. On a clean final-answer branch — after appending the final assistant message and before
+  emitting `run_finished` — the loop saves the extended transcript (history + tool calls/results
+  + final answer). A save failure fails the run closed as `internal` with detail
+  `{"kind":"conversation_save_failed"}`; failed and cancelled runs never save. A missing
+  transcript is an empty one; `session_id: None` behaves exactly as a stateless run.
+  Model/provider/effort selection is per run and never stored in the transcript (D29 × D30).
+- **Durability follows `session_store`.** `session_store = "memory"` keeps transcripts for the
+  process lifetime (the daemon accepts `--session` within its lifetime); `session_store = "file"`
+  is durable. `-p --session` refuses a memory store as a config error (exit **3**).
+- **Layout and privacy.** `$XDG_STATE_HOME/innervate/conversations/<id>.ndjson`, falling back to
+  `~/.local/state/innervate/conversations/`; one `Message` per newline-terminated line. The
+  directory is `0700` and each transcript `0600`; the id is validated before it becomes a
+  filename, and a symlink, non-file or foreign-owned directory/transcript is refused (R21).
+  Construction is lazy: boot does no file-system work, and `load` never creates a directory or
+  file.
+- **Atomic whole-transcript write.** `save` serialises every message, writes a private temp file
+  in the same directory (`create_new` + `0600`) and renames it over the transcript, so a crash
+  leaves either the previous or the new transcript, never a half-written mix. On read, a torn
+  trailing line (no newline) is dropped; a hole in the middle is refused as a typed corrupt error
+  (`conversation_corrupt`) rather than silently presenting a shorter conversation.
+- **Not in scope:** transcript compaction/summarisation, conversation listing/management, and
+  provider-side state handles.
 
 ## Provider and tools
 

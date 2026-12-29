@@ -42,6 +42,7 @@ fn request(tools: ToolCatalog) -> RunRequest {
         model: None,
         provider: None,
         effort: None,
+        session_id: None,
     }
 }
 
@@ -66,6 +67,7 @@ fn loop_with(
         Arc::new(approval),
         Arc::new(FakeClock::at_unix_ms(0)),
         session,
+        Arc::new(crate::components::conversation::MemoryConversation::default()),
         Arc::new(FakeFs),
     )
 }
@@ -1124,6 +1126,7 @@ async fn an_expert_outside_the_allow_list_is_policy_denied() {
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         session.clone(),
+        Arc::new(crate::components::conversation::MemoryConversation::default()),
         Arc::new(FakeFs),
     );
     let events = loop_
@@ -1185,6 +1188,7 @@ async fn expert_usage_rolls_up_and_meta_never_reaches_the_model() {
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         session.clone(),
+        Arc::new(crate::components::conversation::MemoryConversation::default()),
         Arc::new(FakeFs),
     );
     let events = loop_
@@ -1253,6 +1257,7 @@ async fn an_expert_cancelled_mid_answer_cancels_the_run() {
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         memory(),
+        Arc::new(crate::components::conversation::MemoryConversation::default()),
         Arc::new(FakeFs),
     );
     let events = loop_
@@ -1338,6 +1343,7 @@ async fn a_per_run_override_is_recorded_and_sent_while_absent_keeps_selection_no
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         session.clone(),
+        Arc::new(crate::components::conversation::MemoryConversation::default()),
         Arc::new(FakeFs),
     );
     let _ = loop_
@@ -1366,6 +1372,7 @@ async fn a_per_run_override_is_recorded_and_sent_while_absent_keeps_selection_no
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         session.clone(),
+        Arc::new(crate::components::conversation::MemoryConversation::default()),
         Arc::new(FakeFs),
     );
     let mut overridden = request(ToolCatalog::new());
@@ -1468,4 +1475,370 @@ async fn usage_is_priced_against_the_effective_overridden_model() {
         40,
         "cost computed at the effective model's rates"
     );
+}
+
+// ---------------------------------------------------------------------------
+// S15/D30 — long conversations: engine-owned session transcript
+// ---------------------------------------------------------------------------
+
+use crate::components::conversation::MemoryConversation;
+use crate::contracts::conversation::{ConversationStore, SESSION_ID_RULES};
+use crate::domain::message::Message;
+
+/// A provider that records the full `ModelRequest.messages` and selection of every turn it is
+/// handed, and plays back scripted provider event sequences.
+struct TranscriptProvider {
+    turns: std::sync::Mutex<std::collections::VecDeque<Vec<ProviderEvent>>>,
+    seen: std::sync::Mutex<Vec<(Vec<Message>, Option<crate::domain::request::ModelSelection>)>>,
+    identity: crate::contracts::provider::ProviderIdentity,
+}
+
+impl TranscriptProvider {
+    fn new(turns: Vec<Vec<ProviderEvent>>) -> Self {
+        Self {
+            turns: std::sync::Mutex::new(turns.into()),
+            seen: std::sync::Mutex::new(Vec::new()),
+            identity: crate::contracts::provider::ProviderIdentity {
+                provider: "fake".to_string(),
+                model: "fake-model".to_string(),
+            },
+        }
+    }
+}
+
+impl Provider for TranscriptProvider {
+    fn stream<'a>(
+        &'a self,
+        request: &'a crate::domain::request::ModelRequest,
+        _cancel: CancellationToken,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<ProviderStream, Error>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            self.seen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push((request.messages.clone(), request.selection.clone()));
+            let events = self
+                .turns
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pop_front()
+                .unwrap_or_else(|| vec![FakeProvider::ev_ended(StopReason::Completed)]);
+            Ok(Box::pin(futures_util::stream::iter(events)) as ProviderStream)
+        })
+    }
+
+    fn provider_identity(&self) -> crate::contracts::provider::ProviderIdentity {
+        self.identity.clone()
+    }
+}
+
+fn loop_with_conversations(
+    provider: Arc<dyn Provider>,
+    conversations: Arc<dyn ConversationStore>,
+) -> RunLoop {
+    RunLoop::new(
+        provider,
+        Arc::new(FakePolicy::allow()),
+        Arc::new(FakeTransform::identity()),
+        Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
+        Arc::new(FakeClock::at_unix_ms(0)),
+        memory(),
+        conversations,
+        Arc::new(FakeFs),
+    )
+}
+
+fn session_request(messages: Vec<Message>, session_id: &str) -> RunRequest {
+    let mut req = request(ToolCatalog::new());
+    req.messages = messages;
+    req.session_id = Some(session_id.to_string());
+    req
+}
+
+#[tokio::test]
+async fn a_second_run_on_a_session_receives_the_stored_history() {
+    let conversations = Arc::new(MemoryConversation::default());
+    let provider = Arc::new(TranscriptProvider::new(vec![
+        vec![
+            FakeProvider::ev_text("first"),
+            FakeProvider::ev_ended(StopReason::Completed),
+        ],
+        vec![
+            FakeProvider::ev_text("second"),
+            FakeProvider::ev_ended(StopReason::Completed),
+        ],
+    ]));
+    let loop_ = loop_with_conversations(
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        Arc::clone(&conversations) as Arc<dyn ConversationStore>,
+    );
+
+    let events1 = loop_
+        .run(
+            session_request(vec![Message::user("TEXT first")], "alpha"),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+    assert!(matches!(
+        events1.last().map(|event| &event.kind),
+        Some(RunEventKind::RunFinished { .. })
+    ));
+    assert_eq!(
+        conversations.load("alpha").expect("stored transcript"),
+        vec![
+            Message::user("TEXT first"),
+            Message::assistant_text("first"),
+        ]
+    );
+
+    let events2 = loop_
+        .run(
+            session_request(vec![Message::user("TEXT second")], "alpha"),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+    assert!(matches!(
+        events2.last().map(|event| &event.kind),
+        Some(RunEventKind::RunFinished { .. })
+    ));
+
+    let seen = provider.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2, "one provider turn per run");
+    assert_eq!(
+        seen[1].0,
+        vec![
+            Message::user("TEXT first"),
+            Message::assistant_text("first"),
+            Message::user("TEXT second"),
+        ],
+        "the second run's first ModelRequest carries the stored history plus its new input"
+    );
+    assert_eq!(
+        conversations.load("alpha").expect("updated transcript"),
+        vec![
+            Message::user("TEXT first"),
+            Message::assistant_text("first"),
+            Message::user("TEXT second"),
+            Message::assistant_text("second"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn failed_and_cancelled_runs_never_save_the_session_transcript() {
+    let seed = vec![Message::user("seed"), Message::assistant_text("kept")];
+    let conversations = Arc::new(MemoryConversation::default());
+    conversations.save("beta", &seed).expect("seed transcript");
+
+    // A mid-stream provider failure: text was streamed, but the run failed, so nothing is saved.
+    let failing = FakeProvider::new().turn(vec![
+        FakeProvider::ev_text("partial"),
+        ProviderEvent::RunEnded {
+            stop_reason: StopReason::Other(
+                crate::domain::event::PROVIDER_ERROR_STOP_REASON.to_string(),
+            ),
+            provider_details: json!({ "code": "tool_failed" }),
+        },
+    ]);
+    let loop_ = loop_with_conversations(
+        Arc::new(failing),
+        Arc::clone(&conversations) as Arc<dyn ConversationStore>,
+    );
+    let events = loop_
+        .run(
+            session_request(vec![Message::user("failed")], "beta"),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+    assert!(matches!(
+        events.last().map(|event| &event.kind),
+        Some(RunEventKind::RunFailed { .. })
+    ));
+    assert_eq!(
+        conversations.load("beta").expect("unchanged transcript"),
+        seed
+    );
+
+    // A cancelled turn: same rule.
+    let cancelled = FakeProvider::new().turn(vec![
+        FakeProvider::ev_text("partial"),
+        FakeProvider::ev_ended(StopReason::Cancelled),
+    ]);
+    let loop_ = loop_with_conversations(
+        Arc::new(cancelled),
+        Arc::clone(&conversations) as Arc<dyn ConversationStore>,
+    );
+    let events = loop_
+        .run(
+            session_request(vec![Message::user("cancelled")], "beta"),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+    assert!(matches!(
+        events.last().map(|event| &event.kind),
+        Some(RunEventKind::RunCancelled)
+    ));
+    assert_eq!(
+        conversations.load("beta").expect("unchanged transcript"),
+        seed
+    );
+}
+
+#[tokio::test]
+async fn switching_selection_between_runs_keeps_the_transcript_model_neutral() {
+    use crate::domain::effort::Effort;
+
+    let conversations = Arc::new(MemoryConversation::default());
+    let provider = Arc::new(TranscriptProvider::new(vec![
+        vec![FakeProvider::ev_ended(StopReason::Completed)],
+        vec![FakeProvider::ev_ended(StopReason::Completed)],
+    ]));
+    let loop_ = loop_with_conversations(
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        Arc::clone(&conversations) as Arc<dyn ConversationStore>,
+    );
+
+    let mut first = session_request(vec![Message::user("one")], "gamma");
+    first.provider = Some("fake".to_string());
+    first.model = Some("demo-alt".to_string());
+    first.effort = Some(Effort::High);
+    let _ = loop_
+        .run(first, CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+
+    let second = session_request(vec![Message::user("two")], "gamma");
+    let _ = loop_
+        .run(second, CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+
+    let seen = provider.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    let first_selection = seen[0].1.as_ref().expect("override on the first run");
+    assert_eq!(first_selection.model, "demo-alt");
+    assert_eq!(first_selection.effort, Some(Effort::High));
+    assert!(
+        seen[1].1.is_none(),
+        "the next run carries no override: selection is per run, not part of the transcript"
+    );
+    assert_eq!(
+        seen[1].0,
+        vec![Message::user("one"), Message::user("two")],
+        "the transcript is only messages; switching models preserves continuity"
+    );
+    let stored = conversations.load("gamma").expect("stored transcript");
+    assert_eq!(stored, vec![Message::user("one"), Message::user("two")]);
+}
+
+#[tokio::test]
+async fn invalid_session_ids_and_unreadable_transcripts_fail_closed() {
+    let provider = Arc::new(TranscriptProvider::new(vec![]));
+    let loop_ = loop_with_conversations(
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        Arc::new(MemoryConversation::default()) as Arc<dyn ConversationStore>,
+    );
+
+    let events = loop_
+        .run(
+            session_request(vec![Message::user("x")], "../escape"),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+    let error = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            RunEventKind::RunFailed { error } => Some(error),
+            _ => None,
+        })
+        .expect("invalid id fails the run");
+    assert_eq!(error.code(), ErrorCode::Internal);
+    assert_eq!(error.detail().unwrap()["kind"], "session_invalid_id");
+    assert!(provider.seen.lock().unwrap().is_empty());
+
+    // An unreadable transcript fails the run before any provider call or audit input.
+    struct UnreadableConversation;
+    impl ConversationStore for UnreadableConversation {
+        fn load(&self, _session_id: &str) -> Result<Vec<Message>, Error> {
+            Err(Error::with_detail(
+                ErrorCode::Internal,
+                json!({ "kind": "conversation_corrupt" }),
+            ))
+        }
+        fn save(&self, _session_id: &str, _messages: &[Message]) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    let loop_ = loop_with_conversations(
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        Arc::new(UnreadableConversation) as Arc<dyn ConversationStore>,
+    );
+    let events = loop_
+        .run(
+            session_request(vec![Message::user("x")], "alpha"),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+    let error = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            RunEventKind::RunFailed { error } => Some(error),
+            _ => None,
+        })
+        .expect("unreadable transcript fails the run");
+    assert_eq!(error.code(), ErrorCode::Internal);
+    assert_eq!(error.detail().unwrap()["kind"], "conversation_unreadable");
+    assert!(provider.seen.lock().unwrap().is_empty());
+    // Keep the rule text referenced so a change to the client-facing message is caught here too.
+    assert!(SESSION_ID_RULES.contains("[A-Za-z0-9._-]"));
+}
+
+#[tokio::test]
+async fn a_save_failure_fails_the_run_closed() {
+    struct FailingSaveConversation;
+    impl ConversationStore for FailingSaveConversation {
+        fn load(&self, _session_id: &str) -> Result<Vec<Message>, Error> {
+            Ok(Vec::new())
+        }
+        fn save(&self, _session_id: &str, _messages: &[Message]) -> Result<(), Error> {
+            Err(Error::internal("disk full"))
+        }
+    }
+    let provider = FakeProvider::new().turn(vec![
+        FakeProvider::ev_text("answer"),
+        FakeProvider::ev_ended(StopReason::Completed),
+    ]);
+    let loop_ = loop_with_conversations(
+        Arc::new(provider),
+        Arc::new(FailingSaveConversation) as Arc<dyn ConversationStore>,
+    );
+    let events = loop_
+        .run(
+            session_request(vec![Message::user("x")], "alpha"),
+            CancellationToken::new(),
+        )
+        .collect::<Vec<_>>()
+        .await;
+    let last = events.last().map(|event| &event.kind);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event.kind, RunEventKind::RunFinished { .. })),
+        "a save failure never emits RunFinished: {events:?}"
+    );
+    match last {
+        Some(RunEventKind::RunFailed { error }) => {
+            assert_eq!(error.code(), ErrorCode::Internal);
+            assert_eq!(error.detail().unwrap()["kind"], "conversation_save_failed");
+        }
+        other => panic!("expected conversation_save_failed, got {other:?}"),
+    }
 }

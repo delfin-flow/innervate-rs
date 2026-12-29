@@ -6,7 +6,7 @@
 //! `sessions.list` also asks the [`SessionStore`] what was recorded: with the file store a run
 //! stays visible after a restart (R26), with the memory default it does not.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 use crate::components::containment::ModuleStatus;
 use crate::contracts::approval::ApprovalRegistry;
 use crate::contracts::confinement::Confinement;
+use crate::contracts::conversation::{is_valid_session_id, SESSION_ID_RULES};
 use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::SessionStore;
@@ -120,6 +121,7 @@ impl Runtime {
             diagnostics: self.diagnostics.clone(),
             provider_effort: self.provider_effort,
             runs: Mutex::new(HashMap::new()),
+            live_sessions: Arc::new(Mutex::new(HashSet::new())),
             next_id: AtomicU64::new(0),
             socket_path: socket_path.clone(),
             shutdown: CancellationToken::new(),
@@ -201,6 +203,8 @@ struct RuntimeState {
     modules: Arc<ModuleStatus>,
     provider_effort: Option<Effort>,
     runs: Mutex<HashMap<String, Arc<RunRecord>>>,
+    /// D30: session ids with an active run (one active run per session).
+    live_sessions: Arc<Mutex<HashSet<String>>>,
     next_id: AtomicU64,
     socket_path: PathBuf,
     shutdown: CancellationToken,
@@ -498,6 +502,44 @@ impl RuntimeState {
                     .await;
             }
         };
+        // D30: optional conversation session id. Malformed (non-string or invalid id) is a
+        // protocol error naming the field, never silently ignored.
+        let session_id = match params.get("session_id") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(session)) => {
+                if !is_valid_session_id(session) {
+                    return self
+                        .send(
+                            transport,
+                            Envelope::error(
+                                id,
+                                ProtocolError::new(
+                                    "internal",
+                                    format!(
+                                        "runs.start `session_id` is invalid ({SESSION_ID_RULES})"
+                                    ),
+                                ),
+                            ),
+                        )
+                        .await;
+                }
+                Some(session.clone())
+            }
+            Some(_) => {
+                return self
+                    .send(
+                        transport,
+                        Envelope::error(
+                            id,
+                            ProtocolError::new(
+                                "internal",
+                                "runs.start `session_id` must be a string",
+                            ),
+                        ),
+                    )
+                    .await;
+            }
+        };
         let model = params
             .get("model")
             .and_then(|value| value.as_str())
@@ -522,7 +564,33 @@ impl RuntimeState {
             model,
             provider,
             effort: effort.or(self.provider_effort),
+            session_id: session_id.clone(),
         };
+
+        // D30: one active run per session. Check-and-insert under one lock, before any run
+        // is registered or started; a second start fails closed with `session_busy`.
+        let busy = match &session_id {
+            Some(session) => {
+                let mut live = self.live_sessions.lock().unwrap_or_else(|p| p.into_inner());
+                !live.insert(session.clone())
+            }
+            None => false,
+        };
+        if busy {
+            let session = session_id.as_deref().unwrap_or("");
+            return self
+                .send(
+                    transport,
+                    Envelope::error(
+                        id,
+                        ProtocolError::new(
+                            "session_busy",
+                            format!("session {session} already has an active run"),
+                        ),
+                    ),
+                )
+                .await;
+        }
 
         let record = Arc::new(RunRecord::new(run_id.clone()));
         self.runs
@@ -544,6 +612,7 @@ impl RuntimeState {
         self.diagnostics
             .report(Diagnostic::info("runtime", format!("run {run_id} started")));
         let terminal_id = run_id.clone();
+        let live_sessions = Arc::clone(&self.live_sessions);
         let task = tokio::spawn(async move {
             let mut stream = run_service.run(request, driver_record.cancel.clone());
             while let Some(event) = stream.next().await {
@@ -556,14 +625,29 @@ impl RuntimeState {
                 if let RunEventKind::RunFailed { error } = &event.kind {
                     record_failure(&sessions, &terminal_id, error.code());
                 }
+                let terminal = is_terminal(&event.kind);
                 // One operator line per run terminal, never the prompt or the tool payload (R21).
-                if is_terminal(&event.kind) {
+                if terminal {
                     diagnostics.report(Diagnostic::info(
                         "runtime",
                         format!("run {terminal_id} {}", terminal_label(&event.kind)),
                     ));
                 }
+                // D30: a terminal event ends the session's exclusivity, so the next run on the
+                // same session may start. Clear it before the terminal becomes observable.
+                if let (true, Some(session)) = (terminal, &session_id) {
+                    live_sessions
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(session);
+                }
                 driver_record.push(event);
+            }
+            if let Some(session) = &session_id {
+                live_sessions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(session);
             }
             driver_record.finish();
         });
@@ -912,5 +996,186 @@ pub(crate) fn budget_from_limits(limits: &Limits) -> Budget {
         max_bytes_out: limits.max_bytes_out,
         max_subprocess_cpu_ms: limits.max_subprocess_cpu_ms,
         max_subprocess_memory_bytes: limits.max_subprocess_memory_bytes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::approval_bridge::ApprovalBridge;
+    use crate::components::containment::ModuleStatus;
+    use crate::components::session::MemorySession;
+    use crate::contracts::approval::ApprovalRegistry;
+    use crate::contracts::run_service::RunEventStream;
+    use crate::domain::event::RunOutcome;
+    use crate::domain::protocol::{Hello, DEFAULT_MAX_FRAME, PROTOCOL_VERSION};
+    use crate::facades::diagnostics::NullDiagnostics;
+    use crate::testsupport::FakeConfinement;
+
+    /// A run service whose first run stays pending until the test releases `gate`; later runs
+    /// finish immediately. It records how many runs were actually started.
+    struct BlockingOnceRunService {
+        gate: Arc<tokio::sync::Semaphore>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl RunService for BlockingOnceRunService {
+        fn run(&self, _request: RunRequest, _cancel: CancellationToken) -> RunEventStream {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let gate = Arc::clone(&self.gate);
+            let event = RunEvent {
+                seq: 0,
+                kind: RunEventKind::RunFinished {
+                    outcome: RunOutcome {
+                        stop_reason: StopReason::Completed,
+                        usage: Usage::default(),
+                        turns: 1,
+                        tool_calls: 0,
+                    },
+                },
+            };
+            if call == 0 {
+                let pending = async move {
+                    let _ = gate.acquire().await;
+                    event
+                };
+                Box::pin(futures_util::stream::once(pending))
+            } else {
+                Box::pin(futures_util::stream::iter(vec![event]))
+            }
+        }
+    }
+
+    async fn connect(socket_path: &std::path::Path) -> Arc<UnixSocketTransport> {
+        let stream = tokio::net::UnixStream::connect(socket_path)
+            .await
+            .expect("connect");
+        let transport = Arc::new(UnixSocketTransport::new(stream, DEFAULT_MAX_FRAME));
+        transport
+            .send(
+                &serde_json::to_vec(&Envelope::hello(Hello {
+                    protocol_version: PROTOCOL_VERSION,
+                    instance_id: None,
+                    features: vec![],
+                    max_frame: DEFAULT_MAX_FRAME as u32,
+                }))
+                .expect("encode hello"),
+            )
+            .await
+            .expect("send hello");
+        let frame = transport.receive().await.expect("receive hello");
+        let envelope: Envelope = serde_json::from_slice(&frame).expect("parse hello");
+        assert!(matches!(envelope.payload, EnvelopePayload::Hello(_)));
+        transport
+    }
+
+    async fn send_start(transport: &Arc<UnixSocketTransport>, id: u64, session_id: &str) {
+        let envelope = Envelope::request(
+            id,
+            "runs.start",
+            Some(json!({ "prompt": "hi", "session_id": session_id })),
+        );
+        transport
+            .send(&serde_json::to_vec(&envelope).expect("encode request"))
+            .await
+            .expect("send request");
+    }
+
+    async fn recv(transport: &Arc<UnixSocketTransport>) -> Envelope {
+        let frame = transport.receive().await.expect("receive envelope");
+        serde_json::from_slice(&frame).expect("parse envelope")
+    }
+
+    #[tokio::test]
+    async fn a_second_start_on_a_live_session_fails_with_session_busy() {
+        let dir =
+            std::env::temp_dir().join(format!("innervate-runtime-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let socket_path = dir.join("control.sock");
+
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let run_service = Arc::new(BlockingOnceRunService {
+            gate: Arc::clone(&gate),
+            calls: Arc::clone(&calls),
+        });
+        let approvals = Arc::new(ApprovalBridge::new());
+        let runtime = Arc::new(Runtime::new(RuntimeWiring {
+            run_service: Arc::clone(&run_service) as Arc<dyn RunService>,
+            approvals: Arc::clone(&approvals) as Arc<dyn ApprovalRegistry>,
+            tools: ToolCatalog::new(),
+            instance_id: "test-instance".to_string(),
+            confinement: Arc::new(FakeConfinement::new(Default::default())),
+            sessions: Arc::new(MemorySession::default()),
+            modules: Arc::new(ModuleStatus::new()),
+            diagnostics: Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
+            provider_effort: None,
+        }));
+
+        let listener = UnixListener::bind(&socket_path).expect("bind");
+        let serving = Arc::clone(&runtime);
+        let path_for_serve = socket_path.clone();
+        let handle = tokio::spawn(async move {
+            serving
+                .serve(
+                    listener,
+                    PolicySnapshot::default(),
+                    Limits::default(),
+                    PricingTable::default(),
+                    path_for_serve,
+                )
+                .await
+        });
+
+        let transport = connect(&socket_path).await;
+        send_start(&transport, 0, "zeta").await;
+        let first = recv(&transport).await;
+        let first_run_id = match first.payload {
+            EnvelopePayload::Result { result, .. } => {
+                result["run_id"].as_str().expect("run id").to_string()
+            }
+            other => panic!("expected result, got {other:?}"),
+        };
+
+        // A second start for the same live session is refused before a run is created.
+        send_start(&transport, 1, "zeta").await;
+        let second = recv(&transport).await;
+        match second.payload {
+            EnvelopePayload::Error { error, .. } => {
+                assert_eq!(error.code, "session_busy");
+            }
+            other => panic!("expected session_busy error, got {other:?}"),
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // The first run completes; its terminal event releases the session.
+        gate.add_permits(1);
+        loop {
+            let envelope = recv(&transport).await;
+            if let EnvelopePayload::Event(event) = &envelope.payload {
+                if is_terminal(&event.event) {
+                    assert_eq!(event.run_id, first_run_id);
+                    break;
+                }
+            }
+        }
+
+        // Once terminal, the same session may start again and is not refused as busy.
+        send_start(&transport, 2, "zeta").await;
+        let third = loop {
+            let envelope = recv(&transport).await;
+            if let EnvelopePayload::Result { .. } = &envelope.payload {
+                break envelope;
+            }
+            if let EnvelopePayload::Error { error, .. } = &envelope.payload {
+                panic!("session was still busy after terminal: {}", error.code);
+            }
+        };
+        assert!(matches!(third.payload, EnvelopePayload::Result { .. }));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        handle.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -78,6 +78,7 @@ async fn run_call(
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         Arc::new(MemorySession::default()),
+        Arc::new(innervate_rs::components::conversation::MemoryConversation::default()),
         fs,
     );
     let request = RunRequest {
@@ -93,6 +94,7 @@ async fn run_call(
         model: None,
         provider: None,
         effort: None,
+        session_id: None,
     };
     loop_
         .run(request, CancellationToken::new())
@@ -432,6 +434,7 @@ async fn run_network_call(
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         Arc::new(MemorySession::default()),
+        Arc::new(innervate_rs::components::conversation::MemoryConversation::default()),
         fs,
     );
     let request = RunRequest {
@@ -447,6 +450,7 @@ async fn run_network_call(
         model: None,
         provider: None,
         effort: None,
+        session_id: None,
     };
     loop_
         .run(request, CancellationToken::new())

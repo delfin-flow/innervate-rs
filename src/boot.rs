@@ -28,15 +28,17 @@ use std::sync::Arc;
 
 use crate::components::approval_bridge::ApprovalBridge;
 use crate::components::containment::{ModuleHealth, ModuleStatus};
+use crate::components::conversation::MemoryConversation;
 use crate::components::guarded::{
-    GuardedApprovalRegistry, GuardedApprovalSource, GuardedClock, GuardedConfinement, GuardedFs,
-    GuardedNetwork, GuardedPolicy, GuardedProcess, GuardedProvider, GuardedRunService,
-    GuardedSessionStore, GuardedTransform,
+    GuardedApprovalRegistry, GuardedApprovalSource, GuardedClock, GuardedConfinement,
+    GuardedConversationStore, GuardedFs, GuardedNetwork, GuardedPolicy, GuardedProcess,
+    GuardedProvider, GuardedRunService, GuardedSessionStore, GuardedTransform,
 };
 use crate::components::module_builder::{build_module, Wiring};
 use crate::components::null::{
-    NullApprovalRegistry, NullApprovalSource, NullClock, NullConfinement, NullFs, NullNetwork,
-    NullPolicy, NullProcess, NullProvider, NullRunService, NullSessionStore, NullTransform,
+    NullApprovalRegistry, NullApprovalSource, NullClock, NullConfinement, NullConversationStore,
+    NullFs, NullNetwork, NullPolicy, NullProcess, NullProvider, NullRunService, NullSessionStore,
+    NullTransform,
 };
 use crate::components::provider_map::ProviderMap;
 use crate::components::run_loop::RunLoop;
@@ -54,6 +56,7 @@ use crate::components::tools::process_tools;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
 use crate::contracts::confinement::Confinement;
+use crate::contracts::conversation::ConversationStore;
 use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::contracts::fs::Fs;
 use crate::contracts::network::Network;
@@ -68,6 +71,7 @@ use crate::domain::error::Error;
 use crate::facades::clock::SystemClock;
 use crate::facades::config::FileConfig;
 use crate::facades::confinement::LandlockConfinement;
+use crate::facades::conversation_file::FileConversationStore;
 #[cfg(feature = "demo")]
 use crate::facades::demo::demo_catalog;
 use crate::facades::demo::{DemoProvider, DemoTransform, SnapshotPolicy};
@@ -224,6 +228,22 @@ fn bootstrap_impl(
         },
     );
 
+    // D30: conversation transcripts follow the same durability selection. Memory lasts for
+    // the daemon's lifetime; the file store keeps one NDJSON transcript per session id under
+    // the XDG state dir, lazily prepared on the first save (like the run log).
+    let conversation_store =
+        build_module::<dyn ConversationStore, NullConversationStore, GuardedConversationStore>(
+            &wiring,
+            "conversation_store",
+            match config.session_store {
+                SessionStoreKind::Memory => {
+                    Ok(Arc::new(MemoryConversation::new()) as Arc<dyn ConversationStore>)
+                }
+                SessionStoreKind::File => FileConversationStore::from_state_dir()
+                    .map(|store| Arc::new(store) as Arc<dyn ConversationStore>),
+            },
+        );
+
     // R15: the fs facade is the only place the file system is touched; the tools execute through
     // the contract, and the loop canonicalises and authorises every resource before them. The
     // facade is configured only: its run-scoped temp root is created on its first call.
@@ -306,6 +326,7 @@ fn bootstrap_impl(
         Arc::clone(&approval),
         Arc::clone(&clock),
         Arc::clone(&session_store),
+        Arc::clone(&conversation_store),
         Arc::clone(&fs),
     );
     let run_service = build_module::<dyn RunService, NullRunService, GuardedRunService>(
@@ -445,6 +466,7 @@ mod tests {
         bootstrap().expect("bootstrap succeeds");
         assert!(app::get::<Arc<dyn Clock>>().is_ok());
         assert!(app::get::<Arc<dyn SessionStore>>().is_ok());
+        assert!(app::get::<Arc<dyn ConversationStore>>().is_ok());
         assert!(app::get::<Arc<dyn RunService>>().is_ok());
         assert!(app::get::<Arc<dyn ApprovalSource>>().is_ok());
         assert!(app::get::<Arc<dyn ApprovalRegistry>>().is_ok());
@@ -521,6 +543,7 @@ mod tests {
         for expected in [
             "clock",
             "session_store",
+            "conversation_store",
             "fs",
             "process",
             "network",

@@ -8,8 +8,9 @@ use crate::commands::error::CliError;
 use crate::commands::start::DaemonSetup;
 use crate::commands::{Cli, Command, RunArgs, SelectionArgs};
 use crate::components::client::{ApprovalMode, Client};
+use crate::contracts::conversation::{is_valid_session_id, SESSION_ID_RULES};
 use crate::contracts::session::SessionStore;
-use crate::domain::config::AppConfig;
+use crate::domain::config::{AppConfig, SessionStoreKind};
 use crate::domain::exit::Exit;
 use crate::domain::session::{SessionEntry, SessionEntryKind};
 use crate::facades::session_file::FileSessionStore;
@@ -31,6 +32,15 @@ pub async fn run(
         if let Err(error) = validate_selection(&cli.selection) {
             return finish(Err(error));
         }
+        if let Err(error) = validate_session(cli.session.as_deref()) {
+            return finish(Err(error));
+        }
+        if cli.session.is_some() && config.session_store != SessionStoreKind::File {
+            return finish(Err(CliError::config(
+                "-p --session requires session_store = \"file\": a memory session store \
+                 cannot continue a transcript across invocations",
+            )));
+        }
         return finish_run(
             crate::commands::oneshot::run(
                 config,
@@ -39,6 +49,7 @@ pub async fn run(
                 cli.selection.model.clone(),
                 cli.selection.provider.clone(),
                 cli.selection.effort.or(config.provider_effort),
+                cli.session.clone(),
             )
             .await,
         );
@@ -49,9 +60,15 @@ pub async fn run(
     }
 
     let selection = cli.selection.clone();
+    let cli_session = cli.session.clone();
     match cli.command {
         Some(Command::Start) => finish(serve_daemon(daemon).await),
-        Some(Command::Run(args)) => finish_run(run_prompt(cli.json, args).await),
+        Some(Command::Run(mut args)) => {
+            if args.session.is_none() {
+                args.session = cli_session;
+            }
+            finish_run(run_prompt(cli.json, args).await)
+        }
         Some(Command::Stop) => finish(run_control(cli.json, "runtime.stop", None).await),
         Some(Command::Cancel { run_id }) => {
             finish(run_control(cli.json, "runs.cancel", Some(json!({ "run_id": run_id }))).await)
@@ -78,6 +95,7 @@ pub async fn run(
                         prompt_text: None,
                         non_interactive: false,
                         auto_approve: false,
+                        session: cli_session,
                         selection,
                     },
                 )
@@ -162,8 +180,22 @@ fn validate_selection(selection: &SelectionArgs) -> Result<(), CliError> {
     Ok(())
 }
 
+/// D30: a session id is validated client-side before anything is sent or written; a malformed
+/// id is a usage error (exit 2).
+fn validate_session(session_id: Option<&str>) -> Result<(), CliError> {
+    if let Some(id) = session_id {
+        if !is_valid_session_id(id) {
+            return Err(CliError::usage(format!(
+                "invalid --session id {id:?}: {SESSION_ID_RULES}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 async fn run_prompt(json_mode: bool, args: RunArgs) -> Result<Exit, CliError> {
     validate_selection(&args.selection)?;
+    validate_session(args.session.as_deref())?;
     let prompt = resolve_prompt(&args)?;
     let mode = ApprovalMode::requested(json_mode, args.non_interactive, args.auto_approve);
     let mut client = Client::connect().await?;
@@ -176,6 +208,7 @@ async fn run_prompt(json_mode: bool, args: RunArgs) -> Result<Exit, CliError> {
             args.selection.model.as_deref(),
             args.selection.provider.as_deref(),
             args.selection.effort,
+            args.session.as_deref(),
         )
         .await
         .map_err(CliError::from)

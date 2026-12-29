@@ -47,6 +47,11 @@ pub struct Cli {
     #[arg(short = 'p', long = "prompt", value_name = "TEXT")]
     pub oneshot: Option<String>,
 
+    /// Continue a named conversation transcript (`-p`/bare prompt; D30). Requires
+    /// `session_store = "file"` for a one-shot.
+    #[arg(long, value_name = "ID")]
+    pub session: Option<String>,
+
     /// Per-run model/provider/effort overrides (also accepted by `run`).
     #[command(flatten)]
     pub selection: SelectionArgs,
@@ -150,6 +155,10 @@ pub struct RunArgs {
     /// default. The decision is recorded as `auto_approved` in the session log.
     #[arg(long, conflicts_with = "non_interactive")]
     pub auto_approve: bool,
+
+    /// Continue a named conversation transcript across runs (D30).
+    #[arg(long, value_name = "ID")]
+    pub session: Option<String>,
 
     /// Per-run model/provider/effort overrides (D29).
     #[command(flatten)]

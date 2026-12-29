@@ -8,6 +8,7 @@
 pub mod clock;
 pub mod config;
 pub mod confinement;
+pub mod conversation_file;
 pub mod demo;
 pub mod diagnostics;
 pub mod fs;

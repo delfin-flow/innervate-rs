@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::approval::ApprovalSource;
 use crate::contracts::clock::Clock;
+use crate::contracts::conversation::{is_valid_session_id, ConversationStore};
 use crate::contracts::fs::Fs;
 use crate::contracts::policy::Policy;
 use crate::contracts::provider::{Provider, ProviderEvent};
@@ -54,10 +55,12 @@ pub struct RunLoop {
     approval: Arc<dyn ApprovalSource>,
     clock: Arc<dyn Clock>,
     session_store: Arc<dyn SessionStore>,
+    conversations: Arc<dyn ConversationStore>,
     fs: Arc<dyn Fs>,
 }
 
 impl RunLoop {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         provider: Arc<dyn Provider>,
         policy: Arc<dyn Policy>,
@@ -65,6 +68,7 @@ impl RunLoop {
         approval: Arc<dyn ApprovalSource>,
         clock: Arc<dyn Clock>,
         session_store: Arc<dyn SessionStore>,
+        conversations: Arc<dyn ConversationStore>,
         fs: Arc<dyn Fs>,
     ) -> Self {
         Self {
@@ -74,6 +78,7 @@ impl RunLoop {
             approval,
             clock,
             session_store,
+            conversations,
             fs,
         }
     }
@@ -91,6 +96,7 @@ impl RunService for RunLoop {
             clock: Arc::clone(&self.clock),
             // R26: the log of *this* run, opened when the run starts.
             session: self.session_store.open(&request.run_id),
+            conversations: Arc::clone(&self.conversations),
             fs: Arc::clone(&self.fs),
             emitter: Emitter::new(tx),
         };
@@ -112,6 +118,7 @@ struct Driver {
     approval: Arc<dyn ApprovalSource>,
     clock: Arc<dyn Clock>,
     session: Arc<dyn Session>,
+    conversations: Arc<dyn ConversationStore>,
     fs: Arc<dyn Fs>,
     emitter: Emitter,
 }
@@ -178,13 +185,47 @@ impl Driver {
             }
         };
 
+        // D30: a named session continues its stored transcript. The id is validated before it
+        // reaches any store; an unreadable/corrupt transcript fails the run closed rather than
+        // starting from a silently truncated history.
+        let session_id = request.session_id.clone();
+        let history = match &session_id {
+            None => Vec::new(),
+            Some(id) => {
+                if !is_valid_session_id(id) {
+                    self.emitter.emit(RunEventKind::RunFailed {
+                        error: Error::with_detail(
+                            ErrorCode::Internal,
+                            json!({ "kind": "session_invalid_id" }),
+                        ),
+                    });
+                    return;
+                }
+                match self.conversations.load(id) {
+                    Ok(history) => history,
+                    Err(_) => {
+                        self.emitter.emit(RunEventKind::RunFailed {
+                            error: Error::with_detail(
+                                ErrorCode::Internal,
+                                json!({ "kind": "conversation_unreadable" }),
+                            ),
+                        });
+                        return;
+                    }
+                }
+            }
+        };
+
         // R23: the run's wall deadline (config `run_deadline_ms`). Checked at every turn
         // boundary and used to bound the per-turn stream and each tool call, so a run can never
         // outlive it by sitting idle in a slow turn or a slow tool.
         let started = Instant::now();
         let run_deadline = request.budget.max_wall_time().map(|limit| started + limit);
 
-        let mut messages = std::mem::take(&mut request.messages);
+        // D30: the stored history precedes the request's own messages; the audit log below
+        // records this whole input list exactly as before.
+        let mut messages = history;
+        messages.extend(std::mem::take(&mut request.messages));
         let mut usage = Usage::default();
         let mut turns: u64 = 0;
         let mut total_tool_calls: u64 = 0;
@@ -552,6 +593,20 @@ impl Driver {
                         kind: SessionEntryKind::Assistant(assistant.clone()),
                     });
                     messages.push(assistant);
+                }
+                // D30: only a clean final answer commits the session transcript, before the
+                // terminal is emitted. A save failure fails the run closed so the caller knows
+                // the conversation was not durably continued.
+                if let Some(id) = &session_id {
+                    if self.conversations.save(id, &messages).is_err() {
+                        self.emitter.emit(RunEventKind::RunFailed {
+                            error: Error::with_detail(
+                                ErrorCode::Internal,
+                                json!({ "kind": "conversation_save_failed" }),
+                            ),
+                        });
+                        return;
+                    }
                 }
                 self.session.append(SessionEntry {
                     timestamp_ms: now_ms(self.clock.as_ref()),

@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
 use crate::contracts::confinement::Confinement;
+use crate::contracts::conversation::ConversationStore;
 use crate::contracts::fs::{Fs, FsStat};
 use crate::contracts::network::{HttpResponse, Network};
 use crate::contracts::policy::Policy;
@@ -39,6 +40,7 @@ use crate::domain::confinement::{
 use crate::domain::effect::Effect;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::{RunEvent, RunEventKind};
+use crate::domain::message::Message;
 use crate::domain::policy::{PolicyDecision, PolicySnapshot};
 use crate::domain::request::{ModelRequest, RunRequest};
 use crate::domain::session::{SessionEntry, SessionRecord};
@@ -172,6 +174,12 @@ null_object!(
     dyn RunService,
     "run_service",
     "No run loop: every run fails closed as `capability_missing`."
+);
+null_object!(
+    NullConversationStore,
+    dyn ConversationStore,
+    "conversation_store",
+    "No conversation storage: nothing is loaded or saved."
 );
 
 impl Clock for NullClock {
@@ -355,6 +363,16 @@ impl SessionStore for NullSessionStore {
     }
 }
 
+impl ConversationStore for NullConversationStore {
+    fn load(&self, _session_id: &str) -> Result<Vec<Message>, Error> {
+        Err(self.missing())
+    }
+
+    fn save(&self, _session_id: &str, _messages: &[Message]) -> Result<(), Error> {
+        Err(self.missing())
+    }
+}
+
 impl RunService for NullRunService {
     /// `RunService::run` is infallible, so a consumer is never left waiting: the stream yields
     /// one `RunFailed` and ends.
@@ -403,6 +421,10 @@ mod tests {
             (
                 NullSessionStore::default().replay("run").err(),
                 "session_store",
+            ),
+            (
+                NullConversationStore::default().load("session").err(),
+                "conversation_store",
             ),
             (
                 NullConfinement::default()
@@ -470,6 +492,7 @@ mod tests {
                     model: None,
                     provider: None,
                     effort: None,
+                    session_id: None,
                 },
                 CancellationToken::new(),
             )

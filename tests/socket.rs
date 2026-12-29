@@ -103,6 +103,7 @@ async fn socket_path_replays_the_in_process_suite() {
         Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
         Arc::new(FakeClock::at_unix_ms(0)),
         Arc::new(MemorySession::default()),
+        Arc::new(innervate_rs::components::conversation::MemoryConversation::default()),
         Arc::new(FakeFs),
     );
 

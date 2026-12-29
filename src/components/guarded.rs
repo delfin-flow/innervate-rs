@@ -30,6 +30,7 @@ use crate::components::session::NullSession;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
 use crate::contracts::confinement::Confinement;
+use crate::contracts::conversation::ConversationStore;
 use crate::contracts::diagnostics::Diagnostics;
 use crate::contracts::fs::{Fs, FsStat};
 use crate::contracts::network::{HttpResponse, Network};
@@ -44,6 +45,7 @@ use crate::domain::confinement::{ConfinementRules, ConfinementStatus};
 use crate::domain::effect::Effect;
 use crate::domain::error::Error;
 use crate::domain::event::{RunEvent, RunEventKind, StopReason, PROVIDER_ERROR_STOP_REASON};
+use crate::domain::message::Message;
 use crate::domain::policy::{PolicyDecision, PolicySnapshot};
 use crate::domain::request::{ModelRequest, RunRequest};
 use crate::domain::session::{SessionEntry, SessionRecord};
@@ -167,6 +169,11 @@ guarded_adapter!(
     GuardedSessionStore,
     dyn SessionStore,
     "The session store behind its guard."
+);
+guarded_adapter!(
+    GuardedConversationStore,
+    dyn ConversationStore,
+    "The conversation store behind its guard."
 );
 guarded_adapter!(
     GuardedRunService,
@@ -446,6 +453,20 @@ impl SessionStore for GuardedSessionStore {
 
     fn replay(&self, run_id: &str) -> Result<Vec<SessionEntry>, Error> {
         self.inner.call(|live| live.replay(run_id))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Conversation store
+// ---------------------------------------------------------------------------
+
+impl ConversationStore for GuardedConversationStore {
+    fn load(&self, session_id: &str) -> Result<Vec<Message>, Error> {
+        self.inner.call(|live| live.load(session_id))
+    }
+
+    fn save(&self, session_id: &str, messages: &[Message]) -> Result<(), Error> {
+        self.inner.call(|live| live.save(session_id, messages))
     }
 }
 

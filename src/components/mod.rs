@@ -7,6 +7,7 @@ pub mod approval_bridge;
 #[cfg(feature = "cli")]
 pub mod client;
 pub mod containment;
+pub mod conversation;
 pub mod guarded;
 #[cfg(feature = "mcp")]
 pub mod mcp;

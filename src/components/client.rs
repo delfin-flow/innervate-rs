@@ -241,6 +241,7 @@ impl Client {
     /// Run a prompt and render the event stream. Returns the exit code for the terminal
     /// event. `json` forces NDJSON output and non-interactive behaviour; `mode` says how the
     /// client answers an approval the policy requires (R20).
+    #[allow(clippy::too_many_arguments)]
     pub async fn run(
         &mut self,
         prompt: &str,
@@ -249,6 +250,7 @@ impl Client {
         model: Option<&str>,
         provider: Option<&str>,
         effort: Option<Effort>,
+        session_id: Option<&str>,
     ) -> Result<Exit, ClientError> {
         let mode = mode.resolve(std::io::stdin().is_terminal());
         let mut standing: Vec<StandingApproval> = Vec::new();
@@ -264,6 +266,10 @@ impl Client {
         }
         if let Some(effort) = effort {
             params.insert("effort".to_string(), json!(effort.to_string()));
+        }
+        // D30: additive optional session id; absent stays absent.
+        if let Some(session_id) = session_id {
+            params.insert("session_id".to_string(), json!(session_id));
         }
         self.send(Envelope::request(
             id,
