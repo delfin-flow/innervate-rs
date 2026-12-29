@@ -50,7 +50,7 @@ Demo smoke (no key, no daemon): `innervate -p "TEXT hi"`. Real provider — key 
 
 ```toml
 provider = "genai"
-provider_model_id = "open_router::<vendor>/<model>"   # also openai::…, deepseek::…
+provider_model_id = "open_router::<vendor>/<model>"   # namespace required; also openai::, deepseek::
 provider_base_url = "https://openrouter.ai/api/v1/"
 provider_effort = "high"                              # off|minimal|low|medium|high|xhigh|max
 [limits]

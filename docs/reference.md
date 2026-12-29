@@ -462,8 +462,15 @@ config:
 
 ```toml
 provider = "genai"
-provider_model_id = "claude-sonnet"
+provider_model_id = "open_router::<vendor>/<model>"
+provider_base_url = "https://openrouter.ai/api/v1/"
 ```
+
+`provider_model_id` is a genai **model id with its adapter namespace** — `openai::…`,
+`open_router::…`, `deepseek::…`, `anthropic::…` (the namespace selects the wire adapter).
+`provider_base_url` only replaces the endpoint; it does not select the adapter. A model string
+without a namespace is routed by genai's name heuristics and, when nothing matches, falls back to
+the **Ollama** adapter — so a bare `vendor/model` against a base URL fails (e.g. 404).
 
 `INNERVATE_PROVIDER_KEY` is the only credential source (R21): it is read once at boot, moved into
 the adapter's auth resolver and never enters the config file, an event, a tool description or a
