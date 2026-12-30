@@ -1,0 +1,8 @@
+{
+  "name": "provider-fallback-exhausted",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "fail": "http_429", "retry_after": "1" },
+    { "fail": "http_429", "retry_after": "1" }
+  ]
+}

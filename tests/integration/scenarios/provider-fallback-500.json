@@ -1,0 +1,8 @@
+{
+  "name": "provider-fallback-500",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "fail": "http_500" },
+    { "text": "Recovered after a provider failure.", "usage": { "input_tokens": 11, "output_tokens": 5 } }
+  ]
+}

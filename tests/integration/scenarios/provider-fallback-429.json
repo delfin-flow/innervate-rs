@@ -1,0 +1,8 @@
+{
+  "name": "provider-fallback-429",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "fail": "http_429", "retry_after": "60" },
+    { "text": "Recovered on the fallback model.", "usage": { "input_tokens": 12, "output_tokens": 6 } }
+  ]
+}

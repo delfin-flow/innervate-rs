@@ -1,0 +1,13 @@
+{
+  "name": "provider-fallback-cost",
+  "files": { "input.txt": "ok" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "fail": "http_429", "retry_after": "60" },
+    {
+      "tool_calls": [ { "id": "call_fb_read", "name": "fs.read", "arguments": { "path": "input.txt" } } ],
+      "usage": { "input_tokens": 30, "output_tokens": 5 }
+    },
+    { "text": "This answer must not be requested after the cost cap is reached." }
+  ]
+}
