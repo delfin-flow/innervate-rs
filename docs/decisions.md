@@ -5,6 +5,48 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D33 — Model fallback chain: a provider-turn failure moves the run to the next model
+
+- **Date:** 2026-12-29 · **Status:** accepted (test contract; implementation follows)
+- **Decision:**
+  1. **Chain.** Config top-level `provider_fallback_models = ["<model>", …]` (optional list, default
+     empty, strict schema): complete genai model ids like `provider_model_id` (namespace included),
+     non-empty, no duplicates, never repeating the primary. CLI `--fallback-model <MODEL>`
+     repeatable: a config mirror on `start`/`-p`/`config validate` (a set of flags replaces the
+     file's list, D31) and a per-run override on `run`, forwarded in `runs.start` as optional
+     `fallback_models: [String]`. Crate: `RunRequest.fallback_models: Vec<String>`. Order is
+     significant. With `provider = "demo"` a non-empty chain is refused (demo ignores model ids),
+     like `provider_model_id`.
+  2. **Semantics.** A run starts on the primary selection. When a provider turn fails **before the
+     adapter yields any neutral event** (the `Provider` contract's `Err` path — D23 limit states,
+     HTTP 4xx/5xx, connect/stream-open failures) and a fallback model remains, the loop advances
+     to the next model and retries the **same turn** immediately: no wait is consumed, and the
+     rest of the run stays on the new model (the transcript is model-neutral). Error classes
+     outside the provider turn (tool, policy, approval, cancel, budget) never trigger fallback;
+     a mid-stream in-band provider error keeps the existing `internal` terminal (no fallback after
+     partial events).
+  3. **Limits and the retry budget.** The D23 wait still applies, but only on the **last** model
+     (no fallback remains): recoverable limit + remaining `provider_retry_budget_ms` → wait and
+     retry; otherwise the existing terminal (`provider_limited` / `internal`). A chain switch does
+     not consume the retry budget. Each model is tried at most once per turn; the chain never
+     resets or loops.
+  4. **Audit and events.** New `RunEventKind::ProviderFallback { from, to, reason }` and a session
+     entry `provider_fallback { from, to, reason }` (model ids as configured, e.g.
+     `openai::test-model` → `openai::alt-model`). `reason` is the D23 limit reason
+     (`rate_limited`, `in_flight_budget_exhausted`, `insufficient_credits`) when the failure was
+     classified as a provider limit, else `"provider_error"`. `ProviderSelected` records the
+     initial selection; replay and human rendering summarise the fallback entries; usage pricing
+     from that point uses the new effective model.
+  5. **Pricing completeness.** When `max_cost_micros` is set, every fallback model must have a
+     `[pricing]` entry (startup and `config validate`), like the boot and expert models (D24).
+  6. **Not in scope:** per-expert fallback lists, fallback after partial content, multiple
+     adapters/providers in one chain (the chain is models on the boot adapter).
+- **Why:** aggregated/free pools intermittently rate-limit or lose a model; a host-declared chain
+  lets a run survive a dead model, tells the audit which model actually answered, and stays
+  deterministic and bounded by the chain length — no hidden retry loop.
+- **What it forecloses:** implicit provider switching; switching after partial content; unbounded
+  retries; a silent fallback without an event and a session entry.
+
 ## D32 — The CLI build always includes the real provider adapter (`cli` implies `provider-genai`)
 
 - **Date:** 2026-12-29 · **Status:** accepted (implemented with S16)

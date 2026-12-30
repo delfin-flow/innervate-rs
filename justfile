@@ -93,6 +93,3 @@ integration-live:
     just build-integration
     INNERVATE_PROVIDER_BIN="$(pwd)/target/debug/innervate" \
     pnpm --dir tests/integration vitest run --config vitest.live.config.ts
-
-# Back-compat alias: the opt-in smoke was first called `live`.
-alias live := integration-live

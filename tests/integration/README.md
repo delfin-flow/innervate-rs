@@ -25,7 +25,7 @@ From the repository root, `just integration` builds the binary once and runs thi
 
 ### Opt-in live provider smoke
 
-`just integration-live` (alias `just live`) runs the S12 smoke against a real OpenRouter `:free` model through the D25 one-shot:
+`just integration-live` runs the S12 smoke against a real OpenRouter `:free` model through the D25 one-shot:
 happy path with real usage counters, plus token and cost spend caps over a real tool-call turn.
 It requires `INNERVATE_PROVIDER_KEY`; without it the recipe prints
 `live smoke skipped: INNERVATE_PROVIDER_KEY not set` and exits 0. `INNERVATE_LIVE_MODEL` selects

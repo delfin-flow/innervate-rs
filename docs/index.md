@@ -63,6 +63,7 @@ that amends any of them.
 | D30 | long conversations: engine-owned session transcript (`ConversationStore`, `--session`/`session_id`), model/effort switchable per run |
 | D31 | `config init`/`config validate`; every config option has a CLI mirror (CLI > env > file > default); config consistency rules |
 | D32 | the CLI build always includes the real provider adapter (`cli` implies `provider-genai`; library default stays engine-only) |
+| D33 | model fallback chain: a pre-event provider-turn failure moves the run to the next model (event + session entry, retry budget only on the last model) |
 
 ## reference.md
 
