@@ -211,6 +211,7 @@ fn request(tools: innervate_rs::domain::tool::ToolCatalog) -> RunRequest {
         provider: None,
         effort: None,
         session_id: None,
+        fallback_models: Vec::new(),
     }
 }
 
@@ -467,6 +468,7 @@ async fn a_process_panic_still_reaps_the_process_group() {
                 provider: None,
                 effort: None,
                 session_id: None,
+                fallback_models: Vec::new(),
             },
             CancellationToken::new(),
         )
@@ -613,6 +615,7 @@ async fn runtime_status_reports_the_module_roster() {
         modules: status,
         diagnostics: Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
         provider_effort: None,
+        provider_fallback_models: Vec::new(),
     }));
 
     let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind");

@@ -40,11 +40,12 @@ commands.
 | `--model <MODEL>` | Override the model for this run. The loop records it in `provider_selected` and prices usage against it. |
 | `--provider <PROVIDER>` | Override the provider for this run; **requires `--model`** (without it: usage error, exit 2). An unknown provider fails the run closed with `capability_missing` (exit 7). |
 | `--effort <EFFORT>` | Override the reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max` (case-insensitive). An unknown word is a usage error naming the valid words (exit 2). |
+| `--fallback-model <MODEL>` | Per-run ordered fallback chain (D33): after a provider turn fails before any answer the run advances to the next model and retries the same turn. Repeatable; order is significant. |
 
 The config's `provider_effort` is the boot default; on `run` a per-run `--effort` overrides it. The
 daemon applies its boot default when `runs.start` omits `effort`. An absent effort sends no
 `reasoning_effort` to the provider (the provider default). `run` forwards optional `model`,
-`provider` and `effort` strings in `runs.start` params.
+`provider`, `effort` and `fallback_models` (`[String]`) in `runs.start` params.
 
 **Config mirrors (D31).** Every config option has a CLI flag, resolved as the highest config layer
 (`CLI > env > file > default`) on the commands that load config: `start`, `-p` and
@@ -58,6 +59,7 @@ A mirror flag before a client subcommand (e.g. `innervate --max-turns 1 status`)
 |---|---|
 | `--provider <demo|genai>` | `provider` |
 | `--model <MODEL>` | `provider_model_id` |
+| `--fallback-model <MODEL>` | `provider_fallback_models` (repeatable; the flags replace the file's list) |
 | `--provider-base-url <URL>` | `provider_base_url` |
 | `--effort <EFFORT>` | `provider_effort` |
 | `--policy-profile <PATH>` | `policy_profile_path` |
@@ -114,9 +116,9 @@ text out of a pipe (R1/R20).
   before any buffer of that size is allocated.
 - **Handshake (R6).** Negotiates protocol version, instance id, features and max frame at connect.
   A protocol version mismatch returns `unsupported_version`.
-- **Requests (R5).** `runs.start { prompt, model?, provider?, effort?, session_id? }` (the last
-  four are optional additive D29/D30 fields; a malformed `effort` or `session_id` is a protocol
-  error naming the field), `runs.attach { run_id, from_seq }`, `runs.cancel`,
+- **Requests (R5).** `runs.start { prompt, model?, provider?, effort?, session_id?,
+  fallback_models? }` (the last five are optional additive D29/D30/D33 fields; a malformed
+  `effort`, `session_id` or `fallback_models` is a protocol error naming the field), `runs.attach { run_id, from_seq }`, `runs.cancel`,
   `runtime.stop`, `runtime.status`, `tools.list`, `sessions.list`, `approval.respond
   { run_id, call_id, token, outcome }`. Every run event carries the per-run `seq`; `runs.attach`
   replays from `from_seq` so a client resumes mid-run or receives the terminal snapshot. An
@@ -167,9 +169,11 @@ the component that needs it.
 
 **Consistency (D31).** `start` and `config validate` refuse a config that `start` could not boot
 with: `provider = "genai"` without `provider_model_id` (no silent demo fallback),
-`provider = "demo"` with a `provider_model_id`, `max_outstanding_calls = 0`, a pricing gap for a
-model when `max_cost_micros` is set, a strict-schema violation, or a broken/empty-boundary policy
-reference — all exit 3 naming the offending key/model/path. A missing `INNERVATE_PROVIDER_KEY`
+`provider = "demo"` with a `provider_model_id`, an empty/duplicate/primary-repeating entry in
+`provider_fallback_models`, a non-empty `provider_fallback_models` with `provider = "demo"`,
+`max_outstanding_calls = 0`, a pricing gap for a model when `max_cost_micros` is set, a
+strict-schema violation, or a broken/empty-boundary policy reference — all exit 3 naming the
+offending key/model/path. A missing `INNERVATE_PROVIDER_KEY`
 for a real provider is a warning at `config validate` time; `start` still refuses it.
 
 **`config` subcommand (D31).** `innervate config init [--path <path>] [--force]` writes a valid,
@@ -183,6 +187,7 @@ Both honour `--json` (the standard result envelope; validate carries `{valid, pa
 # innervate/config.toml — all fields optional
 provider = "demo"                    # "demo" (default) or "genai" (needs the feature, see below)
 provider_model_id = "claude-sonnet"  # a real model id requires INNERVATE_PROVIDER_KEY in the env
+provider_fallback_models = []      # ordered fallback chain (D33): model ids, no duplicates, never the primary
 provider_base_url = "http://127.0.0.1:11434/v1"  # a local model server; INNERVATE_PROVIDER_BASE_URL overrides
 provider_effort = "medium"           # boot default effort: off|minimal|low|medium|high|xhigh|max (D29)
 policy_profile_path = "/path/to/policy.toml"
@@ -220,6 +225,22 @@ sleeping; when the host grants a budget, a recoverable limit inside the remainin
 (e.g. a 402 for insufficient credits) is never retried; a wait larger than the remaining budget
 terminates as `provider_limited` without sleeping.
 
+`provider_fallback_models` is the ordered model fallback chain (D33): a list of complete model
+ids (namespace included), no duplicates, never repeating `provider_model_id`, refused with
+`provider = "demo"`. When a provider turn fails **before the adapter yields any neutral event**
+(a 429/402 limit, an HTTP 4xx/5xx, a connect/stream-open failure) and a chain model remains, the
+loop advances to the next model and retries the **same turn** immediately — no wait is consumed,
+`turns` is not incremented, and the retry budget is untouched. Each switch emits a
+`provider_fallback { from, to, reason }` run event and session entry (`reason` is the D23 limit
+reason — `rate_limited`, `in_flight_budget_exhausted` or `insufficient_credits` — or
+`provider_error` for a non-limit failure), and usage pricing from then on uses the new model. The
+D23 wait/terminal applies **only on the last model** (no fallback remains); each model is tried at
+most once per turn, and the chain never resets. Tool/policy/approval/cancel/budget errors never
+fall back, and a mid-stream in-band provider error keeps the existing `internal` terminal. The
+per-run `--fallback-model` (forwarded as `runs.start.fallback_models`) replaces the daemon's
+config chain for that run; on `start`/`-p`/`config validate` it is a config mirror that replaces
+the file's list.
+
 `max_total_tokens` and `max_cost_micros` are the host-side spend caps (D24/S9). They are enforced at
 the turn boundary against provider-reported usage, before the next provider request; a turn already
 in flight may overshoot and the final-answer turn finishes normally even if its own usage crosses a
@@ -229,7 +250,8 @@ cap. Token total is `input_tokens + output_tokens + reasoning_tokens`; cost is
 0). A spent cap fails as `budget_exceeded` (exit 9) with detail `{ cap, limit, used, usage }` and a
 `spend_limit` session entry; missing or incomplete usage under a set cap fails closed as
 `budget_unenforceable` (exit 9). When `max_cost_micros` is set, every model the config can call —
-the boot model and each `[[expert]]` model — must have a pricing entry or startup refuses (exit 3).
+the boot model, each `provider_fallback_models` chain model and each `[[expert]]` model — must have
+a pricing entry or startup refuses (exit 3).
 
 `max_outstanding_calls` bounds the run loop's parallel fan-out (R23/D15). A multi-call model
 message is admitted as a **batch** — every call is canonicalised, authorised and (if gated)
@@ -354,7 +376,8 @@ against the run's base directory, a `..` that escapes it is refused, then the sn
 A run's audit log is an append-only list of **entries**, never a flattened prompt: input and
 assistant messages, the provider/model selection, the policy snapshot the run authorised against,
 tool calls, each policy decision and its approval resolution, the **transformed** tool result (the
-raw output never enters the log, R15), and the outcome with usage. The contract is one trait —
+raw output never enters the log, R15), provider-limit waits, provider-fallback switches (D33), and
+the outcome with usage. The contract is one trait —
 `Session::append` / `Session::entries` — and a store that opens a log per run
 (`SessionStore::open` / `recorded` / `replay`). Memory is the default; it keeps one log for the
 embedder's lifetime and nothing on disk.

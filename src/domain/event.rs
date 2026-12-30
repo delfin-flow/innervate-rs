@@ -76,6 +76,14 @@ pub enum RunEventKind {
         reason: String,
         wait_ms: u64,
     },
+    /// A provider-turn failure before any neutral event advanced the run to the next model in
+    /// the chain (D33): the failing model, the next model, and why (a D23 limit reason or
+    /// `provider_error`). The same turn is retried immediately on the new model, no wait.
+    ProviderFallback {
+        from: String,
+        to: String,
+        reason: String,
+    },
     RunFinished {
         outcome: RunOutcome,
     },

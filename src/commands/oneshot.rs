@@ -71,6 +71,7 @@ pub async fn run(
         provider,
         effort,
         session_id,
+        fallback_models: config.provider_fallback_models.clone(),
     };
 
     let mut stream = run_service.run(request, CancellationToken::new());

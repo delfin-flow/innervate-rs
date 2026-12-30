@@ -41,11 +41,15 @@ selection across crate, daemon and CLI (`Effort`, `provider_effort`, `--model`/`
 engine-owned session transcript (`ConversationStore` memory/file, `--session`/`session_id`,
 `session_busy`, per-run model/effort switch, D30). **S16** added `config init`/`config validate`,
 a CLI mirror for every config option (CLI > env > file > default, D31) and the `cli` →
-`provider-genai` implication (D32).
+`provider-genai` implication (D32). **S17** added the model fallback chain (D33):
+`provider_fallback_models` config + a repeatable `--fallback-model` mirror/per-run override,
+`runs.start`/`RunRequest` `fallback_models`, a pre-event provider-turn failure advancing to the
+next model and retrying the same turn (no wait, retry budget only on the last model), with a
+`provider_fallback` event + session entry and pricing completeness for every chain model.
 
-The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **329 Rust tests** with
-`cli,demo,mcp`), `just panic-free`, and `just integration` (TypeScript, 33 files / **177 tests**;
-the opt-in live suite is excluded). Queued: **S17** — model fallback chain (D33).
+The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **342 Rust tests** with
+`cli,demo,mcp`), `just panic-free`, and `just integration` (TypeScript, 35 files / **190 tests**;
+the opt-in live suite is excluded).
 
 ## Story cards
 
@@ -77,7 +81,7 @@ the opt-in live suite is excluded). Queued: **S17** — model fallback chain (D3
 | ✅ | S14 — Per-run model, provider and effort selection | `Effort` type + `provider_effort` config; `--config` on `-p`; `--model`/`--provider`/`--effort` on `-p` and `run`; `runs.start` params; crate `RunRequest` overrides; adapter `reasoning_effort`; pricing + audit against the effective selection (D29) | `-p --model`/`--effort` and daemon `run --model`/`--effort` record the effective selection in `ProviderSelected`; override pricing uses the effective model's rates; unknown effort → exit 2; `--provider` without `--model` → exit 2; unknown provider → `capability_missing`; `just check` + `just integration` green |
 | ✅ | S15 — Long conversations (session transcript) | `ConversationStore` contract (memory + file), `RunRequest.session_id`, loop load/append/save, `--session` on `-p`/`run`, daemon `session_id` + `session_busy`, model/effort switch per run (D30) | two runs on one session carry the transcript (`replay` shows the history); failed run leaves it unchanged; memory store refused for `-p --session`; malformed id → exit 2; concurrent same-session run → `session_busy`; `just check` + `just integration` green |
 | ✅ | S16 — `config` subcommand + CLI mirrors every config option + provider feature | `config init` (commented valid example) and `config validate` (strict + consistency + referenced policy + pricing completeness); CLI config layer over env/file for every option (scalar flags, JSON structured flags for pricing/experts/mcp servers); `AppConfig::validate` (genai needs a model, demo refuses a model); `start`/`-p` boot from CLI flags with no config file; client commands refuse config-mirror flags (D31); `cli` implies `provider-genai`, `build-integration` drops the separate provider binary (D32) | zero-config `-p --provider genai --model …` reaches the credential check (exit 3) not the demo provider; `config init` → `config validate` exit 0; unknown key / genai-without-model / demo-with-model / pricing gap / bad policy path → exit 3 naming it; CLI --max-turns overrides the file; `cargo build --features cli` has the real adapter; `just check` + `just integration` green |
-| ⬜ | S17 — Model fallback chain (D33) | `provider_fallback_models` config + `--fallback-model` mirror/per-run override + `runs.start` `fallback_models` + `RunRequest.fallback_models`; loop advances to the next model on a pre-event provider-turn failure (same turn, no wait), `provider_fallback` event + session entry, retry budget only on the last model, pricing completeness for every chain model | a 429/500/402-quota failure on a tool turn switches to the fallback model, retries the same turn and the run finishes; exhausted chain ends `provider_limited`; pricing uses the switched model; replay records the switch; config/CLI validation errors exit 3/2; `just check` + `just integration` green |
+| ✅ | S17 — Model fallback chain (D33) | `provider_fallback_models` config + `--fallback-model` mirror/per-run override + `runs.start` `fallback_models` + `RunRequest.fallback_models`; loop advances to the next model on a pre-event provider-turn failure (same turn, no wait), `provider_fallback` event + session entry, retry budget only on the last model, pricing completeness for every chain model | a 429/500/402-quota failure on a tool turn switches to the fallback model, retries the same turn and the run finishes; exhausted chain ends `provider_limited`; pricing uses the switched model; replay records the switch; config/CLI validation errors exit 3/2; `just check` + `just integration` green |
 
 ## Follow-ups
 
@@ -128,21 +132,21 @@ as are the S12–S15 notes (`…-05-…-s12-live-smoke`, `…-06-…-s13-mcp-tes
 `…-07-…-s13-mcp-adapter`, `…-08-…-s14-selection-tests`, `…-09-…-s14-selection-impl`,
 `…-10-…-s15-sessions-tests`, `…-11-…-s15-sessions-impl`), as are the S16 notes
 (`…-12-flash-innervate-s16-config-cli-tests`, `…-13-v4-pro-innervate-s16-config-cli-impl`).
-Queued next: `2026-12-29-14-v4-pro-innervate-s17-model-fallback-impl` (S17 implementation; the
-red-first tests are already committed).
+The S17 note (`…-14-v4-pro-innervate-s17-model-fallback-impl`) is delivered; nothing is queued.
 
 ## Test coverage
 
 `tests/integration` (pnpm + Vitest, black-box against the built binary) now covers every capability
-family end to end — **33 files / 177 tests**: cli, daemon lifecycle, run/streaming, protocol,
+family end to end — **35 files / 190 tests**: cli, daemon lifecycle, run/streaming, protocol,
 protocol edges (truncated body, unknown method, attach beyond the end, seq contiguity, concurrent
 runs, frame boundary), approvals, fs, process/reaping, subprocess rlimits, `tools --policy-profile`,
 budgets and deadlines, experts, tools over the daemon, cancellation semantics, session depth (replay with tool
 records, corrupt tail vs middle), configuration precedence and strict-config refusals, `-p`
 one-shot, the feature-split no-demo binary, per-run selection, long conversations, MCP import/export,
-plus the agentic-loop provider-limit, spend-limit and byte-budget scenarios. The opt-in live suite
+the model fallback chain, plus the agentic-loop provider-limit, spend-limit and byte-budget
+scenarios. The opt-in live suite
 (`src/live/`, `just integration-live`) is excluded from the gate. The Rust side stays the contract lock
-(**329 tests** with `cli,demo,mcp`).
+(**342 tests** with `cli,demo,mcp`).
 
 Findings from writing that suite, all fixed in the same change:
 

@@ -57,6 +57,9 @@ pub struct Runtime {
     diagnostics: Arc<dyn Diagnostics>,
     /// The boot default effort folded into every run without a per-run override (D29).
     provider_effort: Option<Effort>,
+    /// The boot default model fallback chain (D33), overridden per run by
+    /// `runs.start.fallback_models`.
+    provider_fallback_models: Vec<String>,
 }
 
 /// Everything the runtime is wired with, constructed once in `boot` (JigsawFlow §0): a
@@ -71,6 +74,7 @@ pub struct RuntimeWiring {
     pub modules: Arc<ModuleStatus>,
     pub diagnostics: Arc<dyn Diagnostics>,
     pub provider_effort: Option<Effort>,
+    pub provider_fallback_models: Vec<String>,
 }
 
 impl Runtime {
@@ -85,6 +89,7 @@ impl Runtime {
             modules: wiring.modules,
             diagnostics: wiring.diagnostics,
             provider_effort: wiring.provider_effort,
+            provider_fallback_models: wiring.provider_fallback_models,
         }
     }
 
@@ -120,6 +125,7 @@ impl Runtime {
             modules: self.modules.clone(),
             diagnostics: self.diagnostics.clone(),
             provider_effort: self.provider_effort,
+            provider_fallback_models: self.provider_fallback_models.clone(),
             runs: Mutex::new(HashMap::new()),
             live_sessions: Arc::new(Mutex::new(HashSet::new())),
             next_id: AtomicU64::new(0),
@@ -202,6 +208,7 @@ struct RuntimeState {
     sessions: Arc<dyn SessionStore>,
     modules: Arc<ModuleStatus>,
     provider_effort: Option<Effort>,
+    provider_fallback_models: Vec<String>,
     runs: Mutex<HashMap<String, Arc<RunRecord>>>,
     /// D30: session ids with an active run (one active run per session).
     live_sessions: Arc<Mutex<HashSet<String>>>,
@@ -549,6 +556,50 @@ impl RuntimeState {
             .and_then(|value| value.as_str())
             .map(str::to_string);
 
+        // D33: optional per-run fallback chain over the daemon's boot default chain. A
+        // malformed value is a protocol error naming the field, never silently ignored.
+        let fallback_models = match params.get("fallback_models") {
+            None | Some(serde_json::Value::Null) => self.provider_fallback_models.clone(),
+            Some(serde_json::Value::Array(items)) => {
+                let mut models = Vec::with_capacity(items.len());
+                for item in items {
+                    match item.as_str() {
+                        Some(model) => models.push(model.to_string()),
+                        None => {
+                            return self
+                                .send(
+                                    transport,
+                                    Envelope::error(
+                                        id,
+                                        ProtocolError::new(
+                                            "internal",
+                                            "runs.start `fallback_models` must be an array of \
+                                             strings",
+                                        ),
+                                    ),
+                                )
+                                .await;
+                        }
+                    }
+                }
+                models
+            }
+            Some(_) => {
+                return self
+                    .send(
+                        transport,
+                        Envelope::error(
+                            id,
+                            ProtocolError::new(
+                                "internal",
+                                "runs.start `fallback_models` must be an array of strings",
+                            ),
+                        ),
+                    )
+                    .await;
+            }
+        };
+
         let run_id = self.next_run_id();
         let request = RunRequest {
             // R26: the run's identity is what its session log is filed under.
@@ -565,6 +616,7 @@ impl RuntimeState {
             provider,
             effort: effort.or(self.provider_effort),
             session_id: session_id.clone(),
+            fallback_models,
         };
 
         // D30: one active run per session. Check-and-insert under one lock, before any run
@@ -1111,6 +1163,7 @@ mod tests {
             modules: Arc::new(ModuleStatus::new()),
             diagnostics: Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
             provider_effort: None,
+            provider_fallback_models: Vec::new(),
         }));
 
         let listener = UnixListener::bind(&socket_path).expect("bind");

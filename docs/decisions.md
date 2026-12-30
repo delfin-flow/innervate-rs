@@ -7,7 +7,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D33 — Model fallback chain: a provider-turn failure moves the run to the next model
 
-- **Date:** 2026-12-29 · **Status:** accepted (test contract; implementation follows)
+- **Date:** 2026-12-29 · **Status:** accepted (implemented with S17)
 - **Decision:**
   1. **Chain.** Config top-level `provider_fallback_models = ["<model>", …]` (optional list, default
      empty, strict schema): complete genai model ids like `provider_model_id` (namespace included),

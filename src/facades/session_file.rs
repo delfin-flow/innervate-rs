@@ -523,6 +523,11 @@ mod tests {
                 reason: "rate_limited".to_string(),
                 wait_ms: 1000,
             },
+            SessionEntryKind::ProviderFallback {
+                from: "openai::test-model".to_string(),
+                to: "openai::alt-model".to_string(),
+                reason: "provider_error".to_string(),
+            },
             SessionEntryKind::SpendLimit {
                 cap: "max_total_tokens".to_string(),
                 limit: 72,

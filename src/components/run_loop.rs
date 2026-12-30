@@ -263,6 +263,12 @@ impl Driver {
         let effective = ModelSelection::new(provider, model).with_effort(request.effort);
         let has_override =
             request.provider.is_some() || request.model.is_some() || request.effort.is_some();
+        // D33: the model chain. A run starts on the effective selection; a pre-event
+        // provider-turn failure advances through the configured chain (each tried at most once
+        // per turn), then falls back to the D23 wait/terminal on the last model.
+        let mut current = effective.clone();
+        let mut turn_selection = has_override.then(|| effective.clone());
+        let mut fallbacks = std::collections::VecDeque::from(request.fallback_models.clone());
         self.session.append(SessionEntry {
             timestamp_ms: now_ms(self.clock.as_ref()),
             kind: SessionEntryKind::ProviderSelected(effective.clone()),
@@ -325,8 +331,9 @@ impl Driver {
                     provider_details: request.provider_details.clone(),
                     // A run streams from its boot-selected provider; a per-run override
                     // (D29) is carried as the effective selection, and an expert call overrides
-                    // the model per request (D10/R31). No override keeps `None` as before.
-                    selection: has_override.then(|| effective.clone()),
+                    // the model per request (D10/R31). No override keeps `None` as before —
+                    // except after a fallback (D33), which must send the new model.
+                    selection: turn_selection.clone(),
                 };
                 // R25/S11: bytes in = the serialised outgoing request messages, counted when
                 // the request leaves the loop. A missing measurement fails closed.
@@ -351,7 +358,32 @@ impl Driver {
                 match self.provider.stream(&model_request, cancel.clone()).await {
                     Ok(stream) => break stream,
                     Err(error) => {
-                        let Some(limit) = ProviderLimit::from_error(&error) else {
+                        // D33: a provider-turn failure before any neutral event can advance to
+                        // the next model and retry the same turn immediately — no wait, no
+                        // retry-budget spend, `turns` untouched. The D23 wait/terminal applies
+                        // only on the last model (no fallback remains).
+                        let limit = ProviderLimit::from_error(&error);
+                        if let Some(to) = fallbacks.pop_front() {
+                            let from = current.model.clone();
+                            let reason = limit
+                                .as_ref()
+                                .map(|limit| limit.reason.clone())
+                                .unwrap_or_else(|| "provider_error".to_string());
+                            current = ModelSelection::new(current.provider.clone(), to.clone())
+                                .with_effort(current.effort);
+                            turn_selection = Some(current.clone());
+                            self.emitter.emit(RunEventKind::ProviderFallback {
+                                from: from.clone(),
+                                to: to.clone(),
+                                reason: reason.clone(),
+                            });
+                            self.session.append(SessionEntry {
+                                timestamp_ms: now_ms(self.clock.as_ref()),
+                                kind: SessionEntryKind::ProviderFallback { from, to, reason },
+                            });
+                            continue;
+                        }
+                        let Some(limit) = limit else {
                             self.emitter.emit(RunEventKind::RunFailed { error });
                             return;
                         };
@@ -567,8 +599,8 @@ impl Driver {
                 &request.pricing,
                 max_total_tokens,
                 max_cost_micros,
-                &effective.provider,
-                &effective.model,
+                &current.provider,
+                &current.model,
                 &turn_usage,
             ) {
                 Ok(turn_cost) => {
@@ -903,12 +935,12 @@ impl Driver {
                             .as_ref()
                             .and_then(|meta| meta.get("provider"))
                             .and_then(serde_json::Value::as_str)
-                            .unwrap_or(effective.provider.as_str());
+                            .unwrap_or(current.provider.as_str());
                         let model = meta
                             .as_ref()
                             .and_then(|meta| meta.get("model"))
                             .and_then(serde_json::Value::as_str)
-                            .unwrap_or(effective.model.as_str());
+                            .unwrap_or(current.model.as_str());
                         match validate_usage_report(
                             &request.pricing,
                             max_total_tokens,
@@ -1398,5 +1430,421 @@ mod tests {
         let (output, meta) = lift_meta(json!("plain text"));
         assert_eq!(output, json!("plain text"));
         assert_eq!(meta, None);
+    }
+
+    // --- D33: model fallback chain ---------------------------------------
+
+    use std::collections::VecDeque;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+
+    use crate::components::conversation::MemoryConversation;
+    use crate::components::session::MemorySession;
+    use crate::contracts::approval::ApprovalSource;
+    use crate::contracts::clock::Clock;
+    use crate::contracts::conversation::ConversationStore;
+    use crate::contracts::policy::Policy;
+    use crate::contracts::provider::{ProviderIdentity, ProviderStream};
+    use crate::contracts::run_service::RunService;
+    use crate::contracts::session::SessionStore;
+    use crate::contracts::transform::Transform;
+    use crate::domain::approval::ApprovalOutcome;
+    use crate::domain::budget::Budget;
+    use crate::domain::config::Limits;
+    use crate::domain::policy::PolicySnapshot;
+    use crate::domain::pricing::{PriceRates, PricingTable};
+    use crate::domain::tool::ToolCatalog;
+    use crate::domain::usage::Usage;
+    use crate::testsupport::{
+        catalog, FakeApprovalSource, FakeClock, FakeFs, FakePolicy, FakeProvider, FakeTool,
+        FakeTransform,
+    };
+
+    /// A provider whose `stream` pops the next scripted outcome: `Err` (a pre-event provider
+    /// failure, the D23/D33 seam) or `Ok` (a turn of neutral events).
+    struct ScriptedProvider {
+        turns: Mutex<VecDeque<Result<Vec<ProviderEvent>, Error>>>,
+    }
+
+    impl ScriptedProvider {
+        fn new() -> Self {
+            Self {
+                turns: Mutex::new(VecDeque::new()),
+            }
+        }
+
+        fn fail(self, error: Error) -> Self {
+            self.turns
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push_back(Err(error));
+            self
+        }
+
+        fn turn(self, events: Vec<ProviderEvent>) -> Self {
+            self.turns
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push_back(Ok(events));
+            self
+        }
+    }
+
+    impl Provider for ScriptedProvider {
+        fn stream<'a>(
+            &'a self,
+            _request: &'a ModelRequest,
+            _cancel: tokio_util::sync::CancellationToken,
+        ) -> Pin<Box<dyn std::future::Future<Output = Result<ProviderStream, Error>> + Send + 'a>>
+        {
+            Box::pin(async move {
+                let next = self
+                    .turns
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(vec![FakeProvider::ev_ended(StopReason::Completed)]));
+                match next {
+                    Err(error) => Err(error),
+                    Ok(events) => {
+                        Ok(Box::pin(futures_util::stream::iter(events)) as ProviderStream)
+                    }
+                }
+            })
+        }
+
+        fn provider_identity(&self) -> ProviderIdentity {
+            ProviderIdentity {
+                provider: "fake".to_string(),
+                model: "fake-model".to_string(),
+            }
+        }
+    }
+
+    fn fallback_loop(provider: ScriptedProvider) -> RunLoop {
+        RunLoop::new(
+            Arc::new(provider),
+            Arc::new(FakePolicy::allow()) as Arc<dyn Policy>,
+            Arc::new(FakeTransform::identity()) as Arc<dyn Transform>,
+            Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved))
+                as Arc<dyn ApprovalSource>,
+            Arc::new(FakeClock::at_unix_ms(0)) as Arc<dyn Clock>,
+            Arc::new(MemorySession::default()) as Arc<dyn SessionStore>,
+            Arc::new(MemoryConversation::default()) as Arc<dyn ConversationStore>,
+            Arc::new(FakeFs) as Arc<dyn crate::contracts::fs::Fs>,
+        )
+    }
+
+    fn fallback_request(tools: ToolCatalog, fallbacks: Vec<String>) -> RunRequest {
+        RunRequest {
+            run_id: "test-run".to_string(),
+            messages: vec![Message::user("hi")],
+            tools,
+            policy: PolicySnapshot::default(),
+            budget: Budget::default(),
+            limits: Limits::default(),
+            pricing: PricingTable::default(),
+            provider_details: json!({}),
+            cwd: None,
+            model: None,
+            provider: None,
+            effort: None,
+            session_id: None,
+            fallback_models: fallbacks,
+        }
+    }
+
+    fn usage(input: u64, output: u64) -> Usage {
+        Usage {
+            input_tokens: Some(input),
+            output_tokens: Some(output),
+            reasoning_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            details: json!({}),
+        }
+    }
+
+    fn limit(reason: &str, recoverable: bool, wait_ms: u64) -> Error {
+        ProviderLimit {
+            reason: reason.to_string(),
+            recoverable,
+            required_wait_ms: wait_ms,
+            provider: json!(null),
+        }
+        .to_error()
+    }
+
+    fn fallback_events(events: &[RunEvent]) -> Vec<(String, String, String)> {
+        events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                RunEventKind::ProviderFallback { from, to, reason } => {
+                    Some((from.clone(), to.clone(), reason.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_pre_event_limit_switches_to_the_fallback_model_without_waiting() {
+        // Retry-After is 60 s: if the loop waited instead of switching the run would not finish.
+        let provider = ScriptedProvider::new()
+            .fail(limit("rate_limited", true, 60_000))
+            .turn(vec![
+                FakeProvider::ev_text("recovered"),
+                FakeProvider::ev_ended(StopReason::Completed),
+            ]);
+        let loop_ = fallback_loop(provider);
+        let mut request = fallback_request(ToolCatalog::new(), vec!["alt-model".to_string()]);
+        request.limits = Limits {
+            provider_retry_budget_ms: 0,
+            ..Limits::default()
+        };
+        let events = loop_
+            .run(request, tokio_util::sync::CancellationToken::new())
+            .collect::<Vec<_>>()
+            .await;
+
+        assert_eq!(
+            fallback_events(&events),
+            vec![(
+                "fake-model".to_string(),
+                "alt-model".to_string(),
+                "rate_limited".to_string()
+            )]
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| !matches!(event.kind, RunEventKind::ProviderLimited { .. })),
+            "a fallback switch never waits: {events:?}"
+        );
+        assert!(
+            matches!(
+                events.last().map(|event| &event.kind),
+                Some(RunEventKind::RunFinished { .. })
+            ),
+            "the fallback model's answer finishes the run: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_retry_budget_applies_only_on_the_last_model() {
+        // Budget 1 ms; each limit wants 1 ms. The fallback must not consume the budget, so the
+        // wait happens only once — on the last model — and the third turn succeeds.
+        let provider = ScriptedProvider::new()
+            .fail(limit("rate_limited", true, 1))
+            .fail(limit("rate_limited", true, 1))
+            .turn(vec![
+                FakeProvider::ev_text("done"),
+                FakeProvider::ev_ended(StopReason::Completed),
+            ]);
+        let loop_ = fallback_loop(provider);
+        let mut request = fallback_request(ToolCatalog::new(), vec!["alt-model".to_string()]);
+        request.limits = Limits {
+            provider_retry_budget_ms: 1,
+            ..Limits::default()
+        };
+        let events = loop_
+            .run(request, tokio_util::sync::CancellationToken::new())
+            .collect::<Vec<_>>()
+            .await;
+
+        assert_eq!(fallback_events(&events).len(), 1, "one switch: {events:?}");
+        let waits = events
+            .iter()
+            .filter(|event| matches!(event.kind, RunEventKind::ProviderLimited { .. }))
+            .count();
+        assert_eq!(
+            waits, 1,
+            "the wait happens only on the last model: {events:?}"
+        );
+        assert!(
+            matches!(
+                events.last().map(|event| &event.kind),
+                Some(RunEventKind::RunFinished { .. })
+            ),
+            "the run recovers on the last model: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_exhausted_chain_terminates_provider_limited_after_one_switch() {
+        let provider = ScriptedProvider::new()
+            .fail(limit("rate_limited", true, 1))
+            .fail(limit("rate_limited", true, 1));
+        let loop_ = fallback_loop(provider);
+        let mut request = fallback_request(ToolCatalog::new(), vec!["alt-model".to_string()]);
+        request.limits = Limits {
+            provider_retry_budget_ms: 0,
+            ..Limits::default()
+        };
+        let events = loop_
+            .run(request, tokio_util::sync::CancellationToken::new())
+            .collect::<Vec<_>>()
+            .await;
+
+        assert_eq!(
+            fallback_events(&events).len(),
+            1,
+            "exactly one switch: {events:?}"
+        );
+        match events.last().map(|event| &event.kind) {
+            Some(RunEventKind::RunFailed { error }) => {
+                assert_eq!(error.code(), ErrorCode::ProviderLimited);
+            }
+            other => panic!("expected a provider_limited terminal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_non_limit_failure_maps_to_reason_provider_error() {
+        let provider = ScriptedProvider::new()
+            .fail(Error::with_detail(
+                ErrorCode::Internal,
+                json!({ "reason": "provider_connect" }),
+            ))
+            .turn(vec![
+                FakeProvider::ev_text("recovered"),
+                FakeProvider::ev_ended(StopReason::Completed),
+            ]);
+        let loop_ = fallback_loop(provider);
+        let events = loop_
+            .run(
+                fallback_request(ToolCatalog::new(), vec!["alt-model".to_string()]),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .collect::<Vec<_>>()
+            .await;
+
+        assert_eq!(
+            fallback_events(&events),
+            vec![(
+                "fake-model".to_string(),
+                "alt-model".to_string(),
+                "provider_error".to_string()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unrecoverable_quota_carries_its_limit_reason() {
+        let provider = ScriptedProvider::new()
+            .fail(limit("insufficient_credits", false, 1_000))
+            .turn(vec![
+                FakeProvider::ev_text("recovered"),
+                FakeProvider::ev_ended(StopReason::Completed),
+            ]);
+        let loop_ = fallback_loop(provider);
+        let events = loop_
+            .run(
+                fallback_request(ToolCatalog::new(), vec!["alt-model".to_string()]),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .collect::<Vec<_>>()
+            .await;
+
+        assert_eq!(
+            fallback_events(&events),
+            vec![(
+                "fake-model".to_string(),
+                "alt-model".to_string(),
+                "insufficient_credits".to_string()
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn pricing_after_a_switch_uses_the_fallback_models_rates() {
+        let mut pricing = PricingTable::default();
+        pricing.insert(
+            "fake",
+            "fake-model",
+            PriceRates {
+                input: 0,
+                output: 0,
+                ..PriceRates::default()
+            },
+        );
+        pricing.insert(
+            "fake",
+            "alt-model",
+            PriceRates {
+                input: 1_000_000,
+                output: 2_000_000,
+                ..PriceRates::default()
+            },
+        );
+        let provider = ScriptedProvider::new()
+            .fail(limit("rate_limited", true, 60_000))
+            .turn(vec![
+                ProviderEvent::UsageUpdated {
+                    usage: usage(30, 5),
+                },
+                FakeProvider::ev_ready("c1", "echo", json!({})),
+                FakeProvider::ev_ended(StopReason::ToolCall),
+            ]);
+        let loop_ = fallback_loop(provider);
+        let mut request = fallback_request(
+            catalog(vec![FakeTool::new("echo")]),
+            vec!["alt-model".to_string()],
+        );
+        request.limits = Limits {
+            max_cost_micros: Some(40),
+            ..Limits::default()
+        };
+        request.pricing = pricing;
+        let events = loop_
+            .run(request, tokio_util::sync::CancellationToken::new())
+            .collect::<Vec<_>>()
+            .await;
+
+        assert_eq!(fallback_events(&events).len(), 1, "one switch: {events:?}");
+        match events.last().map(|event| &event.kind) {
+            Some(RunEventKind::RunFailed { error }) => {
+                assert_eq!(error.code(), ErrorCode::BudgetExceeded);
+                assert_eq!(error.detail().unwrap()["cap"], "max_cost_micros");
+                assert_eq!(
+                    error.detail().unwrap()["used"],
+                    40,
+                    "cost at the switched model's rates"
+                );
+            }
+            other => panic!("expected a budget terminal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_mid_stream_provider_error_does_not_fall_back() {
+        use crate::domain::event::PROVIDER_ERROR_STOP_REASON;
+
+        let provider = ScriptedProvider::new().turn(vec![
+            FakeProvider::ev_text("partial"),
+            ProviderEvent::RunEnded {
+                stop_reason: StopReason::Other(PROVIDER_ERROR_STOP_REASON.to_string()),
+                provider_details: json!({ "reason": "provider_stream" }),
+            },
+        ]);
+        let loop_ = fallback_loop(provider);
+        let events = loop_
+            .run(
+                fallback_request(ToolCatalog::new(), vec!["alt-model".to_string()]),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .collect::<Vec<_>>()
+            .await;
+
+        assert!(
+            fallback_events(&events).is_empty(),
+            "a mid-stream in-band provider error keeps the internal terminal: {events:?}"
+        );
+        match events.last().map(|event| &event.kind) {
+            Some(RunEventKind::RunFailed { error }) => {
+                assert_eq!(error.code(), ErrorCode::Internal);
+            }
+            other => panic!("expected an internal terminal, got {other:?}"),
+        }
     }
 }

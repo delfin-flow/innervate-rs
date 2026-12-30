@@ -31,6 +31,11 @@ provider = "demo"
 # When provider = "genai", name the model id; e.g. an OpenRouter free model:
 # provider_model_id = "open_router::<vendor>/<model>:free"
 
+# The ordered model fallback chain (D33): when a provider turn fails before any
+# answer, the run advances to the next model and retries the same turn. Complete
+# model ids, no duplicates, never the primary model:
+# provider_fallback_models = ["open_router::<vendor>/<alt-model>:free"]
+
 # A local model server instead of the vendor default (Ollama, llama.cpp, vLLM, LM Studio):
 # provider_base_url = "http://127.0.0.1:11434/v1"
 

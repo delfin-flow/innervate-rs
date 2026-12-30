@@ -493,6 +493,7 @@ mod tests {
                     provider: None,
                     effort: None,
                     session_id: None,
+                    fallback_models: Vec::new(),
                 },
                 CancellationToken::new(),
             )

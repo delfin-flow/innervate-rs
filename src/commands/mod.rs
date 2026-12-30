@@ -118,6 +118,11 @@ impl SelectionArgs {
 /// the file's whole block for that option.
 #[derive(clap::Args, Clone, Debug, Default)]
 pub struct ConfigArgs {
+    /// The ordered model fallback chain (`provider_fallback_models`, D33). Repeated flags
+    /// replace the file's whole list.
+    #[arg(long = "fallback-model", value_name = "MODEL")]
+    pub fallback_model: Vec<String>,
+
     /// A local model server base URL (`provider_base_url`).
     #[arg(long = "provider-base-url", value_name = "URL")]
     pub provider_base_url: Option<String>,
@@ -193,6 +198,9 @@ pub struct ConfigArgs {
 impl ConfigArgs {
     /// The first set mirror flag, for a usage diagnostic.
     pub fn first_flag(&self) -> Option<String> {
+        if !self.fallback_model.is_empty() {
+            return Some("--fallback-model".to_string());
+        }
         if self.provider_base_url.is_some() {
             return Some("--provider-base-url".to_string());
         }
@@ -286,8 +294,14 @@ impl ConfigArgs {
         } else {
             Some(build_experts(&self.expert)?)
         };
+        let fallback_models = if self.fallback_model.is_empty() {
+            None
+        } else {
+            Some(self.fallback_model.clone())
+        };
         Ok(ConfigOverrides {
             provider_model_id: selection.model.clone(),
+            fallback_models,
             provider_base_url: self.provider_base_url.clone(),
             provider,
             provider_effort: selection.effort,
@@ -596,6 +610,11 @@ pub struct RunArgs {
     /// Prompt as a single flag value.
     #[arg(long = "prompt", value_name = "TEXT")]
     pub prompt_text: Option<String>,
+
+    /// The model fallback chain for this run (per-run override, D33; forwarded as
+    /// `runs.start.fallback_models`).
+    #[arg(long = "fallback-model", value_name = "MODEL")]
+    pub fallback_model: Vec<String>,
 
     /// Never prompt for an approval: a call the policy gates fails the run closed (exit 6).
     #[arg(long)]

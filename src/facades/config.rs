@@ -105,6 +105,7 @@ impl FileConfig {
                 let file_mcp_servers = parse_mcp_servers(&raw.mcp_server)?;
                 let file_overrides = ConfigOverrides {
                     provider_model_id: raw.provider_model_id,
+                    fallback_models: raw.provider_fallback_models,
                     provider_base_url: raw.provider_base_url,
                     provider: raw.provider,
                     provider_effort: raw.provider_effort,
@@ -293,6 +294,8 @@ fn config_error(message: String) -> Error {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     provider_model_id: Option<String>,
+    /// The ordered model fallback chain (D33), complete model ids like `provider_model_id`.
+    provider_fallback_models: Option<Vec<String>>,
     /// A local model server instead of the vendor default (`genai` honours it).
     provider_base_url: Option<String>,
     provider: Option<ProviderSelection>,

@@ -103,6 +103,7 @@ pub async fn run(
                         non_interactive: false,
                         auto_approve: false,
                         session: cli_session,
+                        fallback_model: Vec::new(),
                         selection,
                     },
                 )
@@ -216,6 +217,7 @@ async fn run_prompt(json_mode: bool, args: RunArgs) -> Result<Exit, CliError> {
             args.selection.provider.as_deref(),
             args.selection.effort,
             args.session.as_deref(),
+            &args.fallback_model,
         )
         .await
         .map_err(CliError::from)
@@ -393,6 +395,9 @@ fn summarise(entry: &SessionEntry) -> String {
         }
         SessionEntryKind::ProviderLimited { reason, wait_ms } => {
             format!("{reason}: wait {wait_ms} ms")
+        }
+        SessionEntryKind::ProviderFallback { from, to, reason } => {
+            format!("{from} -> {to} ({reason})")
         }
         SessionEntryKind::SpendLimit {
             cap, limit, used, ..

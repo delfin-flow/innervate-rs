@@ -56,6 +56,14 @@ pub enum SessionEntryKind {
         reason: String,
         wait_ms: u64,
     },
+    /// A provider-turn failure advanced the run to the next model in the chain (D33): the
+    /// failing model, the next model, and the reason. Recorded so replay shows which model
+    /// actually answered after a dead one.
+    ProviderFallback {
+        from: String,
+        to: String,
+        reason: String,
+    },
     /// The spent host-side spend cap that ended the run (D24/S9): which cap, its limit, the
     /// usage against it, and the run's usage totals.
     SpendLimit {
@@ -88,6 +96,7 @@ impl SessionEntryKind {
             SessionEntryKind::ApprovalResolved { .. } => "approval_resolved",
             SessionEntryKind::ToolResult(_) => "tool_result",
             SessionEntryKind::ProviderLimited { .. } => "provider_limited",
+            SessionEntryKind::ProviderFallback { .. } => "provider_fallback",
             SessionEntryKind::SpendLimit { .. } => "spend_limit",
             SessionEntryKind::Outcome { .. } => "outcome",
         }
@@ -232,6 +241,11 @@ mod tests {
             SessionEntryKind::ProviderLimited {
                 reason: "rate_limited".to_string(),
                 wait_ms: 1000,
+            },
+            SessionEntryKind::ProviderFallback {
+                from: "openai::test-model".to_string(),
+                to: "openai::alt-model".to_string(),
+                reason: "rate_limited".to_string(),
             },
             SessionEntryKind::SpendLimit {
                 cap: "max_total_tokens".to_string(),

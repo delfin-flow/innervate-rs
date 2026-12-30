@@ -84,6 +84,10 @@ pub struct RunRequest {
     /// Per-run reasoning effort override (D29); `None` = no effort sent (provider default),
     /// unless a host folds its config default into the request.
     pub effort: Option<Effort>,
+    /// The ordered model fallback chain (D33): when a provider turn fails before any neutral
+    /// event, the loop advances to the next model here and retries the same turn. Empty = no
+    /// fallback. Model ids only; the chain stays on the boot adapter's provider.
+    pub fallback_models: Vec<String>,
     /// Named conversation session (D30). `Some(id)` continues the stored transcript of `id`
     /// and saves the extended transcript on a clean finish; `None` = a stateless run.
     pub session_id: Option<String>,

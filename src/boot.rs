@@ -390,6 +390,7 @@ fn bootstrap_impl(
             modules: Arc::clone(&status),
             diagnostics: Arc::clone(&diagnostics),
             provider_effort: config.provider_effort,
+            provider_fallback_models: config.provider_fallback_models.clone(),
         });
         app::register(runtime);
     }

@@ -93,6 +93,11 @@ impl Default for Limits {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     pub provider_model_id: Option<String>,
+    /// The ordered model fallback chain (D33): when a provider turn fails before any neutral
+    /// event, the loop advances to the next model here and retries the same turn. Complete
+    /// genai model ids (namespace included), like `provider_model_id`; empty by default.
+    #[serde(default)]
+    pub provider_fallback_models: Vec<String>,
     /// The provider's base URL when it is not the vendor default (a local model server:
     /// Ollama, llama.cpp, vLLM, LM Studio). Honoured by the `genai` adapter; `None` = the
     /// adapter's own default endpoint.
@@ -121,6 +126,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             provider_model_id: None,
+            provider_fallback_models: Vec::new(),
             provider_base_url: None,
             provider: ProviderSelection::Demo,
             provider_effort: None,
@@ -148,6 +154,9 @@ pub enum ConfigLayer {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfigOverrides {
     pub provider_model_id: Option<String>,
+    /// The model fallback chain (D33). `None` = "this layer does not set it"; `Some(list)`
+    /// replaces the lower layer's whole chain.
+    pub fallback_models: Option<Vec<String>>,
     pub provider_base_url: Option<String>,
     pub provider: Option<ProviderSelection>,
     pub provider_effort: Option<Effort>,
@@ -183,6 +192,7 @@ impl AppConfig {
         ordered.sort_by_key(|(layer, _)| *layer);
 
         let mut provider_model_id = None;
+        let mut fallback_models = None;
         let mut provider_base_url = None;
         let mut provider = None;
         let mut provider_effort = None;
@@ -208,6 +218,9 @@ impl AppConfig {
         for (_, overrides) in ordered {
             if provider_model_id.is_none() {
                 provider_model_id = overrides.provider_model_id.clone();
+            }
+            if fallback_models.is_none() {
+                fallback_models = overrides.fallback_models.clone();
             }
             if provider_base_url.is_none() {
                 provider_base_url = overrides.provider_base_url.clone();
@@ -277,6 +290,7 @@ impl AppConfig {
         let defaults = Limits::default();
         AppConfig {
             provider_model_id,
+            provider_fallback_models: fallback_models.unwrap_or_default(),
             provider_base_url,
             provider: provider.unwrap_or_default(),
             provider_effort,
@@ -336,12 +350,48 @@ impl AppConfig {
                 "max_outstanding_calls must be at least 1".to_string(),
             ));
         }
+        self.validate_fallback_models()?;
         self.validate_pricing()?;
         Ok(())
     }
 
-    /// D24 startup completeness check: when `max_cost_micros` is set, every model the config
-    /// can call (the boot model and each configured expert) must have a pricing entry.
+    /// D33 chain consistency: entries are non-empty, unique, never the primary model, and a
+    /// non-empty chain is refused with `provider = "demo"` (the demo provider ignores model ids).
+    pub fn validate_fallback_models(&self) -> Result<(), Error> {
+        if self.provider_fallback_models.is_empty() {
+            return Ok(());
+        }
+        if self.provider == ProviderSelection::Demo {
+            return Err(config_error(
+                "provider = \"demo\" refuses provider_fallback_models (the demo provider \
+                 ignores a model id)"
+                    .to_string(),
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for model in &self.provider_fallback_models {
+            if model.trim().is_empty() {
+                return Err(config_error(
+                    "provider_fallback_models: entries must be non-empty".to_string(),
+                ));
+            }
+            if !seen.insert(model) {
+                return Err(config_error(format!(
+                    "provider_fallback_models: duplicate entry `{model}`"
+                )));
+            }
+            if Some(model.as_str()) == self.provider_model_id.as_deref() {
+                return Err(config_error(format!(
+                    "provider_fallback_models: `{model}` repeats the primary model"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// D24/D33 startup completeness check: when `max_cost_micros` is set, every model the config
+    /// can call (the boot model, each chain model and each configured expert) must have a
+    /// pricing entry.
     pub fn validate_pricing(&self) -> Result<(), Error> {
         let Some(limit) = self.limits.max_cost_micros else {
             return Ok(());
@@ -355,6 +405,9 @@ impl AppConfig {
             models.push((boot_provider.to_string(), model.clone()));
         } else if self.provider == ProviderSelection::Demo {
             models.push(("demo".to_string(), "demo-model".to_string()));
+        }
+        for model in &self.provider_fallback_models {
+            models.push((boot_provider.to_string(), model.clone()));
         }
         for expert in &self.experts {
             models.push((
@@ -567,5 +620,114 @@ mod tests {
             ..AppConfig::default()
         };
         cfg.validate().expect("genai with a model is consistent");
+    }
+
+    #[test]
+    fn a_valid_fallback_chain_passes_validate() {
+        let cfg = AppConfig {
+            provider: ProviderSelection::Genai,
+            provider_model_id: Some("openai::x".into()),
+            provider_fallback_models: vec!["openai::y".into(), "openai::z".into()],
+            ..AppConfig::default()
+        };
+        cfg.validate()
+            .expect("a distinct non-empty chain is consistent");
+    }
+
+    #[test]
+    fn a_duplicate_fallback_entry_is_refused() {
+        let cfg = AppConfig {
+            provider: ProviderSelection::Genai,
+            provider_model_id: Some("openai::x".into()),
+            provider_fallback_models: vec!["openai::y".into(), "openai::y".into()],
+            ..AppConfig::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert_eq!(err.detail().unwrap()["kind"], "config");
+        assert!(err.detail().unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("openai::y"));
+    }
+
+    #[test]
+    fn a_fallback_entry_repeating_the_primary_is_refused() {
+        let cfg = AppConfig {
+            provider: ProviderSelection::Genai,
+            provider_model_id: Some("openai::x".into()),
+            provider_fallback_models: vec!["openai::x".into()],
+            ..AppConfig::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert!(err.detail().unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("openai::x"));
+    }
+
+    #[test]
+    fn an_empty_fallback_entry_is_refused() {
+        let cfg = AppConfig {
+            provider: ProviderSelection::Genai,
+            provider_model_id: Some("openai::x".into()),
+            provider_fallback_models: vec!["".into()],
+            ..AppConfig::default()
+        };
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn a_non_empty_chain_with_demo_is_refused() {
+        let cfg = AppConfig {
+            provider: ProviderSelection::Demo,
+            provider_fallback_models: vec!["openai::y".into()],
+            ..AppConfig::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert!(err.detail().unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("fallback"));
+    }
+
+    #[test]
+    fn pricing_requires_an_entry_for_every_fallback_model_under_a_cost_cap() {
+        let mut cfg = AppConfig {
+            provider: ProviderSelection::Genai,
+            provider_model_id: Some("openai::x".into()),
+            provider_fallback_models: vec!["openai::y".into()],
+            limits: Limits {
+                max_cost_micros: Some(100),
+                ..Limits::default()
+            },
+            ..AppConfig::default()
+        };
+        cfg.pricing.insert(
+            "genai",
+            "openai::x",
+            crate::domain::pricing::PriceRates {
+                input: 1_000_000,
+                output: 2_000_000,
+                cache_read: 0,
+                cache_write: 0,
+            },
+        );
+        let err = cfg.validate().unwrap_err();
+        assert!(err.detail().unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("openai::y"));
+
+        cfg.pricing.insert(
+            "genai",
+            "openai::y",
+            crate::domain::pricing::PriceRates {
+                input: 500_000,
+                output: 1_000_000,
+                cache_read: 0,
+                cache_write: 0,
+            },
+        );
+        cfg.validate().expect("a fully priced chain validates");
     }
 }

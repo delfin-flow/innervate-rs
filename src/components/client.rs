@@ -251,6 +251,7 @@ impl Client {
         provider: Option<&str>,
         effort: Option<Effort>,
         session_id: Option<&str>,
+        fallback_models: &[String],
     ) -> Result<Exit, ClientError> {
         let mode = mode.resolve(std::io::stdin().is_terminal());
         let mut standing: Vec<StandingApproval> = Vec::new();
@@ -270,6 +271,10 @@ impl Client {
         // D30: additive optional session id; absent stays absent.
         if let Some(session_id) = session_id {
             params.insert("session_id".to_string(), json!(session_id));
+        }
+        // D33: additive optional fallback chain; absent stays absent.
+        if !fallback_models.is_empty() {
+            params.insert("fallback_models".to_string(), json!(fallback_models));
         }
         self.send(Envelope::request(
             id,
@@ -409,6 +414,9 @@ pub(crate) fn render_human(kind: &RunEventKind) {
         RunEventKind::UsageUpdated { .. } => {}
         RunEventKind::ProviderLimited { reason, wait_ms } => {
             eprintln!("innervate: provider limited ({reason}); waiting {wait_ms} ms");
+        }
+        RunEventKind::ProviderFallback { from, to, reason } => {
+            eprintln!("innervate: provider fallback: {from} -> {to} ({reason})");
         }
         RunEventKind::RunFinished { .. } => {}
         RunEventKind::RunFailed { error } => {

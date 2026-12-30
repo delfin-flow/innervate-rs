@@ -89,6 +89,7 @@ async fn run_call(
         provider: None,
         effort: None,
         session_id: None,
+        fallback_models: Vec::new(),
     };
     loop_
         .run(request, CancellationToken::new())
@@ -362,6 +363,7 @@ async fn cancelling_a_run_reaps_the_grandchild() {
         provider: None,
         effort: None,
         session_id: None,
+        fallback_models: Vec::new(),
     };
 
     let cancel = CancellationToken::new();

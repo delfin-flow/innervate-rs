@@ -35,6 +35,7 @@ fn request(tools: ToolCatalog) -> RunRequest {
         provider: None,
         effort: None,
         session_id: None,
+        fallback_models: Vec::new(),
     }
 }
 

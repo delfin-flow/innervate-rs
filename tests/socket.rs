@@ -118,6 +118,7 @@ async fn socket_path_replays_the_in_process_suite() {
         modules: Arc::new(innervate_rs::components::containment::ModuleStatus::new()),
         diagnostics: Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
         provider_effort: None,
+        provider_fallback_models: Vec::new(),
     }));
 
     let listener = UnixListener::bind(&socket_path).expect("bind");
