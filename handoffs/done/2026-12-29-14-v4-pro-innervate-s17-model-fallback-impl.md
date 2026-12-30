@@ -1,6 +1,6 @@
 # S17 — Model fallback chain (D33)
 
-Status: open
+Status: done
 Date: 2026-12-29
 Model: v4-pro
 Agent/Skill: developer
@@ -82,3 +82,30 @@ tests are committed; stop and report rather than widening if a source surface fi
 2. Make both red suites green; add the owning-module tests; run the full gate and the feature
    builds.
 3. Commit `feat(provider): model fallback chain — retry the turn on the next model (S17, D33)`.
+
+## Result
+
+Implemented D33 end to end: `provider_fallback_models` config (`AppConfig` + strict `RawConfig` +
+`ConfigOverrides.fallback_models`), the repeatable `--fallback-model` mirror on
+`start`/`-p`/`config validate` (replaces the file list) and per-run override on `run` (forwarded as
+`runs.start.fallback_models`), and `RunRequest.fallback_models` across every constructor. The loop
+now tracks the current model; a pre-event provider-turn failure (the `Provider::stream` `Err` path)
+advances to the next chain model and retries the same turn immediately — no wait, no retry-budget
+spend, `turns` untouched — emitting `RunEventKind::ProviderFallback { from, to, reason }` and a
+`SessionEntryKind::ProviderFallback` entry (`reason` = the D23 limit reason, else `provider_error`);
+the D23 wait/terminal applies only on the last model. Usage pricing and expert `$meta` defaults
+follow the switched model. Validation refuses empty/duplicate/primary-repeating entries and a
+non-empty chain with `provider = "demo"` (exit 3 naming the model), and `validate_pricing` requires
+a price entry for every chain model under `max_cost_micros`. Human rendering and replay summarise
+the switch; the session round-trip fixtures include the entry; the `config init` template and
+`docs/reference.md` document the option, flag, param and semantics.
+
+Both red suites are green (13 TS tests: 5 provider + 8 config), plus 13 owning-module Rust tests
+(6 `domain::config`, 7 `components::run_loop`) and the session-entry round-trip fixture.
+
+Gates green: `just check` (342 Rust tests), `just integration` (35 files / 190 tests),
+`cargo build --locked`, `cargo test --no-default-features`, `cargo test --locked
+--no-default-features`, hygiene and panic-free.
+
+Output: committed in `/development/innervate` as `9dd4041`
+(`feat(provider): model fallback chain — retry the turn on the next model (S17, D33)`).
