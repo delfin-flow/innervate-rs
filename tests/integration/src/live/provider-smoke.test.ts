@@ -70,6 +70,17 @@ function transcriptOf(events: Array<Record<string, any>>): string {
     .join("");
 }
 
+/**
+ * The free tier's upstream pool rate-limits intermittently (HTTP 429). Grant a bounded retry
+ * budget so the run waits the provider out instead of failing `provider_limited` immediately
+ * (D23/D31). Override with INNERVATE_LIVE_RETRY_BUDGET_MS (0 disables the wait).
+ */
+function retryBudgetMs(): number {
+  const raw = process.env.INNERVATE_LIVE_RETRY_BUDGET_MS?.trim();
+  const parsed = raw ? Number(raw) : Number.NaN;
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : 60_000;
+}
+
 function providerModelId(): string {
   return PROVIDER_MODEL_ID;
 }
@@ -79,6 +90,7 @@ function tomlString(value: string): string {
 }
 
 async function writeLiveSandbox(dir: string, limits: Record<string, number>): Promise<string> {
+  const effectiveLimits = { provider_retry_budget_ms: retryBudgetMs(), ...limits };
   for (const subdir of [".home", ".tmp", "state"]) {
     await mkdir(path.join(dir, subdir), { recursive: true });
   }
@@ -113,7 +125,7 @@ async function writeLiveSandbox(dir: string, limits: Record<string, number>): Pr
     'confinement = "off"',
     "",
     "[limits]",
-    ...Object.entries(limits).map(([key, value]) => `${key} = ${value}`),
+    ...Object.entries(effectiveLimits).map(([key, value]) => `${key} = ${value}`),
     "",
     `[pricing.${tomlString("genai")}.${tomlString(modelId)}]`,
     `input = ${RATES.input}`,

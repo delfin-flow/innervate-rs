@@ -33,7 +33,7 @@ crate or a small CLI/daemon.
 
 **In production use.** The v1 engine surface is complete; innervate runs in internal tools and real production
 workflows. Version 0.1.0, API evolving, Linux/Unix only. Gate: fmt, clippy `-D warnings`, **329 Rust tests**,
-**177 black-box integration tests** (CI), panic-free scan and hygiene guard; `just live` exercises a real OpenRouter
+**177 black-box integration tests** (CI), panic-free scan and hygiene guard; `just integration-live` exercises a real OpenRouter
 endpoint when a key is present.
 
 ## Quick start
@@ -77,4 +77,4 @@ innervate -p --provider genai --model open_router::<vendor>/<model>:free \
 ```
 
 Read next: [`docs/proposal.md`](docs/proposal.md) · [`docs/reference.md`](docs/reference.md) · [`docs/decisions.md`](docs/decisions.md) ·
-[`roadmap/ROADMAP.md`](roadmap/ROADMAP.md) · [`docs/use-cases.md`](docs/use-cases.md) · [`AGENTS.md`](AGENTS.md); dev: `just check`, `just integration`, `just live`.
+[`roadmap/ROADMAP.md`](roadmap/ROADMAP.md) · [`docs/use-cases.md`](docs/use-cases.md) · [`AGENTS.md`](AGENTS.md); dev: `just check`, `just integration`, `just integration-live`.

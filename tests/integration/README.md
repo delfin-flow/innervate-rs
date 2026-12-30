@@ -25,11 +25,13 @@ From the repository root, `just integration` builds the binary once and runs thi
 
 ### Opt-in live provider smoke
 
-`just live` runs the S12 smoke against a real OpenRouter `:free` model through the D25 one-shot:
+`just integration-live` (alias `just live`) runs the S12 smoke against a real OpenRouter `:free` model through the D25 one-shot:
 happy path with real usage counters, plus token and cost spend caps over a real tool-call turn.
 It requires `INNERVATE_PROVIDER_KEY`; without it the recipe prints
 `live smoke skipped: INNERVATE_PROVIDER_KEY not set` and exits 0. `INNERVATE_LIVE_MODEL` selects
-another `:free` model (default `google/gemma-4-26b-a4b-it:free`). The suite lives in
+another `:free` model (default `google/gemma-4-26b-a4b-it:free`). `INNERVATE_LIVE_RETRY_BUDGET_MS`
+sets the bounded retry budget for upstream rate limits (default 60 s; 0 = fail on the first 429) —
+the free pool's shared upstream intermittently returns 429. The suite lives in
 `src/live/` under `vitest.live.config.ts` and is excluded from the default config, so it never
 runs in `just integration` or CI (R30).
 

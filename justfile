@@ -83,7 +83,7 @@ integration-llm: build-integration
 
 # Opt-in live provider smoke against a real OpenRouter :free model (S12) — never part of
 # `check`, `integration`, or CI (R30). Skips cleanly (exit 0) when the credential is unset.
-live:
+integration-live:
     #!/usr/bin/env bash
     set -euo pipefail
     if [ -z "${INNERVATE_PROVIDER_KEY:-}" ]; then
@@ -93,3 +93,6 @@ live:
     just build-integration
     INNERVATE_PROVIDER_BIN="$(pwd)/target/debug/innervate" \
     pnpm --dir tests/integration vitest run --config vitest.live.config.ts
+
+# Back-compat alias: the opt-in smoke was first called `live`.
+alias live := integration-live
