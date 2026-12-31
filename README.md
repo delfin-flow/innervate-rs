@@ -30,7 +30,7 @@ an agent framework, chat UI or model proxy — the control plane an agentic appl
 
 ## Status
 
-**In production use — v0.1.0, the first production release.** Gate: fmt, clippy `-D warnings`, **344 Rust tests**,
+**In production use — v0.1.1.** Gate: fmt, clippy `-D warnings`, **344 Rust tests**,
 **192 black-box integration tests** (CI), panic-free scan and hygiene guard. Release builds: Linux `x86_64` and
 `aarch64` (Raspberry Pi 4 / Debian arm64); the crate publishes to crates.io. Windows and macOS are **not** built — the
 transport, supervisor and confinement layers are Unix/Linux-specific and need real portability work, not just a target triple.

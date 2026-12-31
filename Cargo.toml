@@ -1,6 +1,6 @@
 [package]
 name = "innervate-rs"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.85"
 description = "A Rust agent harness for native agentic applications: a provider-neutral model/tool run loop over the host's own typed capability registry."
@@ -9,8 +9,20 @@ repository = "https://github.com/delfin-flow/innervate-rs"
 keywords = ["llm", "agents", "tool-use", "policy", "mcp"]
 categories = ["development-tools", "asynchronous"]
 readme = "README.md"
-# Never ship local session notes, the roadmap, or CI/dev plumbing in the published crate.
-exclude = ["tests/integration", "handoffs", "roadmap", "justfile", ".github"]
+# The published crate carries the engine, README, LICENSE and Cargo files only: no local session
+# notes (`handoffs/`), roadmap, design docs, tests, CI/dev plumbing or live-test env files.
+exclude = [
+    "handoffs",
+    "roadmap",
+    "docs",
+    "tests",
+    "AGENTS.md",
+    "justfile",
+    ".github",
+    ".gitignore",
+    "integration-live.env.example",
+    "rust-toolchain.toml",
+]
 
 [dependencies]
 # R8: the JigsawFlow DI substrate (thread-safe typed singleton registry).
