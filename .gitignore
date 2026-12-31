@@ -12,3 +12,6 @@
 
 # Local env for `just integration-live` (S12) — holds the provider key; never commit.
 integration-live.env
+
+# Local deep-research folders — `context-private.md` holds private pointers; never commit.
+researches/

@@ -12,6 +12,7 @@ machine, and the fail-closed guarantees stay intact.
 | Understand a decision | `docs/decisions.md` |
 | Read an architecture review / analysis record | `reviews/` (index: `reviews/README.md`) |
 | Find a topic | `docs/index.md` |
+| Market position, needs, go-to-market | `docs/market/INDEX.md` |
 | Current status / next work | `roadmap/ROADMAP.md` |
 | Run the checks | `just --list` |
 

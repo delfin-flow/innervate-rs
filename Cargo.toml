@@ -13,6 +13,7 @@ readme = "README.md"
 # notes (`handoffs/`), roadmap, design docs, tests, CI/dev plumbing or live-test env files.
 exclude = [
     "handoffs",
+    "researches",
     "roadmap",
     "docs",
     "reviews",

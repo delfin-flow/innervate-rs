@@ -90,3 +90,13 @@ that amends any of them.
 | Long conversations and model/effort switching (S14/S15) | `## 2. Long conversations and per-run model/effort switching` |
 | A containerised agent service (docker + innervate) | `## 3. A containerised agent service (docker + innervate)` |
 | Other candidate directions | `## 4. Other candidate directions (recorded, not committed)` |
+
+## market/
+
+Entry map for the market knowledge base (positioning, needs, go-to-market). Index: `market/INDEX.md`.
+
+| Topic | File |
+|---|---|
+| Market snapshot (2026-12-31), where innervate fits, assessment of the external answer | `market/landscape.md` |
+| Market-signalled requirements → ranked additions with verdicts | `market/needs.md` |
+| Positioning, proof points, first demo, channels, outreach, success measures | `market/go-to-market.md` |
