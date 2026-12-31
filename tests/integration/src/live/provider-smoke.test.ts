@@ -8,9 +8,9 @@
 //!
 //! Everything provider-specific comes from the environment (see `integration-live.env.example`):
 //! `INNERVATE_PROVIDER_KEY`, `INNERVATE_LIVE_MODEL` (full `<adapter>::<model>` id, e.g.
-//! `deepseek::deepseek-chat` or `open_router::deepseek/deepseek-chat`), optional
-//! `INNERVATE_LIVE_BASE_URL` (empty = the adapter's default endpoint) and optional
-//! `INNERVATE_LIVE_RETRY_BUDGET_MS` (default 0).
+//! `deepseek::deepseek-flash` or `open_router::deepseek/deepseek-chat`), optional
+//! `INNERVATE_LIVE_EFFORT`, optional `INNERVATE_LIVE_BASE_URL` (empty = the adapter's default
+//! endpoint) and optional `INNERVATE_LIVE_RETRY_BUDGET_MS` (default 0).
 
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -24,6 +24,8 @@ const liveDescribe = liveKey.length > 0 ? describe : describe.skip;
 const MODEL = process.env.INNERVATE_LIVE_MODEL?.trim() ?? "";
 // Empty = omit provider_base_url and let genai use the adapter's default endpoint.
 const BASE_URL = process.env.INNERVATE_LIVE_BASE_URL?.trim() ?? "";
+// Empty = omit provider_effort and let the provider use its own default effort.
+const EFFORT = process.env.INNERVATE_LIVE_EFFORT?.trim() ?? "";
 const HAPPY_PROMPT = "Reply with the single word: ok";
 const TOOL_PROMPT =
   "Use the `fs.read` tool to read `input.txt`, then answer with its contents.";
@@ -80,7 +82,7 @@ function providerModelId(): string {
   if (MODEL.length === 0 || !MODEL.includes("::")) {
     throw new Error(
       "INNERVATE_LIVE_MODEL must be a full genai model id with its adapter namespace " +
-        "(e.g. deepseek::deepseek-chat or open_router::deepseek/deepseek-chat); " +
+        "(e.g. deepseek::deepseek-flash or open_router::deepseek/deepseek-chat); " +
         "set it in integration-live.env (see integration-live.env.example)",
     );
   }
@@ -122,6 +124,7 @@ async function writeLiveSandbox(dir: string, limits: Record<string, number>): Pr
     'provider = "genai"',
     `provider_model_id = ${tomlString(modelId)}`,
     ...(BASE_URL.length > 0 ? [`provider_base_url = ${tomlString(BASE_URL)}`] : []),
+    ...(EFFORT.length > 0 ? [`provider_effort = ${tomlString(EFFORT)}`] : []),
     `policy_profile_path = ${tomlString(policyPath)}`,
     'session_store = "memory"',
     'confinement = "off"',

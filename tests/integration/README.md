@@ -34,7 +34,8 @@ from the shell:
 | Var | Meaning |
 |---|---|
 | `INNERVATE_PROVIDER_KEY` | provider API key (handed to the binary as the same env var) |
-| `INNERVATE_LIVE_MODEL` | full genai model id with adapter namespace, e.g. `deepseek::deepseek-chat` or `open_router::deepseek/deepseek-chat` |
+| `INNERVATE_LIVE_MODEL` | full genai model id with adapter namespace, e.g. `deepseek::deepseek-flash` or `open_router::deepseek/deepseek-chat` |
+| `INNERVATE_LIVE_EFFORT` | optional `provider_effort` (off/minimal/low/medium/high/xhigh/max); empty = provider default |
 | `INNERVATE_LIVE_BASE_URL` | optional endpoint override; empty = the adapter's default endpoint |
 | `INNERVATE_LIVE_RETRY_BUDGET_MS` | bounded wait for a recoverable provider limit (default 0 = fail at once) |
 
