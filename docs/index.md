@@ -64,6 +64,7 @@ that amends any of them.
 | D31 | `config init`/`config validate`; every config option has a CLI mirror (CLI > env > file > default); config consistency rules |
 | D32 | the CLI build always includes the real provider adapter (`cli` implies `provider-genai`; library default stays engine-only) |
 | D33 | model fallback chain: a pre-event provider-turn failure moves the run to the next model (event + session entry, retry budget only on the last model) |
+| D34 | real-provider config is explicit: `provider_base_url` required for genai, empty strings are config errors, live env has no implicit defaults |
 
 ## reference.md
 

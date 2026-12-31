@@ -47,7 +47,7 @@ a CLI mirror for every config option (CLI > env > file > default, D31) and the `
 next model and retrying the same turn (no wait, retry budget only on the last model), with a
 `provider_fallback` event + session entry and pricing completeness for every chain model.
 
-The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **342 Rust tests** with
+The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **344 Rust tests** with
 `cli,demo,mcp`), `just panic-free`, and `just integration` (TypeScript, 35 files / **190 tests**;
 the opt-in live suite is excluded).
 
@@ -137,7 +137,7 @@ The S17 note (`…-14-v4-pro-innervate-s17-model-fallback-impl`) is delivered; n
 ## Test coverage
 
 `tests/integration` (pnpm + Vitest, black-box against the built binary) now covers every capability
-family end to end — **35 files / 190 tests**: cli, daemon lifecycle, run/streaming, protocol,
+family end to end — **35 files / 192 tests**: cli, daemon lifecycle, run/streaming, protocol,
 protocol edges (truncated body, unknown method, attach beyond the end, seq contiguity, concurrent
 runs, frame boundary), approvals, fs, process/reaping, subprocess rlimits, `tools --policy-profile`,
 budgets and deadlines, experts, tools over the daemon, cancellation semantics, session depth (replay with tool

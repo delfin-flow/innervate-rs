@@ -42,6 +42,7 @@ describe("model fallback chain configuration (D33)", () => {
         [
           'provider = "genai"',
           'provider_model_id = "openai::x"',
+          'provider_base_url = "https://openrouter.ai/api/v1/"',
           'provider_fallback_models = ["openai::y", "openai::z"]',
         ].join("\n"),
       );
@@ -57,6 +58,7 @@ describe("model fallback chain configuration (D33)", () => {
         [
           'provider = "genai"',
           'provider_model_id = "openai::x"',
+          'provider_base_url = "https://openrouter.ai/api/v1/"',
           'provider_fallback_models = ["openai::y", "openai::y"]',
         ].join("\n"),
       );
@@ -75,6 +77,7 @@ describe("model fallback chain configuration (D33)", () => {
         [
           'provider = "genai"',
           'provider_model_id = "openai::x"',
+          'provider_base_url = "https://openrouter.ai/api/v1/"',
           'provider_fallback_models = ["openai::x"]',
         ].join("\n"),
       );
@@ -93,6 +96,7 @@ describe("model fallback chain configuration (D33)", () => {
         [
           'provider = "genai"',
           'provider_model_id = "openai::x"',
+          'provider_base_url = "https://openrouter.ai/api/v1/"',
           'provider_fallback_models = [""]',
         ].join("\n"),
       );
@@ -119,6 +123,7 @@ describe("model fallback chain configuration (D33)", () => {
       const base = [
         'provider = "genai"',
         'provider_model_id = "openai::x"',
+        'provider_base_url = "https://openrouter.ai/api/v1/"',
         'provider_fallback_models = ["openai::y"]',
         "[limits]",
         "max_cost_micros = 100",
@@ -143,7 +148,10 @@ describe("model fallback chain configuration (D33)", () => {
 
   it("accepts the repeatable --fallback-model mirror and refuses duplicates (exit 3)", async () => {
     await withTestEnv(async (env) => {
-      const path = await writeConfig(env.dir, 'provider = "genai"\nprovider_model_id = "openai::x"\n');
+      const path = await writeConfig(
+        env.dir,
+        'provider = "genai"\nprovider_model_id = "openai::x"\nprovider_base_url = "https://openrouter.ai/api/v1/"\n',
+      );
       const ok = withoutProviderKey(() =>
         runCli(
           [

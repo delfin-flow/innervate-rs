@@ -167,8 +167,11 @@ path given with `--config`. Precedence is CLI flag > env > file > default. Crede
 in the file (R21): a real provider's key is read from the environment (`INNERVATE_PROVIDER_KEY`) by
 the component that needs it.
 
-**Consistency (D31).** `start` and `config validate` refuse a config that `start` could not boot
-with: `provider = "genai"` without `provider_model_id` (no silent demo fallback),
+**Consistency (D31/D34).** `start` and `config validate` refuse a config that `start` could not
+boot with: `provider = "genai"` without `provider_model_id` (no silent demo fallback) or without
+`provider_base_url` (the endpoint is explicit — there is no implicit adapter default), a
+present-but-empty string setting (`provider_base_url = ""`, `policy_profile_path = ""`, an empty
+fallback entry) — empty is an error, never "not set" —
 `provider = "demo"` with a `provider_model_id`, an empty/duplicate/primary-repeating entry in
 `provider_fallback_models`, a non-empty `provider_fallback_models` with `provider = "demo"`,
 `max_outstanding_calls = 0`, a pricing gap for a model when `max_cost_micros` is set, a
@@ -188,7 +191,7 @@ Both honour `--json` (the standard result envelope; validate carries `{valid, pa
 provider = "demo"                    # "demo" (default) or "genai" (needs the feature, see below)
 provider_model_id = "claude-sonnet"  # a real model id requires INNERVATE_PROVIDER_KEY in the env
 provider_fallback_models = []      # ordered fallback chain (D33): model ids, no duplicates, never the primary
-provider_base_url = "http://127.0.0.1:11434/v1"  # a local model server; INNERVATE_PROVIDER_BASE_URL overrides
+provider_base_url = "https://api.deepseek.com/v1/"  # required when provider = "genai"; INNERVATE_PROVIDER_BASE_URL overrides
 provider_effort = "medium"           # boot default effort: off|minimal|low|medium|high|xhigh|max (D29)
 policy_profile_path = "/path/to/policy.toml"
 session_store = "memory"             # "memory" (default) or "file" — see Session storage (R26)
@@ -261,9 +264,12 @@ Results are committed in the declared order whatever the completion order, so th
 session sequences do not depend on the cap. The default is `4`; `1` keeps execution serial; `0`
 is a configuration error, never a silent choice.
 
-`provider_base_url` points the `genai` adapter at a non-default endpoint — Ollama, llama.cpp,
-vLLM or LM Studio speaking the OpenAI-compatible protocol — while auth and model resolution keep
-their normal behaviour (D20). It is a product setting, not a test hook; the agentic-loop suite in
+`provider_base_url` is the endpoint the `genai` adapter calls: required for `provider = "genai"`
+(D34 — the adapter's built-in vendor endpoint is not an implicit fallback), e.g. OpenRouter
+`https://openrouter.ai/api/v1/`, DeepSeek `https://api.deepseek.com/v1/`, or a local model server
+(Ollama, llama.cpp, vLLM, LM Studio) speaking the OpenAI-compatible protocol; auth and model
+resolution keep their normal behaviour (D20). It is a product setting, not a test hook; the
+agentic-loop suite in
 `tests/integration` uses it to drive the real adapter against a scripted local server.
 
 ### Experts (`[[expert]]`, D10/R31)
@@ -491,7 +497,8 @@ provider_base_url = "https://openrouter.ai/api/v1/"
 
 `provider_model_id` is a genai **model id with its adapter namespace** — `openai::…`,
 `open_router::…`, `deepseek::…`, `anthropic::…` (the namespace selects the wire adapter).
-`provider_base_url` only replaces the endpoint; it does not select the adapter. A model string
+`provider_base_url` is required for `provider = "genai"` (D34); it names the endpoint and does not
+select the adapter. A model string
 without a namespace is routed by genai's name heuristics and, when nothing matches, falls back to
 the **Ollama** adapter — so a bare `vendor/model` against a base URL fails (e.g. 404).
 

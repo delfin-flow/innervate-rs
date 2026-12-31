@@ -6,11 +6,11 @@
 //! (`--json -p`) inside its own temp sandbox and reads the real provider-reported usage; the spend
 //! caps exercise D24 against that usage.
 //!
-//! Everything provider-specific comes from the environment (see `integration-live.env.example`):
-//! `INNERVATE_PROVIDER_KEY`, `INNERVATE_LIVE_MODEL` (full `<adapter>::<model>` id, e.g.
-//! `deepseek::deepseek-flash` or `open_router::deepseek/deepseek-chat`), optional
-//! `INNERVATE_LIVE_EFFORT`, optional `INNERVATE_LIVE_BASE_URL` (empty = the adapter's default
-//! endpoint) and optional `INNERVATE_LIVE_RETRY_BUDGET_MS` (default 0).
+//! Every provider setting is explicit in the environment (see `integration-live.env.example`):
+//! `INNERVATE_PROVIDER_KEY`, `INNERVATE_LIVE_BASE_URL`, `INNERVATE_LIVE_MODEL` (full
+//! `<adapter>::<model>` id) and `INNERVATE_LIVE_EFFORT` are required and always written into the
+//! sandbox config — the suite never relies on a missing setting falling back to an adapter
+//! default. `INNERVATE_LIVE_RETRY_BUDGET_MS` is optional (default 0).
 
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -22,9 +22,7 @@ const liveKey = process.env.INNERVATE_PROVIDER_KEY?.trim() ?? "";
 const liveDescribe = liveKey.length > 0 ? describe : describe.skip;
 
 const MODEL = process.env.INNERVATE_LIVE_MODEL?.trim() ?? "";
-// Empty = omit provider_base_url and let genai use the adapter's default endpoint.
 const BASE_URL = process.env.INNERVATE_LIVE_BASE_URL?.trim() ?? "";
-// Empty = omit provider_effort and let the provider use its own default effort.
 const EFFORT = process.env.INNERVATE_LIVE_EFFORT?.trim() ?? "";
 const HAPPY_PROMPT = "Reply with the single word: ok";
 const TOOL_PROMPT =
@@ -78,11 +76,27 @@ function retryBudgetMs(): number {
   return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : 0;
 }
 
+/** A required live setting: missing/empty is a logged error naming the variable, never a default. */
+function requiredSetting(name: string, value: string, hint: string): string {
+  if (value.length === 0) {
+    throw new Error(
+      `${name} is not set: ${hint} — set it in integration-live.env (see integration-live.env.example)`,
+    );
+  }
+  return value;
+}
+
 function providerModelId(): string {
-  if (MODEL.length === 0 || !MODEL.includes("::")) {
+  requiredSetting(
+    "INNERVATE_LIVE_MODEL",
+    MODEL,
+    "a full genai model id with its adapter namespace, e.g. deepseek::deepseek-flash or " +
+      "open_router::meta-llama/llama-3.1-8b-instruct",
+  );
+  if (!MODEL.includes("::")) {
     throw new Error(
       "INNERVATE_LIVE_MODEL must be a full genai model id with its adapter namespace " +
-        "(e.g. deepseek::deepseek-flash or open_router::deepseek/deepseek-chat); " +
+        "(e.g. deepseek::deepseek-flash or open_router::meta-llama/llama-3.1-8b-instruct); " +
         "set it in integration-live.env (see integration-live.env.example)",
     );
   }
@@ -120,11 +134,17 @@ async function writeLiveSandbox(dir: string, limits: Record<string, number>): Pr
   await mkdir(configDir, { recursive: true });
   const configPath = path.join(configDir, "config.toml");
   const modelId = providerModelId();
+  const baseUrl = requiredSetting("INNERVATE_LIVE_BASE_URL", BASE_URL, "the provider endpoint URL");
+  const effort = requiredSetting(
+    "INNERVATE_LIVE_EFFORT",
+    EFFORT,
+    "a reasoning effort word: off|minimal|low|medium|high|xhigh|max",
+  );
   const config = [
     'provider = "genai"',
     `provider_model_id = ${tomlString(modelId)}`,
-    ...(BASE_URL.length > 0 ? [`provider_base_url = ${tomlString(BASE_URL)}`] : []),
-    ...(EFFORT.length > 0 ? [`provider_effort = ${tomlString(EFFORT)}`] : []),
+    `provider_base_url = ${tomlString(baseUrl)}`,
+    `provider_effort = ${tomlString(effort)}`,
     `policy_profile_path = ${tomlString(policyPath)}`,
     'session_store = "memory"',
     'confinement = "off"',

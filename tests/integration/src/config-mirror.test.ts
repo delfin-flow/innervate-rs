@@ -99,6 +99,8 @@ describe("CLI config mirrors (D31)", () => {
             "genai",
             "--model",
             "open_router::perplexity/x:free",
+            "--provider-base-url",
+            "https://openrouter.ai/api/v1/",
             "--json",
             "-p",
             "TEXT hi",
@@ -293,6 +295,39 @@ describe("CLI config mirrors (D31)", () => {
         { role: "Assistant", text: "one" },
         { role: "User", text: "TEXT two" },
       ]);
+    });
+  });
+
+  it("zero-config -p --provider genai without --provider-base-url is refused (exit 3)", async () => {
+    await withTestEnv(async (env) => {
+      const cleanEnv = await cleanConfigEnv(env);
+      const result = withoutProviderKey(() =>
+        runCli(["--provider", "genai", "--model", "openrouter::x/y", "-p", "TEXT hi"], {
+          env: cleanEnv,
+        }),
+      );
+      expect(result.status, "D34: genai without an explicit endpoint is a config error").toBe(3);
+      expect(result.stderr, "D34: the diagnostic names provider_base_url").toContain("provider_base_url");
+    });
+  });
+
+  it("config validate refuses present-but-empty string settings (exit 3)", async () => {
+    await withTestEnv(async (env) => {
+      const emptyUrl = await writeConfig(
+        env.dir,
+        ['provider = "genai"', 'provider_model_id = "openai::x"', 'provider_base_url = ""'].join("\n"),
+      );
+      const result = runCli(["config", "validate", "--config", emptyUrl], { env: env.env });
+      expect(result.status, "D34: an empty provider_base_url is an error, not 'unset'").toBe(3);
+      expect(result.stderr, "D34: the diagnostic names the field").toContain("provider_base_url");
+
+      const emptyPolicy = await writeConfig(
+        env.dir,
+        ['provider = "demo"', 'policy_profile_path = ""'].join("\n"),
+      );
+      const policyResult = runCli(["config", "validate", "--config", emptyPolicy], { env: env.env });
+      expect(policyResult.status, "D34: an empty policy_profile_path is an error").toBe(3);
+      expect(policyResult.stderr, "D34: the diagnostic names the field").toContain("policy_profile_path");
     });
   });
 });

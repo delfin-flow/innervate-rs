@@ -318,10 +318,20 @@ impl AppConfig {
         }
     }
 
-    /// D31 consistency rules (boot and `config validate`): `provider = "genai"` must name its
-    /// model (no silent demo fallback), `provider = "demo"` refuses a model id (it would be
-    /// ignored), the in-flight cap is at least one, and pricing completeness still holds.
+    /// D31/D34 consistency rules (boot and `config validate`): a present-but-empty string
+    /// setting is an error, `provider = "genai"` must name both its model and its endpoint
+    /// (no silent demo fallback, no implicit adapter endpoint), `provider = "demo"` refuses a
+    /// model id (it would be ignored), the in-flight cap is at least one, and pricing
+    /// completeness holds.
     pub fn validate(&self) -> Result<(), Error> {
+        for (field, value) in [
+            ("provider_base_url", self.provider_base_url.as_deref()),
+            ("policy_profile_path", self.policy_profile_path.as_deref()),
+        ] {
+            if value.is_some_and(|text| text.trim().is_empty()) {
+                return Err(config_error(format!("{field} must not be empty")));
+            }
+        }
         match self.provider {
             ProviderSelection::Genai => {
                 let has_model = self
@@ -332,6 +342,18 @@ impl AppConfig {
                 if !has_model {
                     return Err(config_error(
                         "provider = \"genai\" requires provider_model_id".to_string(),
+                    ));
+                }
+                let has_base_url = self
+                    .provider_base_url
+                    .as_deref()
+                    .map(|url| !url.trim().is_empty())
+                    .unwrap_or(false);
+                if !has_base_url {
+                    return Err(config_error(
+                        "provider = \"genai\" requires provider_base_url (the endpoint is \
+                         explicit host configuration; there is no implicit adapter default)"
+                            .to_string(),
                     ));
                 }
             }
@@ -560,11 +582,14 @@ mod tests {
         assert_eq!(cfg.experts, vec![profile]);
     }
 
+    const TEST_BASE_URL: &str = "https://example.test/v1/";
+
     #[test]
     fn validate_refuses_genai_without_a_model() {
         let cfg = AppConfig {
             provider: ProviderSelection::Genai,
             provider_model_id: None,
+            provider_base_url: Some(TEST_BASE_URL.into()),
             ..AppConfig::default()
         };
         let err = cfg.validate().unwrap_err();
@@ -577,6 +602,7 @@ mod tests {
         let empty = AppConfig {
             provider: ProviderSelection::Genai,
             provider_model_id: Some("  ".into()),
+            provider_base_url: Some(TEST_BASE_URL.into()),
             ..AppConfig::default()
         };
         assert!(
@@ -613,10 +639,51 @@ mod tests {
     }
 
     #[test]
+    fn validate_refuses_genai_without_a_base_url() {
+        let cfg = AppConfig {
+            provider: ProviderSelection::Genai,
+            provider_model_id: Some("open_router::x/y:free".into()),
+            ..AppConfig::default()
+        };
+        let err = cfg.validate().unwrap_err();
+        assert_eq!(err.detail().unwrap()["kind"], "config");
+        assert!(err.detail().unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("provider_base_url"));
+    }
+
+    #[test]
+    fn validate_refuses_present_but_empty_string_settings() {
+        let empty_url = AppConfig {
+            provider: ProviderSelection::Genai,
+            provider_model_id: Some("open_router::x/y:free".into()),
+            provider_base_url: Some("   ".into()),
+            ..AppConfig::default()
+        };
+        let err = empty_url.validate().unwrap_err();
+        assert!(err.detail().unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("provider_base_url"));
+
+        let empty_policy = AppConfig {
+            policy_profile_path: Some("".into()),
+            ..AppConfig::default()
+        };
+        let err = empty_policy.validate().unwrap_err();
+        assert!(err.detail().unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("policy_profile_path"));
+    }
+
+    #[test]
     fn a_valid_genai_config_passes_validate() {
         let cfg = AppConfig {
             provider: ProviderSelection::Genai,
             provider_model_id: Some("open_router::x/y:free".into()),
+            provider_base_url: Some(TEST_BASE_URL.into()),
             ..AppConfig::default()
         };
         cfg.validate().expect("genai with a model is consistent");
@@ -628,6 +695,7 @@ mod tests {
             provider: ProviderSelection::Genai,
             provider_model_id: Some("openai::x".into()),
             provider_fallback_models: vec!["openai::y".into(), "openai::z".into()],
+            provider_base_url: Some(TEST_BASE_URL.into()),
             ..AppConfig::default()
         };
         cfg.validate()
@@ -640,6 +708,7 @@ mod tests {
             provider: ProviderSelection::Genai,
             provider_model_id: Some("openai::x".into()),
             provider_fallback_models: vec!["openai::y".into(), "openai::y".into()],
+            provider_base_url: Some(TEST_BASE_URL.into()),
             ..AppConfig::default()
         };
         let err = cfg.validate().unwrap_err();
@@ -656,6 +725,7 @@ mod tests {
             provider: ProviderSelection::Genai,
             provider_model_id: Some("openai::x".into()),
             provider_fallback_models: vec!["openai::x".into()],
+            provider_base_url: Some(TEST_BASE_URL.into()),
             ..AppConfig::default()
         };
         let err = cfg.validate().unwrap_err();
@@ -671,6 +741,7 @@ mod tests {
             provider: ProviderSelection::Genai,
             provider_model_id: Some("openai::x".into()),
             provider_fallback_models: vec!["".into()],
+            provider_base_url: Some(TEST_BASE_URL.into()),
             ..AppConfig::default()
         };
         assert!(cfg.validate().is_err());
@@ -700,6 +771,7 @@ mod tests {
                 max_cost_micros: Some(100),
                 ..Limits::default()
             },
+            provider_base_url: Some(TEST_BASE_URL.into()),
             ..AppConfig::default()
         };
         cfg.pricing.insert(

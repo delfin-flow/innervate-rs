@@ -32,8 +32,8 @@ crate or a small CLI/daemon.
 ## Status
 
 **In production use.** The v1 engine surface is complete; innervate runs in internal tools and real production
-workflows. Version 0.1.0, API evolving, Linux/Unix only. Gate: fmt, clippy `-D warnings`, **342 Rust tests**,
-**190 black-box integration tests** (CI), panic-free scan and hygiene guard; `just integration-live` exercises a real provider
+workflows. Version 0.1.0, API evolving, Linux/Unix only. Gate: fmt, clippy `-D warnings`, **344 Rust tests**,
+**192 black-box integration tests** (CI), panic-free scan and hygiene guard; `just integration-live` exercises a real provider
 endpoint when a key is present.
 
 ## Quick start

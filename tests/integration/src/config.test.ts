@@ -42,7 +42,12 @@ describe("integration: configuration precedence", () => {
     await withTestEnv(async (env) => {
       const config = await writeConfig(
         env.dir,
-        ['provider = "genai"', 'provider_model_id = "file-model"', 'confinement = "off"'].join("\n"),
+        [
+          'provider = "genai"',
+          'provider_model_id = "file-model"',
+          'provider_base_url = "https://openrouter.ai/api/v1/"',
+          'confinement = "off"',
+        ].join("\n"),
       );
       // No INNERVATE_PROVIDER_KEY in the environment: a configured real model without its
       // credential is refused before the daemon serves.

@@ -160,6 +160,7 @@ describe("config subcommand (D31)", () => {
         [
           'provider = "genai"',
           'provider_model_id = "openai::x"',
+          'provider_base_url = "https://openrouter.ai/api/v1/"',
           "[limits]",
           "max_cost_micros = 100",
         ].join("\n"),
@@ -214,6 +215,7 @@ describe("config subcommand (D31)", () => {
         [
           'provider = "genai"',
           'provider_model_id = "openai::x"',
+          'provider_base_url = "https://openrouter.ai/api/v1/"',
           "[limits]",
           "max_cost_micros = 100",
           '[pricing."genai"."openai::x"]',
@@ -260,6 +262,7 @@ describe("config subcommand (D31)", () => {
         [
           'provider = "genai"',
           'provider_model_id = "openai::x"',
+          'provider_base_url = "https://openrouter.ai/api/v1/"',
           "[limits]",
           "max_cost_micros = 100",
         ].join("\n"),

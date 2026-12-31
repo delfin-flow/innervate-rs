@@ -5,6 +5,32 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D34 — Real-provider configuration is explicit: endpoint required, empty strings are errors
+
+- **Date:** 2026-12-29 · **Status:** accepted (implemented, amends D20/D31)
+- **Decision:**
+  1. `provider = "genai"` requires a non-empty `provider_base_url` as well as `provider_model_id`.
+     The `genai` adapter's built-in vendor endpoint is no longer an implicit fallback for a
+     configured real provider; the endpoint is part of host configuration.
+  2. A present-but-empty string setting (`provider_base_url = ""`, `policy_profile_path = ""`, an
+     empty model/fallback entry) is a configuration error naming the field — empty is a typo,
+     never "not set".
+  3. Errors surface as typed `Result` config errors: the crate returns `Err`; `start`, `-p` and
+     `config validate` print the diagnostic and exit 3; nothing panics or exits from a library
+     call (JigsawFlow/D17 error path).
+  4. The opt-in live smoke (`integration-live.env`, `just integration-live`) carries every
+     provider setting explicitly — endpoint, model, effort per provider (`deepseek`: endpoint
+     `https://api.deepseek.com/v1/`, model `deepseek::deepseek-flash`, effort `off`;
+     `openrouter`: endpoint `https://openrouter.ai/api/v1/`, model
+     `open_router::meta-llama/llama-3.1-8b-instruct`, effort `off`) — and requires them; a
+     missing or empty value fails naming the variable instead of falling back to an adapter
+     default.
+- **Why:** a host-configured provider should have no hidden network destination and no hidden
+  defaults in source; the configuration is complete and reviewable in one place; a missing or
+  empty value is an error to report, not a default to guess.
+- **What it forecloses:** implicit adapter endpoints for `provider = "genai"`; empty-as-unset;
+  a test (or runtime) path that relies on omitted provider settings.
+
 ## D33 — Model fallback chain: a provider-turn failure moves the run to the next model
 
 - **Date:** 2026-12-29 · **Status:** accepted (implemented with S17)
@@ -436,6 +462,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D20 — `provider_base_url` is a product setting: local model servers are first-class
 
+- **Amended by D34 (2026-12-29):** `provider_base_url` is now **required** for `provider = "genai"`; the adapter's built-in endpoint is no longer an implicit fallback.
 - **Date:** 2026-12-01 · **Status:** accepted
 - **Decision:** the configuration accepts `provider_base_url` (env `INNERVATE_PROVIDER_BASE_URL`,
   which outranks the file like every other environment layer). The `genai` adapter, when the value
