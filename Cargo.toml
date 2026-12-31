@@ -15,6 +15,7 @@ exclude = [
     "handoffs",
     "roadmap",
     "docs",
+    "reviews",
     "tests",
     "AGENTS.md",
     "justfile",

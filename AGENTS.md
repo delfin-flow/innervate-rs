@@ -10,6 +10,7 @@ machine, and the fail-closed guarantees stay intact.
 |---|---|
 | Understand the design | `docs/proposal.md` (authoritative) |
 | Understand a decision | `docs/decisions.md` |
+| Read an architecture review / analysis record | `reviews/` (index: `reviews/README.md`) |
 | Find a topic | `docs/index.md` |
 | Current status / next work | `roadmap/ROADMAP.md` |
 | Run the checks | `just --list` |
