@@ -1,10 +1,16 @@
-//! S12 — opt-in live provider smoke against a real OpenRouter `:free` model.
+//! S12 — opt-in live provider smoke against a real provider endpoint.
 //!
-//! This suite is deliberately outside `vitest.config.ts`: only `just live` (or an explicit
-//! `vitest --config vitest.live.config.ts` with `INNERVATE_PROVIDER_KEY` set) runs it. R30: a
-//! live test never gates a PR. Every case boots the provider-feature binary through the D25
-//! one-shot surface (`--json -p`) inside its own temp sandbox and reads the real provider-reported
-//! usage; the spend caps exercise D24 against that usage.
+//! This suite is deliberately outside `vitest.config.ts`: only `just integration-live` (or an
+//! explicit `vitest --config vitest.live.config.ts` with the env below) runs it. R30: a live test
+//! never gates a PR. Every case boots the provider-feature binary through the D25 one-shot surface
+//! (`--json -p`) inside its own temp sandbox and reads the real provider-reported usage; the spend
+//! caps exercise D24 against that usage.
+//!
+//! Everything provider-specific comes from the environment (see `integration-live.env.example`):
+//! `INNERVATE_PROVIDER_KEY`, `INNERVATE_LIVE_MODEL` (full `<adapter>::<model>` id, e.g.
+//! `deepseek::deepseek-chat` or `open_router::deepseek/deepseek-chat`), optional
+//! `INNERVATE_LIVE_BASE_URL` (empty = the adapter's default endpoint) and optional
+//! `INNERVATE_LIVE_RETRY_BUDGET_MS` (default 0).
 
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -15,19 +21,9 @@ import { providerBinary } from "../provider/harness.js";
 const liveKey = process.env.INNERVATE_PROVIDER_KEY?.trim() ?? "";
 const liveDescribe = liveKey.length > 0 ? describe : describe.skip;
 
-const DEFAULT_MODEL = "google/gemma-4-26b-a4b-it:free";
-const requestedModel = process.env.INNERVATE_LIVE_MODEL?.trim() || DEFAULT_MODEL;
-// genai 0.7.6 selects its OpenRouter adapter through the `open_router::` namespace; D20 supplies
-// the endpoint (`https://openrouter.ai/api/v1/`). INNERVATE_LIVE_MODEL may also carry a full
-// `<namespace>::<model>` id; accept the `openrouter::` spelling as an alias for `open_router::`.
-const normalizedModel = requestedModel.startsWith("openrouter::")
-  ? `open_router::${requestedModel.slice("openrouter::".length)}`
-  : requestedModel;
-const PROVIDER_MODEL_ID = normalizedModel.includes("::")
-  ? normalizedModel
-  : `open_router::${normalizedModel}`;
-const MODEL = requestedModel;
-const BASE_URL = "https://openrouter.ai/api/v1/";
+const MODEL = process.env.INNERVATE_LIVE_MODEL?.trim() ?? "";
+// Empty = omit provider_base_url and let genai use the adapter's default endpoint.
+const BASE_URL = process.env.INNERVATE_LIVE_BASE_URL?.trim() ?? "";
 const HAPPY_PROMPT = "Reply with the single word: ok";
 const TOOL_PROMPT =
   "Use the `fs.read` tool to read `input.txt`, then answer with its contents.";
@@ -71,18 +67,24 @@ function transcriptOf(events: Array<Record<string, any>>): string {
 }
 
 /**
- * The free tier's upstream pool rate-limits intermittently (HTTP 429). Grant a bounded retry
- * budget so the run waits the provider out instead of failing `provider_limited` immediately
- * (D23/D31). Override with INNERVATE_LIVE_RETRY_BUDGET_MS (0 disables the wait).
+ * Bounded retry wait budget (ms) for a recoverable provider limit (D23/D31); 0 (the product
+ * default) fails at once. Set `INNERVATE_LIVE_RETRY_BUDGET_MS` if the endpoint rate-limits.
  */
 function retryBudgetMs(): number {
   const raw = process.env.INNERVATE_LIVE_RETRY_BUDGET_MS?.trim();
   const parsed = raw ? Number(raw) : Number.NaN;
-  return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : 60_000;
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : 0;
 }
 
 function providerModelId(): string {
-  return PROVIDER_MODEL_ID;
+  if (MODEL.length === 0 || !MODEL.includes("::")) {
+    throw new Error(
+      "INNERVATE_LIVE_MODEL must be a full genai model id with its adapter namespace " +
+        "(e.g. deepseek::deepseek-chat or open_router::deepseek/deepseek-chat); " +
+        "set it in integration-live.env (see integration-live.env.example)",
+    );
+  }
+  return MODEL;
 }
 
 function tomlString(value: string): string {
@@ -119,7 +121,7 @@ async function writeLiveSandbox(dir: string, limits: Record<string, number>): Pr
   const config = [
     'provider = "genai"',
     `provider_model_id = ${tomlString(modelId)}`,
-    `provider_base_url = ${tomlString(BASE_URL)}`,
+    ...(BASE_URL.length > 0 ? [`provider_base_url = ${tomlString(BASE_URL)}`] : []),
     `policy_profile_path = ${tomlString(policyPath)}`,
     'session_store = "memory"',
     'confinement = "off"',

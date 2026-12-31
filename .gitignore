@@ -9,3 +9,6 @@
 *.swp
 .idea/
 .vscode/
+
+# Local env for `just integration-live` (S12) — holds the provider key; never commit.
+integration-live.env

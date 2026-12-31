@@ -81,14 +81,25 @@ integration-llm: build-integration
     INNERVATE_NODEMO_BIN="$(pwd)/target/nodemo/debug/innervate" \
     pnpm --dir tests/integration vitest run src/provider
 
-# Opt-in live provider smoke against a real OpenRouter :free model (S12) — never part of
-# `check`, `integration`, or CI (R30). Skips cleanly (exit 0) when the credential is unset.
+# Opt-in live provider smoke against a real provider endpoint (S12) — never part of
+# `check`, `integration`, or CI (R30). Sources `integration-live.env` from the repo root when
+# present (git-ignored; copy `integration-live.env.example`) — the single place for the key,
+# model and endpoint. Variables already exported in the shell win over the file's defaults.
 integration-live:
     #!/usr/bin/env bash
     set -euo pipefail
+    if [ -f integration-live.env ]; then
+        set -a
+        . ./integration-live.env
+        set +a
+    fi
     if [ -z "${INNERVATE_PROVIDER_KEY:-}" ]; then
-        echo "live smoke skipped: INNERVATE_PROVIDER_KEY not set"
+        echo "live smoke skipped: INNERVATE_PROVIDER_KEY not set (edit integration-live.env; see integration-live.env.example)"
         exit 0
+    fi
+    if [ -z "${INNERVATE_LIVE_MODEL:-}" ]; then
+        echo "live smoke: INNERVATE_LIVE_MODEL is not set (full genai id, e.g. deepseek::deepseek-chat)" >&2
+        exit 1
     fi
     just build-integration
     INNERVATE_PROVIDER_BIN="$(pwd)/target/debug/innervate" \

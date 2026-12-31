@@ -25,15 +25,23 @@ From the repository root, `just integration` builds the binary once and runs thi
 
 ### Opt-in live provider smoke
 
-`just integration-live` runs the S12 smoke against a real OpenRouter `:free` model through the D25 one-shot:
-happy path with real usage counters, plus token and cost spend caps over a real tool-call turn.
-It requires `INNERVATE_PROVIDER_KEY`; without it the recipe prints
-`live smoke skipped: INNERVATE_PROVIDER_KEY not set` and exits 0. `INNERVATE_LIVE_MODEL` selects
-another `:free` model (default `google/gemma-4-26b-a4b-it:free`). `INNERVATE_LIVE_RETRY_BUDGET_MS`
-sets the bounded retry budget for upstream rate limits (default 60 s; 0 = fail on the first 429) —
-the free pool's shared upstream intermittently returns 429. The suite lives in
-`src/live/` under `vitest.live.config.ts` and is excluded from the default config, so it never
-runs in `just integration` or CI (R30).
+`just integration-live` runs the S12 smoke against a real provider endpoint through the D25
+one-shot: happy path with real usage counters, plus token and cost spend caps over a real
+tool-call turn. Nothing provider-specific is hardcoded — the vars come from
+`integration-live.env` in the repo root (git-ignored; copy `integration-live.env.example`) or
+from the shell:
+
+| Var | Meaning |
+|---|---|
+| `INNERVATE_PROVIDER_KEY` | provider API key (handed to the binary as the same env var) |
+| `INNERVATE_LIVE_MODEL` | full genai model id with adapter namespace, e.g. `deepseek::deepseek-chat` or `open_router::deepseek/deepseek-chat` |
+| `INNERVATE_LIVE_BASE_URL` | optional endpoint override; empty = the adapter's default endpoint |
+| `INNERVATE_LIVE_RETRY_BUDGET_MS` | bounded wait for a recoverable provider limit (default 0 = fail at once) |
+
+Without the key the recipe prints `live smoke skipped: INNERVATE_PROVIDER_KEY not set` and exits
+0; a key without a model exits 1 naming the var. The suite lives in `src/live/` under
+`vitest.live.config.ts` and is excluded from the default config, so it never runs in
+`just integration` or CI (R30).
 
 `INNERVATE_BIN` is required. If it is omitted, the suite fails with a direct, actionable
 message. The binary path must be absolute.
