@@ -48,7 +48,7 @@ next model and retrying the same turn (no wait, retry budget only on the last mo
 `provider_fallback` event + session entry and pricing completeness for every chain model.
 
 The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **344 Rust tests** with
-`cli,demo,mcp`), `just panic-free`, and `just integration` (TypeScript, 35 files / **190 tests**;
+`cli,demo,mcp`), `just panic-free`, and `just integration` (TypeScript, 35 files / **192 tests**;
 the opt-in live suite is excluded).
 
 ## Story cards
@@ -146,7 +146,7 @@ one-shot, the feature-split no-demo binary, per-run selection, long conversation
 the model fallback chain, plus the agentic-loop provider-limit, spend-limit and byte-budget
 scenarios. The opt-in live suite
 (`src/live/`, `just integration-live`) is excluded from the gate. The Rust side stays the contract lock
-(**342 tests** with `cli,demo,mcp`).
+(**344 tests** with `cli,demo,mcp`).
 
 Findings from writing that suite, all fixed in the same change:
 
