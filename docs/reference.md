@@ -606,7 +606,10 @@ lifts into `ToolResult.meta` and strips from the output (D16). A cancelled or ti
 
 **v1 is Linux/Unix-only.** The Unix-socket transport is the current `Transport` implementation; the
 `Transport` contract is the seam for a later named-pipe/HTTP transport. Nothing in this milestone
-claims Windows support.
+claims Windows support. Release artifacts (D35): Linux `x86_64-unknown-linux-gnu` and
+`aarch64-unknown-linux-gnu` archives from the GitHub release, plus the crate on crates.io; a
+version bump in `Cargo.toml` pushed to `main` is the release (binaries + crate), idempotent per
+version.
 
 ### Panic policy (R32/D17)
 

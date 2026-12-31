@@ -5,6 +5,30 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D35 — Release packaging: Linux x86_64 + aarch64 binaries, crates.io publish from CI
+
+- **Date:** 2026-12-29 · **Status:** accepted (implemented)
+- **Decision:**
+  1. **Version** `0.1.0` is the first production release.
+  2. **CI (push to main only, after the gate)** checks the crate version against GitHub Releases and
+     crates.io; when `v<version>` is not released it builds Linux binaries and creates the release
+     with archives `innervate-<version>-<target>.tar.gz` (binary + LICENSE + README): `x86_64-unknown-linux-gnu`
+     (built on Ubuntu 22.04, glibc 2.35) and `aarch64-unknown-linux-gnu` (cross, Raspberry Pi 4 /
+     Debian arm64), both with `--features cli,mcp` (real adapter + MCP edge, no demo tools). When the
+     version is not on crates.io it runs `cargo publish --locked` (needs the `CARGO_REGISTRY_TOKEN`
+     secret; a missing secret warns and skips rather than failing the gate). A push that changes no
+     version skips release and publish — the workflow is idempotent.
+  3. **Platforms:** Linux/Unix only for v1. Windows and macOS are not built: the transport is a Unix
+     socket (`tokio::net::unix`), the process supervisor relies on `nix`/process groups/`pre_exec`
+     rlimits, and confinement is Linux Landlock — `nix` alone cannot compile on Windows and there is
+     no `cfg(target_os)` split anywhere in `src/`. A cross-OS port is a real card (named-pipe/HTTP
+     transport, platform-gated supervisor/confinement), not a target-triple addition.
+- **Why:** release from the same CI that runs the gate, keyed on the version already in Cargo.toml,
+  so a version bump plus a push to main is the whole release procedure; Linux-only because that is
+  what is built and tested.
+- **What it forecloses:** manual local publishing/releasing as the only path; unversioned rebuild
+  churn on every push; claiming Windows/macOS support without the portability work.
+
 ## D34 — Real-provider configuration is explicit: endpoint required, empty strings are errors
 
 - **Date:** 2026-12-29 · **Status:** accepted (implemented, amends D20/D31)

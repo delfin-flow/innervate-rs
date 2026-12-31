@@ -8,8 +8,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # Cancel superseded PR runs, never a push to main (release/publish may be in flight).
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
@@ -69,3 +70,148 @@ jobs:
 
       - name: Integration suite
         run: just integration
+
+  # --- release (push to main only; idempotent per crate version) -------------------------
+  # Push to main runs the gate first, then:
+  #   prepare-release  reads Cargo.toml's version and checks GitHub Releases + crates.io
+  #   build-release    builds the Linux binaries (x86_64 + aarch64; features cli,mcp — no demo tools)
+  #   release          creates the GitHub release v<version> and attaches the archives (once)
+  #   publish          publishes the crate to crates.io (once; needs the CARGO_REGISTRY_TOKEN secret)
+  # A push that does not change the version (already released/published) skips all of these.
+  prepare-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.check.outputs.release }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the crate version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)
+          if [ -z "$version" ]; then echo "no package version in Cargo.toml" >&2; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Check release and crates.io state
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          if gh release view "v${version}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            release=false
+          else
+            release=true
+          fi
+          if curl -fsS -A "innervate-release-check" "https://crates.io/api/v1/crates/innervate-rs/${version}" -o /dev/null; then
+            publish=false
+          else
+            publish=true
+          fi
+          echo "release=${release}" >> "$GITHUB_OUTPUT"
+          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+          echo "v${version}: release=${release} publish=${publish}"
+
+  build-release:
+    needs: [gate, prepare-release]
+    if: needs.prepare-release.outputs.release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # x86_64 built on Ubuntu 22.04 (glibc 2.35) — runs on Debian 12/13 and Ubuntu 22.04+.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            cross: "false"
+          # aarch64 via cross (older glibc baseline) — Raspberry Pi 4 / Debian arm64.
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04
+            cross: "true"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install cross
+        if: matrix.cross == 'true'
+        uses: taiki-e/install-action@cross
+
+      - name: Build release binary
+        run: |
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            cross build --locked --release --features cli,mcp --target "${{ matrix.target }}"
+          else
+            cargo build --locked --release --features cli,mcp --target "${{ matrix.target }}"
+          fi
+
+      - name: Package release archive
+        run: |
+          version="${{ needs.prepare-release.outputs.version }}"
+          name="innervate-${version}-${{ matrix.target }}"
+          mkdir -p "dist/${name}"
+          cp "target/${{ matrix.target }}/release/innervate" "dist/${name}/innervate"
+          cp LICENSE README.md "dist/${name}/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: innervate-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: [prepare-release, build-release]
+    if: needs.prepare-release.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ needs.prepare-release.outputs.version }}"
+          gh release create "v${version}" dist/*.tar.gz \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "v${version}" \
+            --generate-notes
+
+  publish:
+    needs: [gate, prepare-release]
+    if: needs.prepare-release.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
+      - name: Publish innervate-rs to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "${CARGO_REGISTRY_TOKEN}" ]; then
+            echo "::warning::CARGO_REGISTRY_TOKEN is not set — skipping crates.io publish. Add the repository secret (crates.io API token) and push to main again."
+            exit 0
+          fi
+          cargo publish --locked

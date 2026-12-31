@@ -9,8 +9,8 @@ repository = "https://github.com/delfin-flow/innervate-rs"
 keywords = ["llm", "agents", "tool-use", "policy", "mcp"]
 categories = ["development-tools", "asynchronous"]
 readme = "README.md"
-# Note 03 adds a pnpm package under tests/integration; it must never ship in the crate.
-exclude = ["tests/integration"]
+# Never ship local session notes, the roadmap, or CI/dev plumbing in the published crate.
+exclude = ["tests/integration", "handoffs", "roadmap", "justfile", ".github"]
 
 [dependencies]
 # R8: the JigsawFlow DI substrate (thread-safe typed singleton registry).

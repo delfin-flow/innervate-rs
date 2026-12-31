@@ -2,16 +2,15 @@
 
 [![status](https://img.shields.io/badge/status-in%20production%20use-brightgreen)](#status)
 [![CI](https://github.com/delfin-flow/innervate-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/delfin-flow/innervate-rs/actions/workflows/ci.yml)
-[![version](https://img.shields.io/badge/version-0.1.0-blue)](#status)
+[![crates.io](https://img.shields.io/crates/v/innervate-rs.svg)](https://crates.io/crates/innervate-rs)
 [![rust](https://img.shields.io/badge/rust-1.85%2B-orange)](#quick-start)
 [![platform](https://img.shields.io/badge/platform-linux%20%7C%20unix-lightgrey)](#status)
 [![license](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 
 **A Rust agent harness for native agentic applications.** innervate is the engine layer between a model and your
-application's own capabilities: it runs the agent loop — model calls, streaming, tool dispatch, approvals — over a
-typed capability registry the host owns. *The LLM proposes; deterministic code disposes; the host's policy governs
-both.* Not an agent framework, chat UI or model proxy — the control plane an agentic application is built on, as a
-crate or a small CLI/daemon.
+application's own capabilities: it runs the agent loop — model calls, streaming, tool dispatch, approvals — over a typed
+capability registry the host owns. *The LLM proposes; deterministic code disposes; the host's policy governs both.* Not
+an agent framework, chat UI or model proxy — the control plane an agentic application is built on, as a crate or a CLI/daemon.
 
 ## What it is
 
@@ -23,7 +22,7 @@ crate or a small CLI/daemon.
   append-only per-run session log with deterministic replay, and long-conversation transcripts (`--session`).
 - **Budgets.** Turns, tool calls, fan-out, deadlines, provider retry budget, token and cost caps against a host-owned
   integer price table, bytes in/out, subprocess CPU/memory rlimits; provider rate limits and quota refusals are a
-  recoverable state, not a crash.
+  recoverable state, not a crash; a host-declared model fallback chain moves a failing turn to the next model.
 - **Provider-neutral.** One shipped adapter (`genai`) reaches OpenAI, DeepSeek, OpenRouter, Anthropic, Gemini and local
   servers by model namespace + base URL; `Provider` stays a contract.
 - **Surfaces.** Rust library (primary), `-p` one-shot, foreground daemon + Unix-socket client, stdio MCP server
@@ -31,50 +30,51 @@ crate or a small CLI/daemon.
 
 ## Status
 
-**In production use.** The v1 engine surface is complete; innervate runs in internal tools and real production
-workflows. Version 0.1.0, API evolving, Linux/Unix only. Gate: fmt, clippy `-D warnings`, **344 Rust tests**,
-**192 black-box integration tests** (CI), panic-free scan and hygiene guard; `just integration-live` exercises a real provider
-endpoint when a key is present.
+**In production use — v0.1.0, the first production release.** Gate: fmt, clippy `-D warnings`, **344 Rust tests**,
+**192 black-box integration tests** (CI), panic-free scan and hygiene guard. Release builds: Linux `x86_64` and
+`aarch64` (Raspberry Pi 4 / Debian arm64); the crate publishes to crates.io. Windows and macOS are **not** built — the
+transport, supervisor and confinement layers are Unix/Linux-specific and need real portability work, not just a target triple.
 
-## Quick start
+## Install & quick start
 
 ```sh
-cargo build --release                          # engine library only (default features = [])
-cargo build --release --features cli           # binary + real genai adapter (`cli` implies it)
-cargo build --release --features cli,demo      # + zero-key demo provider/tools
-cargo build --release --features cli,demo,mcp  # + MCP edge adapter
+cargo install innervate-rs --features cli,mcp   # real provider adapter + MCP edge, no demo tools
+# or a prebuilt archive from GitHub Releases (v<version>):
+#   innervate-<version>-x86_64-unknown-linux-gnu.tar.gz    Debian/Ubuntu x86_64
+#   innervate-<version>-aarch64-unknown-linux-gnu.tar.gz   Raspberry Pi 4 / Debian arm64
 ```
 
-Demo smoke (no key, no daemon): `innervate -p "TEXT hi"`. Real provider — key from the environment
-(`export INNERVATE_PROVIDER_KEY=...`, never in the file), config at `$XDG_CONFIG_HOME/innervate/config.toml` or `--config <path>`:
+From source (`cli` implies the real `genai` adapter; `demo` adds zero-key stand-ins; `mcp` the MCP edge):
+
+```sh
+cargo build --release                       # engine library only (default features = [])
+cargo build --release --features cli        # binary + real genai adapter
+cargo build --release --features cli,demo   # + zero-key demo provider/tools
+cargo build --release --features cli,mcp    # + MCP edge adapter
+```
+
+Real provider — key from the environment (`export INNERVATE_PROVIDER_KEY=...`), config at
+`$XDG_CONFIG_HOME/innervate/config.toml` or `--config <path>`; the endpoint is required explicitly (D34):
 
 ```toml
 provider = "genai"
-provider_model_id = "open_router::<vendor>/<model>"   # namespace required; also openai::, deepseek::
-provider_base_url = "https://openrouter.ai/api/v1/"
-provider_effort = "high"                              # off|minimal|low|medium|high|xhigh|max
+provider_model_id = "open_router::meta-llama/llama-3.1-8b-instruct"  # namespace selects the adapter
+provider_base_url = "https://openrouter.ai/api/v1/"                   # required when provider = "genai"
+provider_effort = "off"                                              # off|minimal|low|medium|high|xhigh|max
 [limits]
 max_total_tokens = 100000
 max_cost_micros = 5000000
-[pricing."genai"."open_router::<vendor>/<model>"]     # host-owned, micro-units per 1M tokens
+[pricing."genai"."open_router::meta-llama/llama-3.1-8b-instruct"]    # host-owned, micro-units per 1M tokens
 input = 1000000
 output = 2000000
 ```
 
 ```sh
 innervate config init                     # write a commented example config; config validate checks it
-innervate -p "Explain the failing test"   # one-shot; --provider/--model/--effort are config mirrors
-innervate start                           # daemon in the foreground
-innervate run "Summarise the diff"        # one prompt through the daemon (per-run overrides)
+innervate -p "Explain the failing test"   # one-shot; every config option has a CLI mirror (D31)
+innervate start                           # daemon in the foreground; innervate run "…" through it
 innervate status; innervate sessions; innervate replay <run_id>
 ```
 
-No config file at all? Every option is a CLI flag (D31) — with the key exported above:
-
-```sh
-innervate -p --provider genai --model open_router::<vendor>/<model>:free \
-  --provider-base-url https://openrouter.ai/api/v1/ "Explain the failing test"
-```
-
-Read next: [`docs/proposal.md`](docs/proposal.md) · [`docs/reference.md`](docs/reference.md) · [`docs/decisions.md`](docs/decisions.md) ·
-[`roadmap/ROADMAP.md`](roadmap/ROADMAP.md) · [`docs/use-cases.md`](docs/use-cases.md) · [`AGENTS.md`](AGENTS.md); dev: `just check`, `just integration`, `just integration-live`.
+No config file? Every option is a CLI flag, e.g. `innervate -p --provider genai --model open_router::<vendor>/<model> --provider-base-url https://openrouter.ai/api/v1/ "…"` with the key exported.
+Docs: [proposal](docs/proposal.md) · [reference](docs/reference.md) · [decisions](docs/decisions.md) · [roadmap](roadmap/ROADMAP.md) · [use-cases](docs/use-cases.md); dev: `just check`, `just integration`, `just integration-live` (opt-in, `integration-live.env`).
