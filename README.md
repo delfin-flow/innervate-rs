@@ -38,7 +38,7 @@ transport, supervisor and confinement layers are Unix/Linux-specific and need re
 ## Install & quick start
 
 ```sh
-cargo install innervate-rs --features cli,mcp   # real provider adapter + MCP edge, no demo tools
+cargo install innervate-rs --features cli,mcp   # the bin requires `cli` (crates.io's bare one-liner installs no binary); cli implies the genai adapter
 # or a prebuilt archive from GitHub Releases (v<version>):
 #   innervate-<version>-x86_64-unknown-linux-gnu.tar.gz    Debian/Ubuntu x86_64
 #   innervate-<version>-aarch64-unknown-linux-gnu.tar.gz   Raspberry Pi 4 / Debian arm64
