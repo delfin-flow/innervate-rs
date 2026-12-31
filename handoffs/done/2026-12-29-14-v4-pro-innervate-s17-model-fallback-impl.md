@@ -109,3 +109,5 @@ Gates green: `just check` (342 Rust tests), `just integration` (35 files / 190 t
 
 Output: committed in `/development/innervate` as `9dd4041`
 (`feat(provider): model fallback chain — retry the turn on the next model (S17, D33)`).
+
+Usage: 19895113 tokens total; $1.332425
