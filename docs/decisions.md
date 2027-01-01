@@ -5,6 +5,112 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D41 — Approvals over the API are a durable request/response, default-deny (S18b)
+
+- **Date:** 2026-12-31 · **Status:** accepted (booked for S18b)
+- **Decision:** the host-facing API exposes approvals as a durable request/response pair, not a
+  prompt on a terminal:
+  1. A pending approval is a request carrying the call id, the canonical resource, the effect
+     class, the reason, and an expiry; it is visible in the event stream (`approval_requested`).
+  2. A host answers it asynchronously with the decision; the existing expiry/timeout
+     (`approval-wait-ms`) and every resolution audit entry (D13) stay.
+  3. Default-deny: an expired, unanswered, or disconnected approval is a refusal, never an
+     implicit yes; the refused call is returned to the model as a typed result (D22) and the run
+     continues.
+  4. Both shapes coexist: the interactive CLI/socket protocol (D13, y/a/n, client-side standing
+     answers) and the API request/response. Neither replaces the other.
+- **Why:** an API caller — a script, a service in a compose stack — is non-interactive by
+  definition; today the only answer paths are the CLI prompt and a pre-set standing answer, which
+  is not a durable request.
+- **What it forecloses:** API approvals behind a TTY; an approval that defaults to allow on
+  timeout; a second, parallel audit path for API answers.
+
+## D40 — The system prompt is a per-run request field, never session history
+
+- **Date:** 2026-12-31 · **Status:** accepted
+- **Decision:** a `Message::system` in a run's request is placed at the front of that request's
+  message list by the adapter and is **not** written to the stored session transcript. On a
+  continued session (`--session`/`session_id`) the transcript contributes conversation messages
+  only; a saved transcript that already contains System messages has them stripped on the next
+  write.
+- **Why:** today `messages = history; messages.extend(request.messages)` followed by saving the
+  extended list means run *N* carries *N* system messages (joined with `"\n\n"` by the adapter),
+  bloating the transcript and invalidating the whole prefix cache whenever the system text changes.
+- **What it forecloses:** a system prompt accumulated as history; multiple system messages in
+  one provider request; a continued session that silently inherits a previous run's system prompt.
+
+## D39 — Per-turn usage is recorded in the session log (OTel GenAI shape)
+
+- **Date:** 2026-12-31 · **Status:** accepted
+- **Decision:** each provider turn appends a `SessionEntryKind::TurnUsage { turn, provider, model,
+  usage }` entry to the per-run log with the provider-reported counters that the `Usage` contract
+  already carries (input, output, reasoning, cache read, cache write) plus the host price estimate
+  when the model is priced. Field semantics follow OTel GenAI semantic conventions (map), not a
+  copy of the wire format. The cumulative `Outcome` totals and the live `UsageUpdated` event are
+  unchanged; the new entry is what makes a run's cache-hit ratio and fallback cost reconstructable
+  from `replay` alone.
+- **Why:** usage is currently cumulative-only in the log, so per-turn cache behaviour and the
+  cost of a model fallback (D33) cannot be audited from the replayable record.
+- **What it forecloses:** cache-hit telemetry that exists only in a live stream; zero-filled
+  counters for missing provider data (the `Option` discipline stays).
+
+## D38 — Context growth is bounded by a declared window and a switchable policy
+
+- **Date:** 2026-12-31 · **Status:** accepted
+- **Decision:**
+  1. **Declared window.** A per-model context window can be declared in host config (strict
+     schema, CLI mirror per D31, listed by `config init`/`config validate`). With a window
+     declared, the loop guarantees the request it dispatches fits: when the estimated request
+     exceeds the window even after the policy ran, the run terminates **before dispatch** with a
+     typed error (`context_window_exceeded`) — never provider-side as `internal`.
+  2. **Switchable policy, both provided.** A `ContextPolicy` seam is invoked before each
+     `ModelRequest`. Two implementations ship: the **engine default** (deterministic, prunes the
+     oldest tool results first — already canonicalised — keeping the system prompt, decisions and
+     the current task) and a **host-supplied** policy (crate-level hook) for an embedder that owns
+     its own policy. Config selects which is used; the host hook wins when both are configured.
+  3. **Audit.** Each application records a session entry (policy used, declared window, estimated
+     tokens in, what was removed) so `replay` shows why a request was trimmed or stopped.
+  4. **Out of scope:** summarisation/LLM compaction inside the engine; retrieval; vector stores.
+- **Why:** it is the one gap both independent reviews rank first and the only failure that currently
+  bites in production; the `ConversationStore` seam is already workable but undocumented as a
+  compaction point, and a public API must not publish the transcript shape before this seam exists.
+- **What it forecloses:** silent provider-side overflow; a host-only undocumented compaction
+  recipe; a single mandatory policy; an unbounded `--session` growing without limit until the
+  provider refuses.
+
+## D37 — Capabilities and media live outside the engine
+
+- **Date:** 2026-12-31 · **Status:** accepted (scope boundary)
+- **Decision:**
+  1. **The product shape is the engine plus a host-facing API.** innervate is the run loop, policy,
+     budgets, audit and replay exposed as a callable process (daemon/today socket, host-adaptable
+     transport), deployed as a service. It has no UI, TUI or web surface — any UI is a separate
+     consumer over the API.
+  2. **Capabilities are host-owned.** Registered host tools, the `fs.*`/`process.run`/`git.read`/
+     `http.get` families, or MCP servers (`mcp.<server>.<tool>`, D28). Screen, input, browser and
+     audio operations are tools, not engine features.
+  3. **Multimodal content is out of scope for the model layer.** No image/audio/file content
+     blocks, no media store, no provider media mapping. Media work belongs to a third-party tool
+     or to a multimodal provider model invoked by the host/tool.
+  4. **No artifact store and no output-manifest contract.** Outputs stay files under
+     `allowed_roots` or JSON tool results; the host registered the tools, so the host owns the
+     paths, and the workspace volume is the deliverable.
+  5. **The container is the deployment artefact.** A Dockerfile + compose recipe to run the engine
+     on a server or as a compose service (Focus 1 step 2). The container owns network,
+     credentials, lifecycle and resource caps; the engine contributes the per-run policy snapshot.
+     One container = one service = one project volume = one kernel domain (Landlock is daemon-wide,
+     D12); per-run kernel domains are not promised.
+- **Why:** the 2026-12-31 container review scoped its high findings (multimodal content, an
+  operational tool family, an artifact store) against an operational-environment-with-a-screen
+  goal the engine does not have. Under the engine-plus-API goal those findings vanish as engine
+  features; what survives from that review is the deployment artefact, the network-boundary
+  contract, the daemon-wide Landlock note and the R17 interpreter question.
+- **What it forecloses:** multimodal content blocks, media stores, artifact stores and output
+  manifests as engine features; screen/input/browser/audio tool families inside the engine;
+  re-opening these from the container review's text alone.
+
+---
+
 ## D36 — JigsawFlow compliance remediation (2026-12-31 review)
 
 - **Date:** 2026-12-31 · **Status:** accepted (implemented)
