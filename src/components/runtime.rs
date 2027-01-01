@@ -31,6 +31,7 @@ use crate::contracts::tool::ToolRegistry;
 use crate::contracts::transport::Transport;
 use crate::domain::budget::Budget;
 use crate::domain::config::Limits;
+use crate::domain::context::{ContextPolicyMode, ContextWindowTable};
 use crate::domain::effort::Effort;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::{RunEvent, RunEventKind, StopReason};
@@ -63,6 +64,9 @@ pub struct Runtime {
     /// The boot default model fallback chain (D33), overridden per run by
     /// `runs.start.fallback_models`.
     provider_fallback_models: Vec<String>,
+    /// The configured context policy and declared per-model windows (D38).
+    context_policy: ContextPolicyMode,
+    context_windows: ContextWindowTable,
 }
 
 /// Everything the runtime is wired with, constructed once in `boot` (JigsawFlow §0): a
@@ -80,6 +84,8 @@ pub struct RuntimeWiring {
     pub control: Arc<dyn Control>,
     pub provider_effort: Option<Effort>,
     pub provider_fallback_models: Vec<String>,
+    pub context_policy: ContextPolicyMode,
+    pub context_windows: ContextWindowTable,
 }
 
 impl Runtime {
@@ -97,6 +103,8 @@ impl Runtime {
             control: wiring.control,
             provider_effort: wiring.provider_effort,
             provider_fallback_models: wiring.provider_fallback_models,
+            context_policy: wiring.context_policy,
+            context_windows: wiring.context_windows,
         }
     }
 
@@ -130,6 +138,8 @@ impl Runtime {
             control: self.control.clone(),
             provider_effort: self.provider_effort,
             provider_fallback_models: self.provider_fallback_models.clone(),
+            context_policy: self.context_policy,
+            context_windows: self.context_windows.clone(),
             runs: Mutex::new(HashMap::new()),
             live_sessions: Arc::new(Mutex::new(HashSet::new())),
             next_id: AtomicU64::new(0),
@@ -210,6 +220,8 @@ struct RuntimeState {
     control: Arc<dyn Control>,
     provider_effort: Option<Effort>,
     provider_fallback_models: Vec<String>,
+    context_policy: ContextPolicyMode,
+    context_windows: ContextWindowTable,
     runs: Mutex<HashMap<String, Arc<RunRecord>>>,
     /// D30: session ids with an active run (one active run per session).
     live_sessions: Arc<Mutex<HashSet<String>>>,
@@ -596,6 +608,43 @@ impl RuntimeState {
             }
         };
 
+        // D40: optional per-run system prompt; malformed (non-string) is a protocol error naming
+        // the field, never silently ignored.
+        let system_prompt = match params.get("system_prompt") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(text)) => {
+                if text.is_empty() {
+                    return self
+                        .send(
+                            transport,
+                            Envelope::error(
+                                id,
+                                ProtocolError::new(
+                                    "internal",
+                                    "runs.start `system_prompt` must not be empty",
+                                ),
+                            ),
+                        )
+                        .await;
+                }
+                Some(text.clone())
+            }
+            Some(_) => {
+                return self
+                    .send(
+                        transport,
+                        Envelope::error(
+                            id,
+                            ProtocolError::new(
+                                "internal",
+                                "runs.start `system_prompt` must be a string",
+                            ),
+                        ),
+                    )
+                    .await;
+            }
+        };
+
         let run_id = self.next_run_id();
         let request = RunRequest {
             // R26: the run's identity is what its session log is filed under.
@@ -613,6 +662,10 @@ impl RuntimeState {
             effort: effort.or(self.provider_effort),
             session_id: session_id.clone(),
             fallback_models,
+            system_prompt,
+            context_policy: self.context_policy,
+            context_windows: self.context_windows.clone(),
+            context_policy_hook: None,
         };
 
         // D30: one active run per session. Check-and-insert under one lock, before any run
@@ -1186,6 +1239,8 @@ mod tests {
             control: Arc::new(UnixControl) as Arc<dyn Control>,
             provider_effort: None,
             provider_fallback_models: Vec::new(),
+            context_policy: Default::default(),
+            context_windows: Default::default(),
         }));
 
         let listener = Arc::new(UnixServerSocket::new(

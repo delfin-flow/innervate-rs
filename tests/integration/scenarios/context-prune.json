@@ -1,0 +1,10 @@
+{
+  "name": "context-prune",
+  "files": { "big.txt": "$BIG_TEXT" },
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "tool_calls": [ { "id": "call_prune_1", "name": "fs.read", "arguments": { "path": "big.txt" } } ] },
+    { "tool_calls": [ { "id": "call_prune_2", "name": "fs.read", "arguments": { "path": "big.txt" } } ] },
+    { "text": "Answered after pruning the oldest tool result." }
+  ]
+}

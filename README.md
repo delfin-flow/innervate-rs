@@ -19,10 +19,12 @@ an agent framework, chat UI or model proxy — the control plane an agentic appl
   group-killed), `http.get` (connect-time egress), `[[expert]]` reasoning tools, MCP tools (`[[mcp_server]]`), your own
   `Tool` impls — gated by a per-run policy snapshot (roots, tools, caps, egress, Landlock).
 - **Policy, approvals, audit.** Fail-closed approvals (human `y`/`a`/`n` or audited auto-approve), transformed results, an
-  append-only per-run session log with deterministic replay, and long-conversation transcripts (`--session`).
+  append-only per-run session log with deterministic replay, long-conversation transcripts (`--session`), a per-run
+  system prompt, and per-turn usage telemetry.
 - **Budgets.** Turns, tool calls, fan-out, deadlines, provider retry budget, token and cost caps against a host-owned
   integer price table, bytes in/out, subprocess CPU/memory rlimits; provider rate limits and quota refusals are a
-  recoverable state, not a crash; a host-declared model fallback chain moves a failing turn to the next model.
+  recoverable state, not a crash; a host-declared model fallback chain moves a failing turn to the next model;
+  a declared per-model context window with deterministic pruning and a typed pre-dispatch `context_window_exceeded`.
 - **Provider-neutral.** One shipped adapter (`genai`) reaches OpenAI, DeepSeek, OpenRouter, Anthropic, Gemini and local
   servers by model namespace + base URL; `Provider` stays a contract.
 - **Surfaces.** Rust library (primary), `-p` one-shot, foreground daemon + Unix-socket client, stdio MCP server
@@ -30,8 +32,8 @@ an agent framework, chat UI or model proxy — the control plane an agentic appl
 
 ## Status
 
-**In production use — v0.1.1.** Gate: fmt, clippy `-D warnings`, **344 Rust tests**,
-**192 black-box integration tests** (CI), panic-free scan and hygiene guard. Release builds: Linux `x86_64` and
+**In production use — v0.1.1.** Gate: fmt, clippy `-D warnings`, **354 Rust tests**,
+**196 black-box integration tests** (CI), panic-free scan and hygiene guard. Release builds: Linux `x86_64` and
 `aarch64` (Raspberry Pi 4 / Debian arm64); the crate publishes to crates.io. Windows and macOS are **not** built — the
 transport, supervisor and confinement layers are Unix/Linux-specific and need real portability work, not just a target triple.
 

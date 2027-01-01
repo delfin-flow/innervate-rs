@@ -22,6 +22,7 @@ use serde::Deserialize;
 use crate::commands::error::{human_message, CliError};
 use crate::domain::config::{ConfigOverrides, ProviderSelection, SessionStoreKind};
 use crate::domain::confinement::ConfinementMode;
+use crate::domain::context::{ContextPolicyMode, ContextWindowTable};
 use crate::domain::effort::Effort;
 use crate::domain::expert::ExpertProfile;
 use crate::domain::pricing::{PriceRates, PricingTable};
@@ -61,6 +62,11 @@ pub struct Cli {
     /// `session_store = "file"` for a one-shot.
     #[arg(long, value_name = "ID")]
     pub session: Option<String>,
+
+    /// Per-run system prompt for `-p`/the bare prompt (D40): placed at the front of the
+    /// provider request and never written to the stored conversation transcript.
+    #[arg(long = "system-prompt", value_name = "TEXT")]
+    pub system_prompt: Option<String>,
 
     /// Config mirrors (D31): every config option as a CLI flag, the highest config layer on
     /// `start`, `-p` and `config validate`.
@@ -140,6 +146,10 @@ pub struct ConfigArgs {
     #[arg(long = "confinement", value_name = "MODE", value_parser = parse_confinement)]
     pub confinement: Option<ConfinementMode>,
 
+    /// Engine context policy (`context_policy`): prune or none (D38).
+    #[arg(long = "context-policy", value_name = "MODE", value_parser = parse_context_policy)]
+    pub context_policy: Option<ContextPolicyMode>,
+
     /// Maximum turns per run (`[limits] max_turns`).
     #[arg(long = "max-turns", value_name = "N")]
     pub max_turns: Option<u64>,
@@ -185,6 +195,11 @@ pub struct ConfigArgs {
     #[arg(long = "price", value_name = "JSON", value_parser = parse_price)]
     price: Vec<PriceJson>,
 
+    /// One `[context_windows]` entry as JSON: `{provider, model, tokens}` (D38). Replaces the
+    /// file's whole `context_windows` table.
+    #[arg(long = "context-window", value_name = "JSON", value_parser = parse_context_window)]
+    context_window: Vec<ContextWindowJson>,
+
     /// One `[[expert]]` profile as JSON. Replaces the file's whole `[[expert]]` block.
     #[arg(long = "expert", value_name = "JSON", value_parser = parse_expert)]
     expert: Vec<ExpertJson>,
@@ -213,6 +228,9 @@ impl ConfigArgs {
         }
         if self.confinement.is_some() {
             return Some("--confinement".to_string());
+        }
+        if self.context_policy.is_some() {
+            return Some("--context-policy".to_string());
         }
         if self.max_turns.is_some() {
             return Some("--max-turns".to_string());
@@ -256,6 +274,9 @@ impl ConfigArgs {
         if !self.price.is_empty() {
             return Some("--price".to_string());
         }
+        if !self.context_window.is_empty() {
+            return Some("--context-window".to_string());
+        }
         if !self.expert.is_empty() {
             return Some("--expert".to_string());
         }
@@ -289,6 +310,11 @@ impl ConfigArgs {
             None
         } else {
             Some(build_pricing(&self.price)?)
+        };
+        let context_windows = if self.context_window.is_empty() {
+            None
+        } else {
+            Some(build_context_windows(&self.context_window)?)
         };
         let experts = if self.expert.is_empty() {
             None
@@ -326,6 +352,8 @@ impl ConfigArgs {
             max_subprocess_memory_bytes: self.max_subprocess_memory_bytes,
             pricing,
             confinement: self.confinement,
+            context_policy: self.context_policy,
+            context_windows,
             experts,
         })
     }
@@ -379,6 +407,11 @@ fn parse_confinement(value: &str) -> Result<ConfinementMode, String> {
     }
 }
 
+fn parse_context_policy(value: &str) -> Result<ContextPolicyMode, String> {
+    ContextPolicyMode::parse(value)
+        .ok_or_else(|| format!("must be `prune` or `none`, not `{value}`"))
+}
+
 /// One `--price` JSON object (D31): the same keys as a `[pricing]` table.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -393,6 +426,15 @@ struct PriceJson {
     cache_read: Option<u64>,
     #[serde(default)]
     cache_write: Option<u64>,
+}
+
+/// One `--context-window` JSON object (D38): provider, model and window in tokens.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContextWindowJson {
+    provider: String,
+    model: String,
+    tokens: u64,
 }
 
 /// One `--expert` JSON object (D31): one `[[expert]]` table's keys.
@@ -440,6 +482,10 @@ fn parse_price(value: &str) -> Result<PriceJson, String> {
     serde_json::from_str(value).map_err(|e| e.to_string())
 }
 
+fn parse_context_window(value: &str) -> Result<ContextWindowJson, String> {
+    serde_json::from_str(value).map_err(|e| e.to_string())
+}
+
 fn parse_expert(value: &str) -> Result<ExpertJson, String> {
     serde_json::from_str(value).map_err(|e| e.to_string())
 }
@@ -469,6 +515,33 @@ fn build_pricing(entries: &[PriceJson]) -> Result<PricingTable, CliError> {
                 cache_write: entry.cache_write.unwrap_or(0),
             },
         );
+    }
+    Ok(table)
+}
+
+/// Build the CLI `context_windows` table (D38); a duplicate provider+model is a config error
+/// (exit 3) and a zero window is refused there too.
+fn build_context_windows(entries: &[ContextWindowJson]) -> Result<ContextWindowTable, CliError> {
+    let mut table = ContextWindowTable::default();
+    for entry in entries {
+        if table.tokens(&entry.provider, &entry.model).is_some() {
+            return Err(CliError::config(format!(
+                "context_windows: duplicate entry for provider `{}` model `{}`",
+                entry.provider, entry.model
+            )));
+        }
+        if entry.provider.trim().is_empty() || entry.model.trim().is_empty() {
+            return Err(CliError::config(
+                "context_windows: provider and model keys must be non-empty".to_string(),
+            ));
+        }
+        if entry.tokens == 0 {
+            return Err(CliError::config(format!(
+                "context_windows: `{}` / `{}` must declare at least 1 token",
+                entry.provider, entry.model
+            )));
+        }
+        table.insert(&entry.provider, &entry.model, entry.tokens);
     }
     Ok(table)
 }
@@ -632,6 +705,11 @@ pub struct RunArgs {
     #[arg(long, value_name = "ID")]
     pub session: Option<String>,
 
+    /// Per-run system prompt (D40): placed at the front of each provider request and never
+    /// written to the stored conversation transcript.
+    #[arg(long = "system-prompt", value_name = "TEXT")]
+    pub system_prompt: Option<String>,
+
     /// Per-run model/provider/effort overrides (D29).
     #[command(flatten)]
     pub selection: SelectionArgs,
@@ -781,5 +859,56 @@ mod tests {
         assert!(
             parse_mcp_server("{\"name\":\"x\",\"command\":\"/bin/true\",\"bogus\":1}").is_err()
         );
+    }
+    #[test]
+    fn context_mirrors_build_the_cli_layer_and_refuse_bad_entries() {
+        use crate::domain::context::ContextPolicyMode;
+
+        let args = ConfigArgs {
+            context_policy: Some(ContextPolicyMode::None),
+            context_window: vec![ContextWindowJson {
+                provider: "genai".into(),
+                model: "openai::x".into(),
+                tokens: 4096,
+            }],
+            ..ConfigArgs::default()
+        };
+        let overrides = args
+            .to_overrides(&selection(None, None))
+            .expect("overrides");
+        assert_eq!(overrides.context_policy, Some(ContextPolicyMode::None));
+        let windows = overrides.context_windows.expect("windows");
+        assert_eq!(windows.tokens("genai", "openai::x"), Some(4096));
+
+        let dup = ConfigArgs {
+            context_window: vec![
+                ContextWindowJson {
+                    provider: "genai".into(),
+                    model: "openai::x".into(),
+                    tokens: 1,
+                },
+                ContextWindowJson {
+                    provider: "genai".into(),
+                    model: "openai::x".into(),
+                    tokens: 2,
+                },
+            ],
+            ..ConfigArgs::default()
+        };
+        let err = dup.to_overrides(&selection(None, None)).unwrap_err();
+        assert_eq!(err.exit, crate::domain::exit::Exit::Config);
+
+        let zero = ConfigArgs {
+            context_window: vec![ContextWindowJson {
+                provider: "genai".into(),
+                model: "openai::x".into(),
+                tokens: 0,
+            }],
+            ..ConfigArgs::default()
+        };
+        let err = zero.to_overrides(&selection(None, None)).unwrap_err();
+        assert_eq!(err.exit, crate::domain::exit::Exit::Config);
+        assert!(parse_context_window("{\"provider\":\"genai\"}").is_err());
+        assert!(parse_context_policy("bogus").is_err());
     }
 }

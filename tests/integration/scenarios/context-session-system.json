@@ -1,0 +1,8 @@
+{
+  "name": "context-session-system",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "text": "first reply" },
+    { "text": "second reply" }
+  ]
+}

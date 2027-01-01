@@ -47,11 +47,18 @@ a CLI mirror for every config option (CLI > env > file > default, D31) and the `
 next model and retrying the same turn (no wait, retry budget only on the last model), with a
 `provider_fallback` event + session entry and pricing completeness for every chain model.
 
-Next work is **S18a** then **S18b** — the embedding-seam prerequisites and the public API
-(`reviews/plan.md` Focus 1, D38–D41); the container recipe and docs gate follow S18b.
+**S18a** delivered the embedding-seam prerequisites (D38–D40): declared per-model context windows,
+the switchable `ContextPolicy` seam (engine prune default + crate host hook), a typed
+`context_window_exceeded` (exit 11) before dispatch and a `context_policy` audit entry; per-turn
+`TurnUsage` session entries (OTel GenAI shape + price estimate); the system prompt as a per-run
+field (single System message at the front, never in the stored transcript, legacy transcripts
+normalised on write); and the config/CLI-mirror surface (`context_policy`, `[context_windows]`,
+`--context-policy`, `--context-window`, `config init`/`validate`). Next work is **S18b** — the
+embedding seam public API and non-interactive approvals (`reviews/plan.md` Focus 1, D41); the
+container recipe and docs gate follow S18b.
 
-The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **344 Rust tests** with
-`cli,demo,mcp`), `just panic-free`, and `just integration` (TypeScript, 35 files / **192 tests**;
+The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **354 Rust tests** with
+`cli,demo,mcp`), `just panic-free`, and `just integration` (TypeScript, 36 files / **196 tests**;
 the opt-in live suite is excluded).
 
 ## Story cards
@@ -84,7 +91,7 @@ the opt-in live suite is excluded).
 | ✅ | S14 — Per-run model, provider and effort selection | `Effort` type + `provider_effort` config; `--config` on `-p`; `--model`/`--provider`/`--effort` on `-p` and `run`; `runs.start` params; crate `RunRequest` overrides; adapter `reasoning_effort`; pricing + audit against the effective selection (D29) | `-p --model`/`--effort` and daemon `run --model`/`--effort` record the effective selection in `ProviderSelected`; override pricing uses the effective model's rates; unknown effort → exit 2; `--provider` without `--model` → exit 2; unknown provider → `capability_missing`; `just check` + `just integration` green |
 | ✅ | S15 — Long conversations (session transcript) | `ConversationStore` contract (memory + file), `RunRequest.session_id`, loop load/append/save, `--session` on `-p`/`run`, daemon `session_id` + `session_busy`, model/effort switch per run (D30) | two runs on one session carry the transcript (`replay` shows the history); failed run leaves it unchanged; memory store refused for `-p --session`; malformed id → exit 2; concurrent same-session run → `session_busy`; `just check` + `just integration` green |
 | ✅ | S16 — `config` subcommand + CLI mirrors every config option + provider feature | `config init` (commented valid example) and `config validate` (strict + consistency + referenced policy + pricing completeness); CLI config layer over env/file for every option (scalar flags, JSON structured flags for pricing/experts/mcp servers); `AppConfig::validate` (genai needs a model, demo refuses a model); `start`/`-p` boot from CLI flags with no config file; client commands refuse config-mirror flags (D31); `cli` implies `provider-genai`, `build-integration` drops the separate provider binary (D32) | zero-config `-p --provider genai --model …` reaches the credential check (exit 3) not the demo provider; `config init` → `config validate` exit 0; unknown key / genai-without-model / demo-with-model / pricing gap / bad policy path → exit 3 naming it; CLI --max-turns overrides the file; `cargo build --features cli` has the real adapter; `just check` + `just integration` green |
-| ⬜ | S18a — Engine prerequisites for the embedding seam (D38, D39, D40) | declared per-model context window + `ContextPolicy` seam (engine-default prune + host-supplied hook, switchable, host wins) + typed `context_window_exceeded` before dispatch + context-policy session entry; per-turn `TurnUsage` session entry (OTel GenAI shape, priced estimate); system prompt as a per-run field (stripped from the saved transcript, existing transcripts normalised on next write); config surface with CLI mirrors per D31 and `config init`/`validate` | scripted-server scenario: an over-window run stops typed **before** any provider request; a prune scenario shows the reduction and the policy entry in `replay`; two runs on one session with a resent system message carry exactly one system message and a stable prefix; replay reconstructs per-turn usage and cache-hit ratio; `just check` + `just integration` green |
+| ✅ | S18a — Engine prerequisites for the embedding seam (D38, D39, D40) | declared per-model context window + `ContextPolicy` seam (engine-default prune + host-supplied hook, switchable, host wins) + typed `context_window_exceeded` before dispatch + context-policy session entry; per-turn `TurnUsage` session entry (OTel GenAI shape, priced estimate); system prompt as a per-run field (stripped from the saved transcript, existing transcripts normalised on next write); config surface with CLI mirrors per D31 and `config init`/`validate` | scripted-server scenario: an over-window run stops typed **before** any provider request; a prune scenario shows the reduction and the policy entry in `replay`; two runs on one session with a resent system message carry exactly one system message and a stable prefix; replay reconstructs per-turn usage and cache-hit ratio; `just check` + `just integration` green |
 | ⬜ | S18b — Embedding seam: curated public API, host tools, non-interactive approvals (D41; informed by the oh-my-pi analysis) | host-facing public API — host-registered typed `Tool`s, per-run `PolicySnapshot`, run entry, events, errors; curated public surface (D36 L3: internal modules private); durable approval request/response (default-deny, expiry, reason) beside the existing CLI/socket protocol; domain-tool example host with a zero-key scripted provider | domain-tool example host (not shell/filesystem): allowed call, denied call returned to the model as a typed result with the run continuing, budget stop, approval answered non-interactively and refused on expiry, `replay` excerpt; `just check` + `just integration` green |
 | ✅ | S17 — Model fallback chain (D33) | `provider_fallback_models` config + `--fallback-model` mirror/per-run override + `runs.start` `fallback_models` + `RunRequest.fallback_models`; loop advances to the next model on a pre-event provider-turn failure (same turn, no wait), `provider_fallback` event + session entry, retry budget only on the last model, pricing completeness for every chain model | a 429/500/402-quota failure on a tool turn switches to the fallback model, retries the same turn and the run finishes; exhausted chain ends `provider_limited`; pricing uses the switched model; replay records the switch; config/CLI validation errors exit 3/2; `just check` + `just integration` green |
 
@@ -121,6 +128,7 @@ are a separate, private artifact referenced by stem only.
 | `24-s14-selection.md` | S14 — `Effort`, `provider_effort`, per-run `--model`/`--provider`/`--effort`, effective pricing/audit (D29) |
 | `25-s15-long-sessions.md` | S15 — `ConversationStore`, `--session`/`session_id`, `session_busy` (D30) |
 | `26-s16-config-cli.md` | S16 — `config init`/`validate`, CLI mirror of every config option, `cli` implies `provider-genai` (D31/D32) |
+| `27-s18a-context-embedding-prereqs.md` | S18a — context window guard + `ContextPolicy` seam, per-turn `TurnUsage`, per-run system prompt (D38–D40) |
 
 The model notes for S4f–S6c ran in order (stems):
 `…-06-flash-innervate-s4f-approval-cli` (delivered),
@@ -137,13 +145,13 @@ as are the S12–S15 notes (`…-05-…-s12-live-smoke`, `…-06-…-s13-mcp-tes
 `…-07-…-s13-mcp-adapter`, `…-08-…-s14-selection-tests`, `…-09-…-s14-selection-impl`,
 `…-10-…-s15-sessions-tests`, `…-11-…-s15-sessions-impl`), as are the S16 notes
 (`…-12-flash-innervate-s16-config-cli-tests`, `…-13-v4-pro-innervate-s16-config-cli-impl`).
-The S17 note (`…-14-v4-pro-innervate-s17-model-fallback-impl`) is delivered. Queued: **S18a**
-then **S18b** (`reviews/plan.md` Focus 1); no handoff notes written yet.
+The S17 note (`…-14-v4-pro-innervate-s17-model-fallback-impl`) is delivered; **S18a** is delivered
+in this change. Queued: **S18b** (`reviews/plan.md` Focus 1, D41).
 
 ## Test coverage
 
 `tests/integration` (pnpm + Vitest, black-box against the built binary) now covers every capability
-family end to end — **35 files / 192 tests**: cli, daemon lifecycle, run/streaming, protocol,
+family end to end — **36 files / 196 tests** (the S18a context suite adds 4): cli, daemon lifecycle, run/streaming, protocol,
 protocol edges (truncated body, unknown method, attach beyond the end, seq contiguity, concurrent
 runs, frame boundary), approvals, fs, process/reaping, subprocess rlimits, `tools --policy-profile`,
 budgets and deadlines, experts, tools over the daemon, cancellation semantics, session depth (replay with tool
@@ -152,7 +160,7 @@ one-shot, the feature-split no-demo binary, per-run selection, long conversation
 the model fallback chain, plus the agentic-loop provider-limit, spend-limit and byte-budget
 scenarios. The opt-in live suite
 (`src/live/`, `just integration-live`) is excluded from the gate. The Rust side stays the contract lock
-(**344 tests** with `cli,demo,mcp`).
+(**354 tests** with `cli,demo,mcp`).
 
 Findings from writing that suite, all fixed in the same change:
 

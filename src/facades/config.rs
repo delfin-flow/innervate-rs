@@ -14,6 +14,7 @@ use crate::domain::config::{
     AppConfig, ConfigLayer, ConfigOverrides, ProviderSelection, SessionStoreKind,
 };
 use crate::domain::confinement::ConfinementMode;
+use crate::domain::context::{ContextPolicyMode, ContextWindow, ContextWindowTable};
 use crate::domain::effort::Effort;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::expert::ExpertProfile;
@@ -126,6 +127,8 @@ impl FileConfig {
                     max_subprocess_memory_bytes: raw.limits.max_subprocess_memory_bytes,
                     pricing: Some(PricingTable::from(raw.pricing)),
                     confinement: raw.confinement,
+                    context_policy: raw.context_policy,
+                    context_windows: Some(ContextWindowTable::from(raw.context_windows)),
                     experts: Some(experts),
                 };
                 // The CLI layer outranks env outranks file (D31); the env layer stays beside the
@@ -289,6 +292,12 @@ struct RawConfig {
     session_store: Option<SessionStoreKind>,
     /// `off` (default) or `landlock` (R15).
     confinement: Option<ConfinementMode>,
+    /// Engine context policy selection (`prune` default, or `none`; D38).
+    context_policy: Option<ContextPolicyMode>,
+    /// `[context_windows."<provider>"."<model>"]` tables with `tokens = <n>` (D38).
+    #[serde(default)]
+    context_windows:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, ContextWindow>>,
     #[serde(default)]
     limits: RawLimits,
     /// `[pricing."<provider>"."<model>"]` array of tables: integer micro-units per million

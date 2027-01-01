@@ -5,6 +5,7 @@ pub mod approval;
 pub mod clock;
 pub mod config;
 pub mod confinement;
+pub mod context;
 #[cfg(feature = "cli")]
 pub mod control;
 pub mod conversation;

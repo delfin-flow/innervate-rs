@@ -1099,6 +1099,10 @@ mod tests {
                     effort: None,
                     session_id: None,
                     fallback_models: Vec::new(),
+                    system_prompt: None,
+                    context_policy: Default::default(),
+                    context_windows: Default::default(),
+                    context_policy_hook: None,
                 },
                 CancellationToken::new(),
             )

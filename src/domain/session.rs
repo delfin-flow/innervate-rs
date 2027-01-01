@@ -64,6 +64,30 @@ pub enum SessionEntryKind {
         to: String,
         reason: String,
     },
+    /// A context policy application before a provider request (D38): which policy ran, the
+    /// declared window, the estimated tokens before and after, and what was removed. Recorded
+    /// so replay shows why a request was trimmed or stopped.
+    ContextPolicy {
+        policy: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_tokens: Option<u64>,
+        estimated_tokens_in: u64,
+        estimated_tokens_out: u64,
+        removed_tool_results: u64,
+        removed_messages: u64,
+    },
+    /// Per-turn provider usage (D39): the provider-reported counters (OTel GenAI shape —
+    /// input/output/reasoning/cache read/cache write) plus the host price estimate when the
+    /// effective model is priced. Makes cache-hit ratio and fallback cost reconstructable
+    /// from replay alone.
+    TurnUsage {
+        turn: u64,
+        provider: String,
+        model: String,
+        usage: Usage,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_micros: Option<u64>,
+    },
     /// The spent host-side spend cap that ended the run (D24/S9): which cap, its limit, the
     /// usage against it, and the run's usage totals.
     SpendLimit {
@@ -97,6 +121,8 @@ impl SessionEntryKind {
             SessionEntryKind::ToolResult(_) => "tool_result",
             SessionEntryKind::ProviderLimited { .. } => "provider_limited",
             SessionEntryKind::ProviderFallback { .. } => "provider_fallback",
+            SessionEntryKind::ContextPolicy { .. } => "context_policy",
+            SessionEntryKind::TurnUsage { .. } => "turn_usage",
             SessionEntryKind::SpendLimit { .. } => "spend_limit",
             SessionEntryKind::Outcome { .. } => "outcome",
         }
@@ -246,6 +272,21 @@ mod tests {
                 from: "openai::test-model".to_string(),
                 to: "openai::alt-model".to_string(),
                 reason: "rate_limited".to_string(),
+            },
+            SessionEntryKind::ContextPolicy {
+                policy: "prune".to_string(),
+                window_tokens: Some(4000),
+                estimated_tokens_in: 5000,
+                estimated_tokens_out: 3900,
+                removed_tool_results: 1,
+                removed_messages: 0,
+            },
+            SessionEntryKind::TurnUsage {
+                turn: 1,
+                provider: "genai".to_string(),
+                model: "openai::test-model".to_string(),
+                usage: Usage::default(),
+                cost_micros: Some(7),
             },
             SessionEntryKind::SpendLimit {
                 cap: "max_total_tokens".to_string(),

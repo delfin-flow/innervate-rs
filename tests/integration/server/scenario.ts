@@ -61,8 +61,13 @@ export function splitArguments(value: string, count: number): string[] {
   return fragments;
 }
 
+/** A deterministic large tool-result payload for the context-prune scenario (D38). */
+const BIG_TEXT = "x".repeat(4000);
+
 function replacePlaceholders(value: unknown, outsidePath: string): unknown {
-  if (typeof value === "string") return value.replaceAll("$OUTSIDE_PATH", outsidePath);
+  if (typeof value === "string") {
+    return value.replaceAll("$OUTSIDE_PATH", outsidePath).replaceAll("$BIG_TEXT", BIG_TEXT);
+  }
   if (Array.isArray(value)) return value.map((item) => replacePlaceholders(item, outsidePath));
   if (value && typeof value === "object") {
     return Object.fromEntries(

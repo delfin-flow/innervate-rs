@@ -129,6 +129,8 @@ async fn socket_path_replays_the_in_process_suite() {
         control: Arc::new(UnixControl) as Arc<dyn Control>,
         provider_effort: None,
         provider_fallback_models: Vec::new(),
+        context_policy: Default::default(),
+        context_windows: Default::default(),
     }));
 
     let listener = Arc::new(UnixServerSocket::new(

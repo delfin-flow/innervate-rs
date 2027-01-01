@@ -90,6 +90,10 @@ async fn run_call(
         effort: None,
         session_id: None,
         fallback_models: Vec::new(),
+        system_prompt: None,
+        context_policy: Default::default(),
+        context_windows: Default::default(),
+        context_policy_hook: None,
     };
     loop_
         .run(request, CancellationToken::new())
@@ -364,6 +368,10 @@ async fn cancelling_a_run_reaps_the_grandchild() {
         effort: None,
         session_id: None,
         fallback_models: Vec::new(),
+        system_prompt: None,
+        context_policy: Default::default(),
+        context_windows: Default::default(),
+        context_policy_hook: None,
     };
 
     let cancel = CancellationToken::new();

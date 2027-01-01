@@ -453,6 +453,8 @@ fn bootstrap_impl(
             control: Arc::clone(&control),
             provider_effort: config.provider_effort,
             provider_fallback_models: config.provider_fallback_models.clone(),
+            context_policy: config.context_policy,
+            context_windows: config.context_windows.clone(),
         });
         let _daemon = build_module::<dyn Daemon, NullDaemon, GuardedDaemon>(
             &wiring,

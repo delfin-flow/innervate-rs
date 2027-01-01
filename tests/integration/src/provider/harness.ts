@@ -120,10 +120,18 @@ export interface PricingEntry {
   cache_write?: number;
 }
 
+export interface ContextWindowEntry {
+  provider: string;
+  model: string;
+  tokens: number;
+}
+
 export interface ScenarioOptions {
   limits?: Record<string, number>;
   requireApproval?: boolean;
   pricing?: PricingEntry[];
+  contextPolicy?: "prune" | "none";
+  contextWindows?: ContextWindowEntry[];
 }
 
 /** Write the config + policy for one scenario and return the config path. */
@@ -149,6 +157,12 @@ async function writeScenarioConfig(
     return ["", `[pricing.${tomlString(entry.provider)}.${tomlString(entry.model)}]`, ...rates];
   });
 
+  const contextWindows = (options.contextWindows ?? []).flatMap((entry) => [
+    "",
+    `[context_windows.${tomlString(entry.provider)}.${tomlString(entry.model)}]`,
+    `tokens = ${entry.tokens}`,
+  ]);
+
   const config = [
     'provider = "genai"',
     // genai selects the adapter from the model namespace; `openai::` targets the
@@ -160,10 +174,14 @@ async function writeScenarioConfig(
     `policy_profile_path = ${tomlString(policyPath)}`,
     'session_store = "file"',
     'confinement = "landlock"',
+    ...(options.contextPolicy
+      ? [`context_policy = ${tomlString(options.contextPolicy)}`]
+      : []),
     "",
     "[limits]",
     ...Object.entries(limits).map(([key, value]) => `${key} = ${value}`),
     ...pricing,
+    ...contextWindows,
     "",
   ].join("\n");
 

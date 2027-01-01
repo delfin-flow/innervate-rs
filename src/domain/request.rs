@@ -1,14 +1,18 @@
 //! Request types: the provider turn request and the run request.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::budget::Budget;
 use super::config::Limits;
+use super::context::{ContextPolicyMode, ContextWindowTable};
 use super::effort::Effort;
 use super::message::Message;
 use super::policy::PolicySnapshot;
 use super::pricing::PricingTable;
+use crate::contracts::context::ContextPolicy;
 use crate::contracts::tool::ToolCatalog;
 
 /// A typed provider/model selection (D10/R31: R6's provider axis).
@@ -91,4 +95,13 @@ pub struct RunRequest {
     /// Named conversation session (D30). `Some(id)` continues the stored transcript of `id`
     /// and saves the extended transcript on a clean finish; `None` = a stateless run.
     pub session_id: Option<String>,
+    /// Per-run system prompt (D40): placed at the front of each provider request and never
+    /// written to the stored conversation transcript.
+    pub system_prompt: Option<String>,
+    /// Which engine context policy runs before each provider request (D38).
+    pub context_policy: ContextPolicyMode,
+    /// Declared per-model context windows in tokens (D38); empty = no window declared.
+    pub context_windows: ContextWindowTable,
+    /// Crate-level host context policy hook (D38). Wins over `context_policy` when present.
+    pub context_policy_hook: Option<Arc<dyn ContextPolicy>>,
 }

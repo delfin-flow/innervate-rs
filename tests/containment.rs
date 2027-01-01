@@ -217,6 +217,10 @@ fn request(tools: innervate_rs::contracts::tool::ToolCatalog) -> RunRequest {
         effort: None,
         session_id: None,
         fallback_models: Vec::new(),
+        system_prompt: None,
+        context_policy: Default::default(),
+        context_windows: Default::default(),
+        context_policy_hook: None,
     }
 }
 
@@ -474,6 +478,10 @@ async fn a_process_panic_still_reaps_the_process_group() {
                 effort: None,
                 session_id: None,
                 fallback_models: Vec::new(),
+                system_prompt: None,
+                context_policy: Default::default(),
+                context_windows: Default::default(),
+                context_policy_hook: None,
             },
             CancellationToken::new(),
         )
@@ -626,6 +634,8 @@ async fn runtime_status_reports_the_module_roster() {
         control: Arc::new(UnixControl) as Arc<dyn Control>,
         provider_effort: None,
         provider_fallback_models: Vec::new(),
+        context_policy: Default::default(),
+        context_windows: Default::default(),
     }));
 
     let listener = Arc::new(UnixServerSocket::new(

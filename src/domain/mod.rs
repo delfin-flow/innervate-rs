@@ -10,6 +10,7 @@ pub mod budget;
 pub mod concurrency;
 pub mod config;
 pub mod confinement;
+pub mod context;
 pub mod diagnostics;
 pub mod effect;
 pub mod effort;

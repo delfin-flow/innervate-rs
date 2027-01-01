@@ -253,6 +253,7 @@ impl Client {
         provider: Option<&str>,
         effort: Option<Effort>,
         session_id: Option<&str>,
+        system_prompt: Option<&str>,
         fallback_models: &[String],
     ) -> Result<Exit, ClientError> {
         let mode = mode.resolve(std::io::stdin().is_terminal());
@@ -273,6 +274,10 @@ impl Client {
         // D30: additive optional session id; absent stays absent.
         if let Some(session_id) = session_id {
             params.insert("session_id".to_string(), json!(session_id));
+        }
+        // D40: additive optional system prompt; absent stays absent.
+        if let Some(system_prompt) = system_prompt {
+            params.insert("system_prompt".to_string(), json!(system_prompt));
         }
         // D33: additive optional fallback chain; absent stays absent.
         if !fallback_models.is_empty() {

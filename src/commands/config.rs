@@ -59,6 +59,17 @@ session_store = "memory"
 # Kernel confinement backend: "off" (default) or "landlock".
 confinement = "off"
 
+# --- context management (D38) --------------------------------------------------
+# Engine context policy applied before each provider request: "prune" (default,
+# deterministic oldest tool-result pruning) or "none" (the window guard still runs).
+# context_policy = "prune"
+
+# Declared per-model context window, in tokens. When declared, an over-window request
+# is pruned per the policy and otherwise fails typed `context_window_exceeded` (exit
+# 11) before any provider request is issued.
+# [context_windows."genai"."open_router::<vendor>/<model>:free"]
+# tokens = 128000
+
 # --- limits -------------------------------------------------------------------
 [limits]
 # max_turns = 20

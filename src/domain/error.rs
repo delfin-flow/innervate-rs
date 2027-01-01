@@ -26,6 +26,7 @@ pub enum ErrorCode {
     BudgetUnenforceable,
     Cancelled,
     ProviderLimited,
+    ContextWindowExceeded,
     Internal,
 }
 
@@ -43,6 +44,7 @@ impl ErrorCode {
             ErrorCode::BudgetUnenforceable => "budget_unenforceable",
             ErrorCode::Cancelled => "cancelled",
             ErrorCode::ProviderLimited => "provider_limited",
+            ErrorCode::ContextWindowExceeded => "context_window_exceeded",
             ErrorCode::Internal => "internal",
         }
     }
@@ -61,6 +63,7 @@ impl ErrorCode {
             "budget_unenforceable" => ErrorCode::BudgetUnenforceable,
             "cancelled" => ErrorCode::Cancelled,
             "provider_limited" => ErrorCode::ProviderLimited,
+            "context_window_exceeded" => ErrorCode::ContextWindowExceeded,
             "internal" => ErrorCode::Internal,
             _ => return None,
         })
@@ -80,6 +83,9 @@ impl ErrorCode {
             ErrorCode::Cancelled => "the run was cancelled",
             ErrorCode::ProviderLimited => {
                 "the provider refused the request with a limit or quota state"
+            }
+            ErrorCode::ContextWindowExceeded => {
+                "the request exceeds the model's declared context window"
             }
             ErrorCode::Internal => "an internal error occurred",
         }
@@ -106,6 +112,7 @@ impl ErrorCode {
             ErrorCode::BudgetUnenforceable => Exit::Budget,
             ErrorCode::Cancelled => Exit::Cancelled,
             ErrorCode::ProviderLimited => Exit::ProviderLimited,
+            ErrorCode::ContextWindowExceeded => Exit::ContextWindow,
             ErrorCode::Internal => Exit::Internal,
         }
     }
@@ -211,7 +218,7 @@ impl<'de> Deserialize<'de> for Error {
 mod tests {
     use super::*;
 
-    const ALL_CODES: [ErrorCode; 11] = [
+    const ALL_CODES: [ErrorCode; 12] = [
         ErrorCode::UnsupportedVersion,
         ErrorCode::CapabilityMissing,
         ErrorCode::PolicyDenied,
@@ -222,6 +229,7 @@ mod tests {
         ErrorCode::BudgetUnenforceable,
         ErrorCode::Cancelled,
         ErrorCode::ProviderLimited,
+        ErrorCode::ContextWindowExceeded,
         ErrorCode::Internal,
     ];
 
@@ -247,6 +255,7 @@ mod tests {
             (ErrorCode::BudgetUnenforceable, Exit::Budget),
             (ErrorCode::Cancelled, Exit::Cancelled),
             (ErrorCode::ProviderLimited, Exit::ProviderLimited),
+            (ErrorCode::ContextWindowExceeded, Exit::ContextWindow),
             (ErrorCode::Internal, Exit::Internal),
         ];
         for (code, exit) in table {

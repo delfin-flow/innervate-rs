@@ -20,8 +20,8 @@ boundary — not a file-format toolkit. **Domain capabilities are host tools, no
   which exist, the model chooses from their descriptions, policy limits their resources/roots;
 - "instructions to the model how to operate" live in the tool catalogue (name, description,
   schema, `[[expert]]` charter + required "Not for:" clause) — the engine publishes them with
-  every request; a run-level system prompt is not a current config field (experts carry their
-  own `system_prompt`).
+  every request; a run-level system prompt is a per-run field (`--system-prompt` /
+  `runs.start.system_prompt` / `RunRequest.system_prompt`; experts carry their own `system_prompt`).
 
 Example (workstation assistant): a user asks for a project zip to be processed and returned with
 fixed tests and updated docs. The host exposes the project root through `fs.*` with
@@ -91,8 +91,9 @@ it into a per-job workspace (`/work/<job>`), runs the loop with a policy snapsho
   upload/download outside innervate; long jobs use a conversation session (D30) and per-run
   model/effort overrides (D29). Multi-tenancy = one container per job/tenant, or per-tenant
   workspaces + policy snapshots — innervate itself has no auth, tenancy or HTTP transport.
-- The host may prepend a system `Message` in `RunRequest.messages` today (the crate path); a
-  config/CLI run-level system prompt is not exposed yet.
+- The host may supply a per-run system prompt (`RunRequest.system_prompt`, a `Message::system` in
+  `RunRequest.messages`, `runs.start.system_prompt`, or `--system-prompt` on the CLI); it is
+  placed at the front of each provider request and never stored in the conversation transcript (D40).
 
 ## 4. Other candidate directions (recorded, not committed)
 

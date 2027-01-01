@@ -7,7 +7,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D41 — Approvals over the API are a durable request/response, default-deny (S18b)
 
-- **Date:** 2026-12-31 · **Status:** accepted (booked for S18b)
+- **Date:** 2026-12-31 · **Status:** accepted (booked for S18b; delivered with S18b)
 - **Decision:** the host-facing API exposes approvals as a durable request/response pair, not a
   prompt on a terminal:
   1. A pending approval is a request carrying the call id, the canonical resource, the effect
@@ -27,7 +27,7 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ## D40 — The system prompt is a per-run request field, never session history
 
-- **Date:** 2026-12-31 · **Status:** accepted
+- **Date:** 2026-12-31 · **Status:** accepted (implemented with S18a)
 - **Decision:** a `Message::system` in a run's request is placed at the front of that request's
   message list by the adapter and is **not** written to the stored session transcript. On a
   continued session (`--session`/`session_id`) the transcript contributes conversation messages
@@ -38,10 +38,15 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
   bloating the transcript and invalidating the whole prefix cache whenever the system text changes.
 - **What it forecloses:** a system prompt accumulated as history; multiple system messages in
   one provider request; a continued session that silently inherits a previous run's system prompt.
+- **Implemented in S18a (2026-12-31):** `RunRequest.system_prompt`, `runs.start.system_prompt`
+  and `--system-prompt` on `run`/`-p`/the bare prompt; a `Message::system` in the request is
+  hoisted with it into a single System message at the front of each provider request. The loop
+  strips System messages on load and filters them out of every save (legacy transcript
+  normalised on the next write), and the per-run audit input entries never contain it.
 
 ## D39 — Per-turn usage is recorded in the session log (OTel GenAI shape)
 
-- **Date:** 2026-12-31 · **Status:** accepted
+- **Date:** 2026-12-31 · **Status:** accepted (implemented with S18a)
 - **Decision:** each provider turn appends a `SessionEntryKind::TurnUsage { turn, provider, model,
   usage }` entry to the per-run log with the provider-reported counters that the `Usage` contract
   already carries (input, output, reasoning, cache read, cache write) plus the host price estimate
@@ -53,10 +58,14 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
   cost of a model fallback (D33) cannot be audited from the replayable record.
 - **What it forecloses:** cache-hit telemetry that exists only in a live stream; zero-filled
   counters for missing provider data (the `Option` discipline stays).
+- **Implemented in S18a (2026-12-31):** `SessionEntryKind::TurnUsage { turn, provider, model,
+  usage, cost_micros? }` appended after every completed provider turn (`turn` is 1-based,
+  `cost_micros` present when the effective model has a pricing entry); recorded even when the
+  turn's usage later trips a spend cap, so the audit shows what was spent.
 
 ## D38 — Context growth is bounded by a declared window and a switchable policy
 
-- **Date:** 2026-12-31 · **Status:** accepted
+- **Date:** 2026-12-31 · **Status:** accepted (implemented with S18a)
 - **Decision:**
   1. **Declared window.** A per-model context window can be declared in host config (strict
      schema, CLI mirror per D31, listed by `config init`/`config validate`). With a window
@@ -77,6 +86,18 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 - **What it forecloses:** silent provider-side overflow; a host-only undocumented compaction
   recipe; a single mandatory policy; an unbounded `--session` growing without limit until the
   provider refuses.
+- **Implemented in S18a (2026-12-31):** `context_policy = "prune" | "none"` (default `prune`;
+  `--context-policy` mirror) and `[context_windows."<provider>"."<model>"] tokens = <n>`
+  (`--context-window '{provider,model,tokens}'` repeatable mirror, whole-table replace) in host
+  config and `config init`/`validate`; the `ContextPolicy` trait in `contracts/context.rs` with
+  `PruneContextPolicy`/`NoContextPolicy` in `domain/context.rs` and a crate-level
+  `RunRequest.context_policy_hook` that wins over config. The estimate is deterministic
+  (`ceil(bytes / 4)` over neutral message content including framing). Policy applications are
+  audited as `SessionEntryKind::ContextPolicy { policy, window_tokens?, estimated_tokens_in,
+  estimated_tokens_out, removed_tool_results, removed_messages }`. An over-window request after
+  the policy ran terminates before dispatch as `ErrorCode::ContextWindowExceeded`
+  (`context_window_exceeded`, new exit code **11**) with detail
+  `{ window, estimated_tokens, policy, provider, model }`.
 
 ## D37 — Capabilities and media live outside the engine
 

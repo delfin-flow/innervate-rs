@@ -38,6 +38,7 @@ pub async fn run(
     provider: Option<String>,
     effort: Option<Effort>,
     session_id: Option<String>,
+    system_prompt: Option<String>,
 ) -> Result<Exit, CliError> {
     let config_cap = app::get::<Arc<dyn Config>>()
         .map_err(|e| CliError::internal(format!("config not registered: {e}")))?;
@@ -79,6 +80,10 @@ pub async fn run(
         effort,
         session_id,
         fallback_models: config.provider_fallback_models.clone(),
+        system_prompt,
+        context_policy: config.context_policy,
+        context_windows: config.context_windows.clone(),
+        context_policy_hook: None,
     };
 
     let mut stream = run_service.run(request, CancellationToken::new());

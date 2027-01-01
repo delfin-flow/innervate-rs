@@ -11,7 +11,7 @@ work; every action is reachable from the CLI.
 
 | Command | What it does |
 |---|---|
-| `innervate run [PROMPT]` | Run a prompt (the primary command — also the default when no subcommand is given). Prompt from the positional argument, `--prompt`, or stdin; a run with no prompt is a usage error, never a hang. Takes `--session` (D30) and `--model`/`--provider`/`--effort` (D29) and forwards them to `runs.start`. |
+| `innervate run [PROMPT]` | Run a prompt (the primary command — also the default when no subcommand is given). Prompt from the positional argument, `--prompt`, or stdin; a run with no prompt is a usage error, never a hang. Takes `--session` (D30), `--system-prompt` (D40), and `--model`/`--provider`/`--effort` (D29) and forwards them to `runs.start`. |
 | `innervate start` (`-s`, `--start`) | Run the runtime in the foreground (the daemon). Canonical spelling is `start`; `--start` is a hidden alias. Accepts the config mirror flags (D31). |
 | `innervate stop` | Shut the runtime down, cancelling in-flight runs. |
 | `innervate cancel <run_id>` | Cancel one run (distinct from `stop`: same event outcome, smaller blast radius). |
@@ -65,6 +65,8 @@ A mirror flag before a client subcommand (e.g. `innervate --max-turns 1 status`)
 | `--policy-profile <PATH>` | `policy_profile_path` |
 | `--session-store <memory|file>` | `session_store` |
 | `--confinement <off|landlock>` | `confinement` |
+| `--context-policy <prune|none>` | `context_policy` (D38) |
+| `--context-window <JSON>` | `[context_windows]` (D38; repeatable `{provider, model, tokens}`; replaces the whole table) |
 | `--max-turns`, `--max-tool-calls`, `--max-outstanding-calls`, `--approval-wait-ms`, `--run-deadline-ms`, `--tool-deadline-ms`, `--provider-retry-budget-ms`, `--max-total-tokens`, `--max-cost-micros`, `--max-bytes-in`, `--max-bytes-out`, `--max-subprocess-cpu-ms`, `--max-subprocess-memory-bytes` | the matching `[limits]` key |
 
 Structured options take one JSON object per repeated flag, with the same keys as the TOML table;
@@ -74,6 +76,7 @@ field or a missing required field is a usage error (exit 2) naming the flag; a d
 
 ```sh
 # --price → {provider, model, input?, output?, cache_read?, cache_write?}
+# --context-window → {provider, model, tokens}
 # --expert → one [[expert]] table
 # --mcp-server → {name, command, args?}   (only with the `mcp` feature)
 innervate -p --provider genai --model open_router::<vendor>/<model>:free \
@@ -117,8 +120,8 @@ text out of a pipe (R1/R20).
 - **Handshake (R6).** Negotiates protocol version, instance id, features and max frame at connect.
   A protocol version mismatch returns `unsupported_version`.
 - **Requests (R5).** `runs.start { prompt, model?, provider?, effort?, session_id?,
-  fallback_models? }` (the last five are optional additive D29/D30/D33 fields; a malformed
-  `effort`, `session_id` or `fallback_models` is a protocol error naming the field), `runs.attach { run_id, from_seq }`, `runs.cancel`,
+  system_prompt?, fallback_models? }` (the optional additive D29/D30/D33/D40 fields; a malformed
+  `effort`, `session_id`, `system_prompt` or `fallback_models` is a protocol error naming the field), `runs.attach { run_id, from_seq }`, `runs.cancel`,
   `runtime.stop`, `runtime.status`, `tools.list`, `sessions.list`, `approval.respond
   { run_id, call_id, token, outcome }`. Every run event carries the per-run `seq`; `runs.attach`
   replays from `from_seq` so a client resumes mid-run or receives the terminal snapshot. An
@@ -174,7 +177,7 @@ present-but-empty string setting (`provider_base_url = ""`, `policy_profile_path
 fallback entry) — empty is an error, never "not set" —
 `provider = "demo"` with a `provider_model_id`, an empty/duplicate/primary-repeating entry in
 `provider_fallback_models`, a non-empty `provider_fallback_models` with `provider = "demo"`,
-`max_outstanding_calls = 0`, a pricing gap for a model when `max_cost_micros` is set, a
+`max_outstanding_calls = 0`, a zero/empty-key `context_windows` entry, a pricing gap for a model when `max_cost_micros` is set, a
 strict-schema violation, or a broken/empty-boundary policy reference — all exit 3 naming the
 offending key/model/path. A missing `INNERVATE_PROVIDER_KEY`
 for a real provider is a warning at `config validate` time; `start` still refuses it.
@@ -196,6 +199,10 @@ provider_effort = "medium"           # boot default effort: off|minimal|low|medi
 policy_profile_path = "/path/to/policy.toml"
 session_store = "memory"             # "memory" (default) or "file" — see Session storage (R26)
 confinement = "off"                  # "off" (default) or "landlock"; INNERVATE_CONFINEMENT overrides
+context_policy = "prune"             # "prune" (default) or "none" (D38)
+
+# [context_windows."genai"."openai::gpt-5"]   # declared per-model context window in tokens (D38)
+# tokens = 128000
 
 [limits]
 max_turns = 20
@@ -271,6 +278,39 @@ is a configuration error, never a silent choice.
 resolution keep their normal behaviour (D20). It is a product setting, not a test hook; the
 agentic-loop suite in
 `tests/integration` uses it to drive the real adapter against a scripted local server.
+
+### Context window, policy and system prompt (D38/D39/D40)
+
+A per-model context window is declared in host config (`[context_windows."<provider>"."<model>"]`
+with `tokens = <n>`); the CLI mirror is `--context-window '{provider,model,tokens}'` (repeatable,
+replaces the file's table). `context_policy` (`prune`, default, or `none`; mirror
+`--context-policy`) selects the engine policy. Before every provider request the loop invokes the
+policy seam (`ContextPolicy`) on the outgoing copy of the message list: the engine default prunes
+the oldest tool-result payloads first (replacing the payload with `{"pruned": true}` while keeping
+the call id and the assistant's tool-call decision; system/user/assistant messages are untouched),
+the `none` policy prunes nothing, and a crate-level host policy (`RunRequest.context_policy_hook`)
+wins over the configured engine policy when present. The token estimate is deterministic —
+`ceil(bytes / 4)` over the neutral message content, message framing included — so pruning
+decisions replay exactly.
+
+Each application is recorded as a `context_policy` session entry (`policy`, `window_tokens`,
+`estimated_tokens_in`, `estimated_tokens_out`, `removed_tool_results`, `removed_messages`). When
+the estimated request still exceeds the declared window after the policy ran, the run terminates
+**before any provider request** with `context_window_exceeded` (exit **11**, detail carries the
+window, estimate, policy, provider and model) — never a provider-side `internal`.
+
+Each completed provider turn appends a `turn_usage` session entry (`turn`, `provider`, `model`,
+the OTel GenAI-shaped provider counters `input_tokens`/`output_tokens`/`reasoning_tokens`/
+`cache_read_tokens`/`cache_write_tokens`, plus `cost_micros` when the effective model has a pricing
+entry), so `replay` alone reconstructs per-turn usage, cache-hit ratio and fallback cost; the
+cumulative `outcome` totals and live `usage_updated` event are unchanged (D39).
+
+The system prompt is a **per-run field** (`--system-prompt` on `run`/`-p`/the bare prompt, the
+`system_prompt` field on `RunRequest`, `runs.start.system_prompt`), or a `Message::system` in the
+request; the loop places exactly one System message at the front of each provider request and
+never writes it to the stored conversation transcript. A continued session contributes conversation
+messages only; a legacy transcript that still carries System messages has them stripped and is
+normalised on the next write (D40).
 
 ### Experts (`[[expert]]`, D10/R31)
 
@@ -382,8 +422,8 @@ against the run's base directory, a `..` that escapes it is refused, then the sn
 A run's audit log is an append-only list of **entries**, never a flattened prompt: input and
 assistant messages, the provider/model selection, the policy snapshot the run authorised against,
 tool calls, each policy decision and its approval resolution, the **transformed** tool result (the
-raw output never enters the log, R15), provider-limit waits, provider-fallback switches (D33), and
-the outcome with usage. The contract is one trait —
+raw output never enters the log, R15), provider-limit waits, provider-fallback switches (D33),
+context-policy applications and per-turn usage (D38/D39), and the outcome with usage. The contract is one trait —
 `Session::append` / `Session::entries` — and a store that opens a log per run
 (`SessionStore::open` / `recorded` / `replay`). Memory is the default; it keeps one log for the
 embedder's lifetime and nothing on disk.
@@ -444,7 +484,10 @@ command.
   + final answer). A save failure fails the run closed as `internal` with detail
   `{"kind":"conversation_save_failed"}`; failed and cancelled runs never save. A missing
   transcript is an empty one; `session_id: None` behaves exactly as a stateless run.
-  Model/provider/effort selection is per run and never stored in the transcript (D29 × D30).
+  Model/provider/effort selection is per run and never stored in the transcript (D29 × D30);
+  the per-run system prompt is placed at the front of each provider request and never stored in
+  the transcript, and a legacy transcript containing System messages is normalised on the next
+  save (D40).
 - **Durability follows `session_store`.** `session_store = "memory"` keeps transcripts for the
   process lifetime (the daemon accepts `--session` within its lifetime); `session_store = "file"`
   is durable. `-p --session` refuses a memory store as a config error (exit **3**).
@@ -787,7 +830,7 @@ each request (method + id), each run's lifecycle (started / finished / failed / 
 module retirement. Never the prompt, a tool payload, or a credential (R21).
 
 A **failed** run records a terminal session entry (`outcome` with an `error` code), so `replay`
-shows *how* it failed — `budget_exceeded`, `budget_unenforceable`, `policy_denied`, `provider_limited`, `internal` — instead
+shows *how* it failed — `budget_exceeded`, `budget_unenforceable`, `policy_denied`, `provider_limited`, `context_window_exceeded`, `internal` — instead
 of a log that stops (D21). A provider limit is `provider_limited` (exit 10, detail carries the
 reason, required wait, budget and opaque raw payload); every other provider transport failure is
 `internal` (exit 1), never `tool_failed` (D23/S8).
@@ -807,3 +850,4 @@ reason, required wait, budget and opaque raw payload); every other provider tran
 | 8 | cancelled |
 | 9 | budget exceeded (an operational limit: turns, tool calls, wall time, spend caps; also `budget_unenforceable`) |
 | 10 | provider limited (provider pacing/quota state; D23) |
+| 11 | context window exceeded (declared per-model window; D38) |

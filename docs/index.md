@@ -66,6 +66,12 @@ that amends any of them.
 | D33 | model fallback chain: a pre-event provider-turn failure moves the run to the next model (event + session entry, retry budget only on the last model) |
 | D34 | real-provider config is explicit: `provider_base_url` required for genai, empty strings are config errors, live env has no implicit defaults |
 | D35 | release packaging: v0.1.0, Linux x86_64 + aarch64 binaries and crates.io publish from CI on version change; Windows/macOS need a port |
+| D36 | JigsawFlow compliance remediation: registry as host capability boundary, boot-only registrar, surface touches no OS |
+| D37 | capabilities and media live outside the engine (engine + host API; container is the deployment artefact) |
+| D38 | context growth bounded by a declared per-model window and a switchable policy (`context_window_exceeded`) |
+| D39 | per-turn usage recorded in the session log (OTel GenAI shape + host price estimate) |
+| D40 | the system prompt is a per-run request field, never session history |
+| D41 | approvals over the API are a durable request/response, default-deny (booked for S18b) |
 
 ## reference.md
 

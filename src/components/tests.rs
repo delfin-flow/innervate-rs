@@ -44,6 +44,10 @@ fn request(tools: ToolCatalog) -> RunRequest {
         effort: None,
         session_id: None,
         fallback_models: Vec::new(),
+        system_prompt: None,
+        context_policy: Default::default(),
+        context_windows: Default::default(),
+        context_policy_hook: None,
     }
 }
 
@@ -1843,4 +1847,328 @@ async fn a_save_failure_fails_the_run_closed() {
         }
         other => panic!("expected conversation_save_failed, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// S18a — context window guard, policy audit, per-turn usage, system prompt (D38/D39/D40)
+// ---------------------------------------------------------------------------
+
+fn context_loop(
+    provider: Arc<dyn Provider>,
+    session: Arc<MemorySession>,
+    conversations: Arc<dyn ConversationStore>,
+) -> RunLoop {
+    RunLoop::new(
+        provider,
+        Arc::new(FakePolicy::allow()),
+        Arc::new(FakeTransform::identity()),
+        Arc::new(FakeApprovalSource::answer(ApprovalOutcome::Approved)),
+        Arc::new(FakeClock::at_unix_ms(0)),
+        session,
+        conversations,
+        Arc::new(FakeFs),
+    )
+}
+
+fn failed_code(events: &[RunEvent]) -> Option<ErrorCode> {
+    events.iter().find_map(|event| match &event.kind {
+        RunEventKind::RunFailed { error } => Some(error.code()),
+        _ => None,
+    })
+}
+
+#[tokio::test]
+async fn an_over_window_request_fails_typed_before_any_provider_request() {
+    let provider = Arc::new(TranscriptProvider::new(vec![vec![
+        FakeProvider::ev_text("never"),
+        FakeProvider::ev_ended(StopReason::Completed),
+    ]]));
+    let session = memory();
+    let loop_ = context_loop(
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        Arc::clone(&session),
+        Arc::new(crate::components::conversation::MemoryConversation::default()),
+    );
+    let mut req = request(ToolCatalog::new());
+    req.messages = vec![Message::user(
+        "a long prompt that cannot fit a one-token window",
+    )];
+    req.context_windows.insert("fake", "fake-model", 1);
+    let events = loop_
+        .run(req, CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+
+    assert_eq!(
+        failed_code(&events),
+        Some(ErrorCode::ContextWindowExceeded),
+        "over-window is a typed failure: {events:?}"
+    );
+    assert!(
+        provider.seen.lock().unwrap().is_empty(),
+        "the loop must fail before dispatching any provider request"
+    );
+    let entries = session.entries();
+    let policy_entry = entries
+        .iter()
+        .find_map(|entry| match &entry.kind {
+            SessionEntryKind::ContextPolicy {
+                policy,
+                window_tokens,
+                estimated_tokens_in,
+                estimated_tokens_out,
+                ..
+            } => Some((
+                policy.clone(),
+                *window_tokens,
+                *estimated_tokens_in,
+                *estimated_tokens_out,
+            )),
+            _ => None,
+        })
+        .expect("the policy application is audited");
+    assert_eq!(policy_entry.0, "prune");
+    assert_eq!(policy_entry.1, Some(1));
+    assert!(policy_entry.2 > 1);
+    assert!(policy_entry.3 > 1);
+}
+
+#[tokio::test]
+async fn the_prune_policy_shrinks_an_over_window_request_and_audits_the_reduction() {
+    let big = "x".repeat(4000);
+    let provider = Arc::new(TranscriptProvider::new(vec![
+        vec![
+            FakeProvider::ev_ready("c1", "echo", json!({ "msg": "one" })),
+            FakeProvider::ev_ended(StopReason::ToolCall),
+        ],
+        vec![
+            FakeProvider::ev_ready("c2", "echo", json!({ "msg": "two" })),
+            FakeProvider::ev_ended(StopReason::ToolCall),
+        ],
+        vec![
+            FakeProvider::ev_text("done"),
+            FakeProvider::ev_ended(StopReason::Completed),
+        ],
+    ]));
+    let session = memory();
+    let loop_ = context_loop(
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        Arc::clone(&session),
+        Arc::new(crate::components::conversation::MemoryConversation::default()),
+    );
+    let mut req = request(catalog(vec![
+        FakeTool::new("echo").returning(json!({ "payload": big }))
+    ]));
+    req.messages = vec![Message::user("task")];
+    // Enough for the prompt and one big tool result, not for two.
+    req.context_windows.insert("fake", "fake-model", 1200);
+    let events = loop_
+        .run(req, CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+    assert!(
+        matches!(
+            events.last().map(|event| &event.kind),
+            Some(RunEventKind::RunFinished { .. })
+        ),
+        "the pruned request fits the window: {events:?}"
+    );
+    let entries = session.entries();
+    assert!(
+        entries.iter().any(|entry| matches!(
+            &entry.kind,
+            SessionEntryKind::ContextPolicy {
+                policy,
+                window_tokens: Some(1200),
+                removed_tool_results,
+                ..
+            } if policy == "prune" && *removed_tool_results >= 1
+        )),
+        "the prune application is audited: {entries:?}"
+    );
+    let seen = provider.seen.lock().unwrap();
+    let last = seen.last().expect("final turn").0.clone();
+    assert!(
+        last.iter().any(|message| matches!(
+            &message.content,
+            crate::domain::message::MessageContent::ToolResult(result)
+                if result.output == json!({ "pruned": true })
+        )),
+        "the dispatched request carries a pruned placeholder"
+    );
+    drop(seen);
+}
+
+#[tokio::test]
+async fn each_provider_turn_records_turn_usage_with_a_price_estimate() {
+    let provider = Arc::new(TranscriptProvider::new(vec![vec![
+        FakeProvider::ev_text("answer"),
+        ProviderEvent::UsageUpdated {
+            usage: Usage {
+                input_tokens: Some(21),
+                output_tokens: Some(8),
+                reasoning_tokens: Some(2),
+                cache_read_tokens: Some(7),
+                cache_write_tokens: None,
+                details: json!({}),
+            },
+        },
+        FakeProvider::ev_ended(StopReason::Completed),
+    ]]));
+    let session = memory();
+    let loop_ = context_loop(
+        provider as Arc<dyn Provider>,
+        Arc::clone(&session),
+        Arc::new(crate::components::conversation::MemoryConversation::default()),
+    );
+    let mut req = request(ToolCatalog::new());
+    req.messages = vec![Message::user("hi")];
+    req.pricing.insert(
+        "fake",
+        "fake-model",
+        crate::domain::pricing::PriceRates {
+            input: 1_000_000,
+            output: 2_000_000,
+            cache_read: 1_000_000,
+            cache_write: 0,
+        },
+    );
+    let _events = loop_
+        .run(req, CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+    let entries = session.entries();
+    let recorded = entries
+        .iter()
+        .find_map(|entry| match &entry.kind {
+            SessionEntryKind::TurnUsage {
+                turn,
+                provider,
+                model,
+                usage,
+                cost_micros,
+            } => Some((
+                *turn,
+                provider.clone(),
+                model.clone(),
+                usage.clone(),
+                *cost_micros,
+            )),
+            _ => None,
+        })
+        .expect("a turn usage entry");
+    assert_eq!(recorded.0, 1);
+    assert_eq!(recorded.1, "fake");
+    assert_eq!(recorded.2, "fake-model");
+    assert_eq!(recorded.3.input_tokens, Some(21));
+    assert_eq!(recorded.3.output_tokens, Some(8));
+    assert_eq!(recorded.3.reasoning_tokens, Some(2));
+    assert_eq!(recorded.3.cache_read_tokens, Some(7));
+    assert_eq!(recorded.3.cache_write_tokens, None);
+    // 21*1 + 8*2 + 7*1 + 2 (reasoning counted as output? no — reasoning is not priced
+    // separately) => 21 + 16 + 7 = 44 micro-units.
+    assert_eq!(recorded.4, Some(44));
+}
+
+#[tokio::test]
+async fn a_resent_system_message_is_single_and_never_stored_in_the_transcript() {
+    let conversations = Arc::new(crate::components::conversation::MemoryConversation::default());
+    // A legacy transcript already containing a System message is normalised on the next write.
+    conversations
+        .save(
+            "alpha",
+            &[
+                Message::system("legacy prompt"),
+                Message::user("old"),
+                Message::assistant_text("old answer"),
+            ],
+        )
+        .expect("seed legacy transcript");
+    let provider = Arc::new(TranscriptProvider::new(vec![
+        vec![
+            FakeProvider::ev_text("first"),
+            FakeProvider::ev_ended(StopReason::Completed),
+        ],
+        vec![
+            FakeProvider::ev_text("second"),
+            FakeProvider::ev_ended(StopReason::Completed),
+        ],
+    ]));
+    let session = memory();
+    let loop_ = context_loop(
+        Arc::clone(&provider) as Arc<dyn Provider>,
+        session,
+        Arc::clone(&conversations) as Arc<dyn ConversationStore>,
+    );
+
+    let mut first = session_request(vec![Message::user("one")], "alpha");
+    first.system_prompt = Some("be terse".to_string());
+    let events1 = loop_
+        .run(first, CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+    assert!(matches!(
+        events1.last().map(|event| &event.kind),
+        Some(RunEventKind::RunFinished { .. })
+    ));
+
+    // A second run resends the system prompt in request.messages instead of the field.
+    let second = session_request(
+        vec![Message::system("be terse"), Message::user("two")],
+        "alpha",
+    );
+    let events2 = loop_
+        .run(second, CancellationToken::new())
+        .collect::<Vec<_>>()
+        .await;
+    assert!(matches!(
+        events2.last().map(|event| &event.kind),
+        Some(RunEventKind::RunFinished { .. })
+    ));
+
+    let seen = provider.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    for (index, (messages, _)) in seen.iter().enumerate() {
+        let systems: Vec<&Message> = messages
+            .iter()
+            .filter(|message| message.role == crate::domain::message::Role::System)
+            .collect();
+        assert_eq!(
+            systems.len(),
+            1,
+            "run {} carries exactly one system message: {messages:?}",
+            index + 1
+        );
+        assert_eq!(systems[0], &Message::system("be terse"));
+        assert_eq!(
+            messages[0],
+            Message::system("be terse"),
+            "system is at the front"
+        );
+    }
+    // Stable prefix: run 2's messages begin with run 1's conversation messages.
+    let first_msgs: Vec<Message> = seen[0]
+        .0
+        .iter()
+        .filter(|message| message.role != crate::domain::message::Role::System)
+        .cloned()
+        .collect();
+    let second_msgs: Vec<Message> = seen[1]
+        .0
+        .iter()
+        .filter(|message| message.role != crate::domain::message::Role::System)
+        .cloned()
+        .collect();
+    assert_eq!(&second_msgs[..first_msgs.len()], first_msgs.as_slice());
+
+    let stored = conversations.load("alpha").expect("stored transcript");
+    assert!(
+        stored
+            .iter()
+            .all(|message| message.role != crate::domain::message::Role::System),
+        "the stored transcript never contains system messages: {stored:?}"
+    );
+    let mut expected = second_msgs;
+    expected.push(Message::assistant_text("second"));
+    assert_eq!(stored, expected);
 }

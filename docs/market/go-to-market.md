@@ -37,7 +37,7 @@ without an API key** (demo provider + scripted provider) and deterministic.
 | Deterministic replay of a run | `innervate replay <run_id>` on the append-only NDJSON log |
 | Process supervision: argv-only, group kill + reap, rlimits | R16/R23; grandchild-reaping tests |
 | No key needed to see it | `innervate -p "hello"` (demo provider default) |
-| Gate is not a promise, it is a count | 344 Rust tests, 192 black-box integration tests, clippy `-D warnings`, panic-free scan, hygiene guard |
+| Gate is not a promise, it is a count | 354 Rust tests, 196 black-box integration tests, clippy `-D warnings`, panic-free scan, hygiene guard |
 | Not a wrapper: host-registered typed `Tool`s | `Tool` + `PolicySnapshot` + `RunService` (needs the embedding example — `needs.md` §6) |
 
 ## The first demo (the article's centre)

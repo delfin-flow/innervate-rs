@@ -1,0 +1,7 @@
+{
+  "name": "context-window-over",
+  "outside_path": "$OUTSIDE_PATH",
+  "turns": [
+    { "text": "This provider request must never be issued." }
+  ]
+}

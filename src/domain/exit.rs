@@ -14,6 +14,7 @@ pub enum Exit {
     Cancelled = 8,
     Budget = 9,
     ProviderLimited = 10,
+    ContextWindow = 11,
 }
 
 impl Exit {
@@ -51,6 +52,7 @@ mod tests {
         assert_eq!(Exit::Cancelled.code(), 8);
         assert_eq!(Exit::Budget.code(), 9);
         assert_eq!(Exit::ProviderLimited.code(), 10);
+        assert_eq!(Exit::ContextWindow.code(), 11);
     }
 
     #[test]

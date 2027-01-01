@@ -55,6 +55,7 @@ pub async fn run(cli: Cli, daemon: Option<DaemonSetup>) -> ExitCode {
                 None,
                 config.provider_effort,
                 cli.session.clone(),
+                cli.system_prompt.clone(),
             )
             .await,
         );
@@ -71,6 +72,9 @@ pub async fn run(cli: Cli, daemon: Option<DaemonSetup>) -> ExitCode {
         Some(Command::Run(mut args)) => {
             if args.session.is_none() {
                 args.session = cli_session;
+            }
+            if args.system_prompt.is_none() {
+                args.system_prompt = cli.system_prompt.clone();
             }
             finish_run(run_prompt(cli.json, args).await)
         }
@@ -108,6 +112,7 @@ pub async fn run(cli: Cli, daemon: Option<DaemonSetup>) -> ExitCode {
                         non_interactive: false,
                         auto_approve: false,
                         session: cli_session,
+                        system_prompt: cli.system_prompt.clone(),
                         fallback_model: Vec::new(),
                         selection,
                     },
@@ -223,6 +228,7 @@ async fn run_prompt(json_mode: bool, args: RunArgs) -> Result<Exit, CliError> {
             args.selection.provider.as_deref(),
             args.selection.effort,
             args.session.as_deref(),
+            args.system_prompt.as_deref(),
             &args.fallback_model,
         )
         .await
@@ -407,6 +413,36 @@ fn summarise(entry: &SessionEntry) -> String {
         }
         SessionEntryKind::ProviderFallback { from, to, reason } => {
             format!("{from} -> {to} ({reason})")
+        }
+        SessionEntryKind::ContextPolicy {
+            policy,
+            window_tokens,
+            estimated_tokens_in,
+            estimated_tokens_out,
+            removed_tool_results,
+            removed_messages,
+        } => {
+            let window = window_tokens
+                .map(|tokens| format!("window {tokens}"))
+                .unwrap_or_else(|| "no window".to_string());
+            format!(
+                "{policy}: {estimated_tokens_in} -> {estimated_tokens_out} tokens ({window}), removed {removed_tool_results} tool result(s) / {removed_messages} message(s)"
+            )
+        }
+        SessionEntryKind::TurnUsage {
+            turn,
+            provider,
+            model,
+            usage,
+            cost_micros,
+        } => {
+            let cost = cost_micros
+                .map(|micros| format!(" cost {micros} micros"))
+                .unwrap_or_default();
+            format!(
+                "turn {turn} {provider}/{model}: in {:?} out {:?} cache_read {:?}{cost}",
+                usage.input_tokens, usage.output_tokens, usage.cache_read_tokens
+            )
         }
         SessionEntryKind::SpendLimit {
             cap, limit, used, ..

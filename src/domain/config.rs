@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::confinement::ConfinementMode;
+use super::context::{ContextPolicyMode, ContextWindowTable};
 use super::effort::Effort;
 use super::error::{Error, ErrorCode};
 use super::expert::ExpertProfile;
@@ -114,6 +115,13 @@ pub struct AppConfig {
     /// The kernel confinement backend (R15). `Off` by default: confinement is an explicit
     /// host decision, and the policy's `require_confinement` overrides it upward.
     pub confinement: ConfinementMode,
+    /// The engine context policy applied before each provider request (D38):
+    /// `prune` (default) or `none`. A crate-level host hook wins over this selection.
+    #[serde(default)]
+    pub context_policy: ContextPolicyMode,
+    /// Declared per-model context windows in tokens (D38). Empty = no window declared.
+    #[serde(default)]
+    pub context_windows: ContextWindowTable,
     /// The configured experts (D10/R31), each published as an `expert.<name>` tool.
     ///
     /// Expert profiles are **file-only**: `[[expert]]` array tables in `config.toml`, with no
@@ -135,6 +143,8 @@ impl Default for AppConfig {
             limits: Limits::default(),
             pricing: PricingTable::default(),
             confinement: ConfinementMode::Off,
+            context_policy: ContextPolicyMode::default(),
+            context_windows: ContextWindowTable::default(),
             experts: Vec::new(),
         }
     }
@@ -178,6 +188,10 @@ pub struct ConfigOverrides {
     pub pricing: Option<PricingTable>,
     /// The confinement backend (R15); `INNERVATE_CONFINEMENT` is its env layer.
     pub confinement: Option<ConfinementMode>,
+    /// The engine context policy selection (D38).
+    pub context_policy: Option<ContextPolicyMode>,
+    /// Declared per-model context windows (D38); replaces the lower layer's whole table.
+    pub context_windows: Option<ContextWindowTable>,
     /// The expert profiles. Only the file layer sets this (no flag, no env); an empty list is
     /// a layer that sets "no experts", not "no opinion".
     pub experts: Option<Vec<ExpertProfile>>,
@@ -213,6 +227,8 @@ impl AppConfig {
         let mut max_subprocess_memory_bytes = None;
         let mut pricing = None;
         let mut confinement = None;
+        let mut context_policy = None;
+        let mut context_windows = None;
         let mut experts = None;
 
         for (_, overrides) in ordered {
@@ -282,6 +298,12 @@ impl AppConfig {
             if confinement.is_none() {
                 confinement = overrides.confinement;
             }
+            if context_policy.is_none() {
+                context_policy = overrides.context_policy;
+            }
+            if context_windows.is_none() {
+                context_windows = overrides.context_windows.clone();
+            }
             if experts.is_none() {
                 experts = overrides.experts.clone();
             }
@@ -314,6 +336,8 @@ impl AppConfig {
             },
             pricing: pricing.unwrap_or_default(),
             confinement: confinement.unwrap_or_default(),
+            context_policy: context_policy.unwrap_or_default(),
+            context_windows: context_windows.unwrap_or_default(),
             experts: experts.unwrap_or_default(),
         }
     }
@@ -374,6 +398,7 @@ impl AppConfig {
         }
         self.validate_fallback_models()?;
         self.validate_pricing()?;
+        self.validate_context()?;
         Ok(())
     }
 
@@ -405,6 +430,24 @@ impl AppConfig {
             if Some(model.as_str()) == self.provider_model_id.as_deref() {
                 return Err(config_error(format!(
                     "provider_fallback_models: `{model}` repeats the primary model"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// D38: a declared per-model context window must be a positive token count, and its
+    /// provider/model keys must be non-empty.
+    pub fn validate_context(&self) -> Result<(), Error> {
+        for (provider, model, tokens) in self.context_windows.entries() {
+            if provider.trim().is_empty() || model.trim().is_empty() {
+                return Err(config_error(
+                    "context_windows: provider and model keys must be non-empty".to_string(),
+                ));
+            }
+            if tokens == 0 {
+                return Err(config_error(format!(
+                    "context_windows: `{provider}` / `{model}` must declare at least 1 token"
                 )));
             }
         }
@@ -801,5 +844,40 @@ mod tests {
             },
         );
         cfg.validate().expect("a fully priced chain validates");
+    }
+    #[test]
+    fn context_policy_and_windows_resolve_and_validate() {
+        use crate::domain::context::{ContextPolicyMode, ContextWindowTable};
+
+        let cli = ConfigOverrides {
+            context_policy: Some(ContextPolicyMode::None),
+            ..ConfigOverrides::default()
+        };
+        let mut windows = ContextWindowTable::default();
+        windows.insert("genai", "openai::test-model", 128_000);
+        let file = ConfigOverrides {
+            context_windows: Some(windows.clone()),
+            ..ConfigOverrides::default()
+        };
+        let cfg = AppConfig::resolve(&[(ConfigLayer::File, file), (ConfigLayer::Cli, cli)]);
+        assert_eq!(cfg.context_policy, ContextPolicyMode::None);
+        assert_eq!(
+            cfg.context_windows.tokens("genai", "openai::test-model"),
+            Some(128_000)
+        );
+        cfg.validate_context()
+            .expect("a positive declared window validates");
+
+        let mut zero = ContextWindowTable::default();
+        zero.insert("genai", "openai::test-model", 0);
+        let bad = AppConfig {
+            context_windows: zero,
+            ..AppConfig::default()
+        };
+        let err = bad.validate_context().unwrap_err();
+        assert!(err.detail().unwrap()["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("at least 1 token"));
     }
 }

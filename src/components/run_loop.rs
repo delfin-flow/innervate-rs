@@ -19,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::approval::ApprovalSource;
 use crate::contracts::clock::Clock;
+use crate::contracts::context::ContextPolicy;
 use crate::contracts::conversation::ConversationStore;
 use crate::contracts::fs::Fs;
 use crate::contracts::policy::Policy;
@@ -29,12 +30,15 @@ use crate::contracts::tool::Tool;
 use crate::contracts::transform::Transform;
 use crate::domain::approval::{ApprovalId, ApprovalOutcome, ApprovalRequest};
 use crate::domain::concurrency::{plan, PlannedCall, Wave};
+use crate::domain::context::{
+    estimate_tokens, ContextPolicyMode, NoContextPolicy, PruneContextPolicy,
+};
 use crate::domain::effect::Effect;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::{
     RunEvent, RunEventKind, RunOutcome, StopReason, PROVIDER_ERROR_STOP_REASON,
 };
-use crate::domain::message::Message;
+use crate::domain::message::{Message, MessageContent, Role};
 use crate::domain::policy::{PolicyDecision, ResourceLimits};
 use crate::domain::pricing::{cost_micros, PricingTable};
 use crate::domain::provider_limit::ProviderLimit;
@@ -223,10 +227,45 @@ impl Driver {
         let started = Instant::now();
         let run_deadline = request.budget.max_wall_time().map(|limit| started + limit);
 
+        // D40: the system prompt is a per-run field, never session history. A loaded transcript
+        // contributes conversation messages only: a legacy transcript that still carries System
+        // messages has them stripped (and the next save persists the normalised transcript). A
+        // `Message::system` in the request (or the explicit `system_prompt` field) is hoisted to
+        // the front of each provider request and never written back to the transcript.
+        let mut system_parts: Vec<String> = Vec::new();
+        if let Some(prompt) = request.system_prompt.take() {
+            if !prompt.is_empty() {
+                system_parts.push(prompt);
+            }
+        }
+        let incoming: Vec<Message> = std::mem::take(&mut request.messages)
+            .into_iter()
+            .filter_map(|message| {
+                if message.role == Role::System {
+                    if let MessageContent::Text { text } = message.content {
+                        if !text.is_empty() {
+                            system_parts.push(text);
+                        }
+                    }
+                    None
+                } else {
+                    Some(message)
+                }
+            })
+            .collect();
+        let system_prompt = if system_parts.is_empty() {
+            None
+        } else {
+            Some(system_parts.join("\n\n"))
+        };
+
         // D30: the stored history precedes the request's own messages; the audit log below
-        // records this whole input list exactly as before.
-        let mut messages = history;
-        messages.extend(std::mem::take(&mut request.messages));
+        // records this whole input list (conversation messages only — never the system prompt).
+        let mut messages: Vec<Message> = history
+            .into_iter()
+            .filter(|message| message.role != Role::System)
+            .collect();
+        messages.extend(incoming);
         let mut usage = Usage::default();
         let mut turns: u64 = 0;
         let mut total_tool_calls: u64 = 0;
@@ -325,8 +364,61 @@ impl Driver {
             // this turn when the host's retry budget covers the provider's required wait;
             // otherwise — or when the limit is not recoverable — it is a typed terminal.
             let mut stream = loop {
+                // D38: the context policy is invoked before every provider request, against the
+                // declared window for the effective model (a fallback switch changes the model,
+                // so the window follows it). The policy only shapes the dispatched copy; the
+                // persistent conversation and the audit log keep the full canonical history.
+                let dispatch_base = with_system_prefix(system_prompt.as_deref(), &messages);
+                let window = request
+                    .context_windows
+                    .tokens(&current.provider, &current.model);
+                let policy: &dyn ContextPolicy = match request.context_policy_hook.as_deref() {
+                    Some(hook) => hook,
+                    None => match request.context_policy {
+                        ContextPolicyMode::Prune => &PruneContextPolicy,
+                        ContextPolicyMode::None => &NoContextPolicy,
+                    },
+                };
+                let estimated_in = estimate_tokens(&dispatch_base);
+                let context_outcome = policy.apply(&dispatch_base, window);
+                let estimated_out = estimate_tokens(&context_outcome.messages);
+                if window.is_some()
+                    || context_outcome.removed_tool_results > 0
+                    || context_outcome.removed_messages > 0
+                {
+                    self.session.append(SessionEntry {
+                        timestamp_ms: now_ms(self.clock.as_ref()),
+                        kind: SessionEntryKind::ContextPolicy {
+                            policy: policy.name().to_string(),
+                            window_tokens: window,
+                            estimated_tokens_in: estimated_in,
+                            estimated_tokens_out: estimated_out,
+                            removed_tool_results: context_outcome.removed_tool_results,
+                            removed_messages: context_outcome.removed_messages,
+                        },
+                    });
+                }
+                // D38: a request that still exceeds the declared window after the policy ran is
+                // a typed failure *before* dispatch — never a provider-side `internal`.
+                if let Some(window) = window {
+                    if estimated_out > window {
+                        self.emitter.emit(RunEventKind::RunFailed {
+                            error: Error::with_detail(
+                                ErrorCode::ContextWindowExceeded,
+                                json!({
+                                    "window": window,
+                                    "estimated_tokens": estimated_out,
+                                    "policy": policy.name(),
+                                    "provider": current.provider,
+                                    "model": current.model,
+                                }),
+                            ),
+                        });
+                        return;
+                    }
+                }
                 let model_request = ModelRequest {
-                    messages: messages.clone(),
+                    messages: context_outcome.messages,
                     tools: request.tools.clone(),
                     budget: request.budget.clone(),
                     provider_details: request.provider_details.clone(),
@@ -594,6 +686,24 @@ impl Driver {
                 return;
             }
 
+            // D39: each provider turn records its per-turn usage (OTel GenAI-shaped counters)
+            // plus the host price estimate when the effective model is priced, so replay alone
+            // reconstructs cache-hit ratio and fallback cost.
+            let price_estimate = request
+                .pricing
+                .rates(&current.provider, &current.model)
+                .map(|rates| cost_micros(&turn_usage, &rates));
+            self.session.append(SessionEntry {
+                timestamp_ms: now_ms(self.clock.as_ref()),
+                kind: SessionEntryKind::TurnUsage {
+                    turn: turns.saturating_add(1),
+                    provider: current.provider.clone(),
+                    model: current.model.clone(),
+                    usage: turn_usage.clone(),
+                    cost_micros: price_estimate,
+                },
+            });
+
             // D24/S9: validate this completed turn's usage and account for it against the host
             // price table. Missing/incomplete usage under a set cap fails closed.
             match validate_usage_report(
@@ -631,7 +741,14 @@ impl Driver {
                 // terminal is emitted. A save failure fails the run closed so the caller knows
                 // the conversation was not durably continued.
                 if let Some(id) = &session_id {
-                    if self.conversations.save(id, &messages).is_err() {
+                    // D40: the stored transcript is conversation-only; a pre-existing System
+                    // message is normalised away on this write.
+                    let stored: Vec<Message> = messages
+                        .iter()
+                        .filter(|message| message.role != Role::System)
+                        .cloned()
+                        .collect();
+                    if self.conversations.save(id, &stored).is_err() {
                         self.emitter.emit(RunEventKind::RunFailed {
                             error: Error::with_detail(
                                 ErrorCode::Internal,
@@ -1379,6 +1496,20 @@ async fn execute_with_deadline(
     }
 }
 
+/// D40: place the per-run system prompt at the front of the outgoing message list as exactly
+/// one System message. A continued session's conversation messages follow unchanged.
+fn with_system_prefix(system_prompt: Option<&str>, messages: &[Message]) -> Vec<Message> {
+    match system_prompt {
+        Some(text) if !text.is_empty() => {
+            let mut out = Vec::with_capacity(messages.len() + 1);
+            out.push(Message::system(text));
+            out.extend(messages.iter().cloned());
+            out
+        }
+        _ => messages.to_vec(),
+    }
+}
+
 fn input_entries(messages: &[Message], clock: &dyn Clock) -> Vec<SessionEntry> {
     messages
         .iter()
@@ -1552,6 +1683,10 @@ mod tests {
             effort: None,
             session_id: None,
             fallback_models: fallbacks,
+            system_prompt: None,
+            context_policy: Default::default(),
+            context_windows: Default::default(),
+            context_policy_hook: None,
         }
     }
 
