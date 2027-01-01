@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use crate::contracts::config::Config;
+use crate::contracts::config::{Config, McpServerConfig};
 use crate::domain::config::{
     AppConfig, ConfigLayer, ConfigOverrides, ProviderSelection, SessionStoreKind,
 };
@@ -175,60 +175,44 @@ impl FileConfig {
     }
 }
 
-impl Config for FileConfig {
-    fn load(&self) -> Result<AppConfig, Error> {
-        self.load_bundle().map(|loaded| loaded.config)
+/// The booted host configuration, exposed through the [`Config`] capability.
+pub struct ResolvedConfig {
+    config: AppConfig,
+}
+
+impl ResolvedConfig {
+    pub fn new(config: AppConfig) -> Self {
+        Self { config }
     }
 }
 
-/// One `[[mcp_server]]` table (D28): a directly spawned MCP stdio server whose advertised tools
-/// become `mcp.<name>.<tool>` tools. Kept in the config facade, never in `domain/`.
-#[cfg(feature = "mcp")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct McpServerConfig {
-    pub name: String,
-    pub command: String,
-    pub args: Vec<String>,
-}
+impl Config for ResolvedConfig {
+    fn app(&self) -> Result<AppConfig, Error> {
+        Ok(self.config.clone())
+    }
 
-#[cfg(feature = "mcp")]
-impl McpServerConfig {
-    /// Validate one table: the name is the catalogue prefix and must be `[a-z0-9-]+`; the
-    /// command is a non-empty argv[0] with no NUL; args are strings with no NUL.
-    pub fn validate(&self) -> Result<(), Error> {
-        let fail = |field: &str, reason: &str| {
-            Error::with_detail(
-                ErrorCode::Internal,
-                serde_json::json!({
-                    "kind": "config",
-                    "mcp_server": self.name,
-                    "field": field,
-                    "reason": reason,
-                    "message": format!(
-                        "invalid mcp_server `{}`: {field} {reason}",
-                        self.name
-                    ),
-                }),
-            )
-        };
-        if self.name.is_empty()
-            || !self
-                .name
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        {
-            return Err(fail("name", "must match [a-z0-9-]+"));
-        }
-        if self.command.trim().is_empty() {
-            return Err(fail("command", "must not be empty"));
-        }
-        if self.command.contains('\0') {
-            return Err(fail("command", "must not contain a NUL byte"));
-        }
-        if self.args.iter().any(|arg| arg.contains('\0')) {
-            return Err(fail("args", "must not contain a NUL byte"));
-        }
-        Ok(())
+    fn policy(&self, profile: Option<&str>) -> Result<PolicySnapshot, Error> {
+        load_policy(profile)
+    }
+
+    fn resolve_path(&self) -> Result<PathBuf, Error> {
+        Ok(FileConfig::new(None).resolve_path())
+    }
+
+    fn load_candidate(
+        &self,
+        path: &std::path::Path,
+        overrides: ConfigOverrides,
+        mcp_servers: Vec<McpServerConfig>,
+    ) -> Result<AppConfig, Error> {
+        let loaded = FileConfig::new(Some(path.to_path_buf())).load_bundle_with_cli(
+            overrides,
+            #[cfg(feature = "mcp")]
+            mcp_servers,
+        )?;
+        #[cfg(not(feature = "mcp"))]
+        let _ = mcp_servers;
+        Ok(loaded.config)
     }
 }
 
@@ -455,18 +439,21 @@ mod tests {
         f.write_all(b"provider_model_id = [unclosed").unwrap();
 
         let cfg = FileConfig::new(Some(path));
-        let err = cfg.load().unwrap_err();
+        let err = cfg.load_bundle().unwrap_err();
         assert_eq!(err.detail().unwrap()["kind"], "config");
     }
 
     #[test]
     fn provider_effort_reads_the_documented_words_and_rejects_unknown_ones() {
         let path = write_temp_config("effort-ok", "provider_effort = \"xhigh\"\n");
-        let cfg = FileConfig::new(Some(path)).load().expect("config");
+        let cfg = FileConfig::new(Some(path))
+            .load_bundle()
+            .expect("config")
+            .config;
         assert_eq!(cfg.provider_effort, Some(Effort::XHigh));
 
         let path = write_temp_config("effort-bad", "provider_effort = \"bogus\"\n");
-        let error = FileConfig::new(Some(path)).load().unwrap_err();
+        let error = FileConfig::new(Some(path)).load_bundle().unwrap_err();
         assert_eq!(error.code(), ErrorCode::Internal);
         let detail = error.detail().expect("typed detail");
         assert_eq!(detail["kind"], "config");
@@ -482,11 +469,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
         std::fs::write(&path, b"session_store = \"file\"\n").unwrap();
-        let cfg = FileConfig::new(Some(path.clone())).load().expect("config");
+        let cfg = FileConfig::new(Some(path.clone()))
+            .load_bundle()
+            .expect("config")
+            .config;
         assert_eq!(cfg.session_store, SessionStoreKind::File);
 
         std::fs::write(&path, b"session_store = \"memory\"\n").unwrap();
-        let cfg = FileConfig::new(Some(path)).load().expect("config");
+        let cfg = FileConfig::new(Some(path))
+            .load_bundle()
+            .expect("config")
+            .config;
         assert_eq!(cfg.session_store, SessionStoreKind::Memory);
     }
 
@@ -535,7 +528,7 @@ mod tests {
         let _ = path;
         let explicit = FileConfig::new(Some(dir.join("nope.toml")));
         // Explicit + missing → error (covered above); here we assert the *explicit* branch.
-        assert!(explicit.load().is_err());
+        assert!(explicit.load_bundle().is_err());
     }
 
     #[test]
@@ -676,7 +669,10 @@ provider = "genai"
 model = "cheap-model"
 "#,
         );
-        let cfg = FileConfig::new(Some(path)).load().expect("config");
+        let cfg = FileConfig::new(Some(path))
+            .load_bundle()
+            .expect("config")
+            .config;
         assert_eq!(cfg.experts.len(), 1);
         let expert = &cfg.experts[0];
         assert_eq!(expert.tool_name(), "expert.review");
@@ -699,7 +695,7 @@ provider = "genai"
 model = "cheap-model"
 "#,
         );
-        let error = FileConfig::new(Some(path)).load().unwrap_err();
+        let error = FileConfig::new(Some(path)).load_bundle().unwrap_err();
         assert_eq!(error.code(), ErrorCode::Internal);
         let detail = error.detail().expect("typed detail");
         assert_eq!(detail["kind"], "config");
@@ -732,7 +728,7 @@ provider = "demo"
 model = "demo-model"
 "#,
         );
-        let error = FileConfig::new(Some(path)).load().unwrap_err();
+        let error = FileConfig::new(Some(path)).load_bundle().unwrap_err();
         assert_eq!(error.code(), ErrorCode::Internal);
         assert_eq!(error.detail().unwrap()["kind"], "config");
     }

@@ -1,33 +1,39 @@
 //! CLI dispatch: route parsed arguments to the thin command handlers (R1).
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::commands::error::CliError;
+use crate::commands::client::{ApprovalMode, Client};
+use crate::commands::error::{human_message, CliError};
 use crate::commands::start::DaemonSetup;
 use crate::commands::{Cli, Command, RunArgs, SelectionArgs};
-use crate::components::client::{ApprovalMode, Client};
-use crate::contracts::conversation::{is_valid_session_id, SESSION_ID_RULES};
+use crate::contracts::config::Config;
+use crate::contracts::control::Control;
 use crate::contracts::session::SessionStore;
-use crate::domain::config::{AppConfig, SessionStoreKind};
+use crate::domain::config::SessionStoreKind;
 use crate::domain::exit::Exit;
 use crate::domain::session::{SessionEntry, SessionEntryKind};
-use crate::facades::session_file::FileSessionStore;
+use crate::domain::session_id::{is_valid_session_id, SESSION_ID_RULES};
+use crate::registry::app;
 
 /// Route the parsed command. `daemon` carries the config/policy already loaded and the kernel
 /// boundary already applied by `main` (R15/D12); `host_config` carries the config loaded for a
 /// daemon start or the `-p` one-shot (D25). Every other command ignores both.
-pub async fn run(
-    cli: Cli,
-    daemon: Option<DaemonSetup>,
-    host_config: Option<AppConfig>,
-) -> ExitCode {
+pub async fn run(cli: Cli, daemon: Option<DaemonSetup>) -> ExitCode {
     if let Some(prompt) = cli.oneshot.clone() {
-        let Some(config) = host_config.as_ref() else {
-            return finish(Err(CliError::internal(
-                "the one-shot requires host configuration",
-            )));
+        let config_cap = match app::get::<Arc<dyn Config>>() {
+            Ok(config) => config,
+            Err(error) => {
+                return finish(Err(CliError::internal(format!(
+                    "config not registered: {error}"
+                ))))
+            }
+        };
+        let config = match config_cap.app() {
+            Ok(config) => config,
+            Err(error) => return finish(Err(CliError::config(human_message(&error)))),
         };
         if let Err(error) = validate_session(cli.session.as_deref()) {
             return finish(Err(error));
@@ -39,11 +45,10 @@ pub async fn run(
             )));
         }
         // D31: on `-p` the `--provider`/`--model`/`--effort` selection is a config mirror, already
-        // folded into `config` by `main`. The run uses the boot provider/model and the boot
-        // default effort.
+        // folded into the boot config by `main`. The run uses the boot provider/model and the
+        // boot default effort.
         return finish_run(
             crate::commands::oneshot::run(
-                config,
                 &prompt,
                 cli.json,
                 None,
@@ -92,7 +97,7 @@ pub async fn run(
             )))
         }
         #[cfg(feature = "mcp")]
-        Some(Command::Mcp(args)) => finish(mcp_serve(host_config.as_ref(), &args).await),
+        Some(Command::Mcp(args)) => finish(mcp_serve(&args).await),
         None => match cli.prompt {
             Some(prompt) => finish_run(
                 run_prompt(
@@ -116,16 +121,10 @@ pub async fn run(
 
 /// `mcp serve` uses the config `main` loaded once (and booted with), never re-reads it.
 #[cfg(feature = "mcp")]
-async fn mcp_serve(
-    host_config: Option<&AppConfig>,
-    args: &crate::commands::McpArgs,
-) -> Result<(), CliError> {
-    let Some(config) = host_config else {
-        return Err(CliError::internal("mcp serve requires host configuration"));
-    };
+async fn mcp_serve(args: &crate::commands::McpArgs) -> Result<(), CliError> {
     match &args.action {
         crate::commands::McpAction::Serve(serve_args) => {
-            crate::commands::mcp::serve_command(config, serve_args).await
+            crate::commands::mcp::serve_command(serve_args).await
         }
     }
 }
@@ -154,6 +153,12 @@ fn finish_run(result: Result<Exit, CliError>) -> ExitCode {
         Ok(exit) => ExitCode::from(exit),
         Err(error) => ExitCode::from(error.report()),
     }
+}
+
+fn resolve_control() -> Result<Arc<dyn Control>, CliError> {
+    app::get::<Arc<dyn Control>>()
+        .map(|holder| (*holder).clone())
+        .map_err(|e| CliError::internal(format!("control not registered: {e}")))
 }
 
 /// Resolve the prompt from the argument, `--prompt`, then stdin — a run with no prompt is a
@@ -206,7 +211,8 @@ async fn run_prompt(json_mode: bool, args: RunArgs) -> Result<Exit, CliError> {
     validate_session(args.session.as_deref())?;
     let prompt = resolve_prompt(&args)?;
     let mode = ApprovalMode::requested(json_mode, args.non_interactive, args.auto_approve);
-    let mut client = Client::connect().await?;
+    let control = resolve_control()?;
+    let mut client = Client::connect(&control).await?;
     announce_target(&client);
     client
         .run(
@@ -272,7 +278,8 @@ pub(crate) fn out(line: impl AsRef<str>) -> Result<(), CliError> {
 }
 
 async fn run_control(json_mode: bool, method: &str, params: Option<Value>) -> Result<(), CliError> {
-    let mut client = Client::connect().await?;
+    let control = resolve_control()?;
+    let mut client = Client::connect(&control).await?;
     announce_target(&client);
     let result = client.request(method, params).await?;
     if json_mode {
@@ -288,11 +295,13 @@ async fn run_control(json_mode: bool, method: &str, params: Option<Value>) -> Re
     Ok(())
 }
 
-/// `replay` reads the recorded log directly — it is a client command with no daemon: the
-/// entries are the whole input, so a provider, a tool catalogue and a clock are all absent
-/// (R26). The output is the live envelope shape, one per recorded entry in append order.
+/// `replay` reads the recorded log through the registered [`SessionStore`] contract — it is a
+/// client command with no daemon: the entries are the whole input, so a provider, a tool
+/// catalogue and a clock are all absent (R26). The output is the live envelope shape, one per
+/// recorded entry in append order.
 fn replay(json_mode: bool, run_id: &str) -> Result<(), CliError> {
-    let store = FileSessionStore::from_state_dir().map_err(CliError::from)?;
+    let store = app::get::<Arc<dyn SessionStore>>()
+        .map_err(|e| CliError::internal(format!("session store not registered: {e}")))?;
     let entries = store.replay(run_id).map_err(replay_error)?;
     if json_mode {
         for (seq, entry) in entries.iter().enumerate() {

@@ -9,6 +9,11 @@ use crate::domain::error::Error;
 /// socket transport (`$XDG_RUNTIME_DIR/<app>/v1/`, `0700` dir, `0600` socket); this fixes
 /// the seam so socket specifics never leak into command handlers.
 ///
+/// A transport is a per-connection object produced by the registered
+/// [`Control`](crate::contracts::control::Control) capability — the same pattern as a
+/// [`SessionStore`](crate::contracts::session::SessionStore) producing `Session`s. Components
+/// hold `Arc<dyn Transport>`; the concrete socket type is never part of a component signature.
+///
 /// Framing is length-prefixed with a hard maximum: an oversized length is rejected before
 /// allocation (a byte stream is not messages).
 pub trait Transport: Send + Sync {

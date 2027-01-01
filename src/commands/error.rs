@@ -54,8 +54,8 @@ pub fn human_message(error: &Error) -> String {
     error.to_string()
 }
 
-impl From<crate::components::client::ClientError> for CliError {
-    fn from(error: crate::components::client::ClientError) -> Self {
+impl From<crate::commands::client::ClientError> for CliError {
+    fn from(error: crate::commands::client::ClientError) -> Self {
         Self::new(error.exit(), error.message())
     }
 }

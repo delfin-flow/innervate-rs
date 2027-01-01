@@ -11,9 +11,9 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use crate::components::containment::{Guarded, ModuleStatus};
-use crate::components::guarded::GuardedAdapter;
-use crate::components::null::NullObject;
+use crate::boot::containment::{Guarded, ModuleStatus};
+use crate::boot::guarded::GuardedAdapter;
+use crate::boot::null::NullObject;
 use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::domain::error::Error;
 use crate::registry::app;
@@ -108,10 +108,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::containment::ModuleStatus;
-    use crate::components::null::NullFs;
+    use crate::boot::containment::ModuleStatus;
+    use crate::boot::null::NullDiagnostics;
+    use crate::boot::null::NullFs;
     use crate::contracts::fs::Fs;
-    use crate::facades::diagnostics::NullDiagnostics;
 
     #[test]
     fn a_module_that_cannot_construct_leaves_its_null_object_serving() {

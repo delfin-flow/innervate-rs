@@ -29,9 +29,11 @@ use crate::domain::request::ModelRequest;
 #[cfg(feature = "demo")]
 use crate::contracts::tool::Tool;
 #[cfg(feature = "demo")]
+use crate::contracts::tool::ToolCatalog;
+#[cfg(feature = "demo")]
 use crate::domain::error::ErrorCode;
 #[cfg(feature = "demo")]
-use crate::domain::tool::{ToolArguments, ToolCatalog, ToolId};
+use crate::domain::tool::{ToolArguments, ToolId};
 #[cfg(feature = "demo")]
 use std::sync::Arc;
 

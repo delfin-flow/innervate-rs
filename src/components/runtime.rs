@@ -14,18 +14,20 @@ use std::time::Instant;
 
 use futures_util::StreamExt;
 use serde_json::json;
-use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::SignalKind;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
-use crate::components::containment::ModuleStatus;
+use crate::boot::containment::ModuleStatus;
 use crate::contracts::approval::ApprovalRegistry;
+use crate::contracts::config::Config;
 use crate::contracts::confinement::Confinement;
-use crate::contracts::conversation::{is_valid_session_id, SESSION_ID_RULES};
+use crate::contracts::control::{Control, ServerSocket};
+use crate::contracts::daemon::Daemon;
 use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::SessionStore;
+use crate::contracts::tool::ToolRegistry;
 use crate::contracts::transport::Transport;
 use crate::domain::budget::Budget;
 use crate::domain::config::Limits;
@@ -41,20 +43,21 @@ use crate::domain::protocol::{
 };
 use crate::domain::request::RunRequest;
 use crate::domain::session::{SessionEntry, SessionEntryKind};
-use crate::domain::tool::ToolCatalog;
+use crate::domain::session_id::{is_valid_session_id, SESSION_ID_RULES};
 use crate::domain::usage::Usage;
-use crate::facades::socket::UnixSocketTransport;
 
 /// The runtime: resolved from the registry by the `start` command and run in the foreground.
 pub struct Runtime {
     run_service: Arc<dyn RunService>,
     approvals: Arc<dyn ApprovalRegistry>,
-    tools: ToolCatalog,
+    tools: Arc<dyn ToolRegistry>,
     instance_id: String,
     confinement: Arc<dyn Confinement>,
     sessions: Arc<dyn SessionStore>,
     modules: Arc<ModuleStatus>,
     diagnostics: Arc<dyn Diagnostics>,
+    config: Arc<dyn Config>,
+    control: Arc<dyn Control>,
     /// The boot default effort folded into every run without a per-run override (D29).
     provider_effort: Option<Effort>,
     /// The boot default model fallback chain (D33), overridden per run by
@@ -67,12 +70,14 @@ pub struct Runtime {
 pub struct RuntimeWiring {
     pub run_service: Arc<dyn RunService>,
     pub approvals: Arc<dyn ApprovalRegistry>,
-    pub tools: ToolCatalog,
+    pub tools: Arc<dyn ToolRegistry>,
     pub instance_id: String,
     pub confinement: Arc<dyn Confinement>,
     pub sessions: Arc<dyn SessionStore>,
     pub modules: Arc<ModuleStatus>,
     pub diagnostics: Arc<dyn Diagnostics>,
+    pub config: Arc<dyn Config>,
+    pub control: Arc<dyn Control>,
     pub provider_effort: Option<Effort>,
     pub provider_fallback_models: Vec<String>,
 }
@@ -88,6 +93,8 @@ impl Runtime {
             sessions: wiring.sessions,
             modules: wiring.modules,
             diagnostics: wiring.diagnostics,
+            config: wiring.config,
+            control: wiring.control,
             provider_effort: wiring.provider_effort,
             provider_fallback_models: wiring.provider_fallback_models,
         }
@@ -98,15 +105,10 @@ impl Runtime {
         &self.instance_id
     }
 
-    /// The published tool catalogue (the one-shot drives the same catalogue as the daemon).
-    pub fn tools(&self) -> &ToolCatalog {
-        &self.tools
-    }
-
     /// Serve the control socket until `stop`/signal. `socket_path` is unlinked on exit (R4).
     pub async fn serve(
         &self,
-        listener: UnixListener,
+        listener: Arc<dyn ServerSocket>,
         policy: PolicySnapshot,
         limits: Limits,
         pricing: PricingTable,
@@ -124,6 +126,8 @@ impl Runtime {
             sessions: self.sessions.clone(),
             modules: self.modules.clone(),
             diagnostics: self.diagnostics.clone(),
+            config: self.config.clone(),
+            control: self.control.clone(),
             provider_effort: self.provider_effort,
             provider_fallback_models: self.provider_fallback_models.clone(),
             runs: Mutex::new(HashMap::new()),
@@ -171,16 +175,11 @@ impl Runtime {
                 _ = state.shutdown.cancelled() => break,
                 accepted = listener.accept() => {
                     match accepted {
-                        Ok((stream, _)) => {
+                        Ok(transport) => {
                             let s = state.clone();
-                            tokio::spawn(async move { s.handle_connection(stream).await; });
+                            tokio::spawn(async move { s.handle_connection(transport).await; });
                         }
-                        Err(e) => {
-                            return Err(Error::with_detail(
-                                crate::domain::error::ErrorCode::Internal,
-                                json!({ "kind": "accept", "error": e.to_string() }),
-                            ));
-                        }
+                        Err(e) => return Err(e),
                     }
                 }
             }
@@ -189,7 +188,7 @@ impl Runtime {
         // Cancel every in-flight run (R4: `stop` cancels runs), wait for their drivers to
         // finish so tools can reap their process groups, then unlink.
         state.cancel_all().await;
-        let _ = std::fs::remove_file(&socket_path);
+        state.control.unlink(&socket_path)?;
         Ok(())
     }
 }
@@ -199,7 +198,7 @@ struct RuntimeState {
     diagnostics: Arc<dyn Diagnostics>,
     run_service: Arc<dyn RunService>,
     approvals: Arc<dyn ApprovalRegistry>,
-    tools: ToolCatalog,
+    tools: Arc<dyn ToolRegistry>,
     policy: PolicySnapshot,
     limits: Limits,
     pricing: PricingTable,
@@ -207,6 +206,8 @@ struct RuntimeState {
     confinement: Arc<dyn Confinement>,
     sessions: Arc<dyn SessionStore>,
     modules: Arc<ModuleStatus>,
+    config: Arc<dyn Config>,
+    control: Arc<dyn Control>,
     provider_effort: Option<Effort>,
     provider_fallback_models: Vec<String>,
     runs: Mutex<HashMap<String, Arc<RunRecord>>>,
@@ -311,8 +312,7 @@ impl RuntimeState {
         }
     }
 
-    async fn handle_connection(self: Arc<Self>, stream: UnixStream) {
-        let transport = Arc::new(UnixSocketTransport::new(stream, DEFAULT_MAX_FRAME));
+    async fn handle_connection(self: Arc<Self>, transport: Arc<dyn Transport>) {
         if self.handshake(&transport).await.is_err() {
             return;
         }
@@ -359,11 +359,7 @@ impl RuntimeState {
         }
     }
 
-    async fn send(
-        &self,
-        transport: &Arc<UnixSocketTransport>,
-        envelope: Envelope,
-    ) -> Result<(), Error> {
+    async fn send(&self, transport: &Arc<dyn Transport>, envelope: Envelope) -> Result<(), Error> {
         let bytes = serde_json::to_vec(&envelope).map_err(|e| {
             Error::with_detail(
                 crate::domain::error::ErrorCode::Internal,
@@ -373,7 +369,7 @@ impl RuntimeState {
         transport.send(&bytes).await
     }
 
-    async fn handshake(&self, transport: &Arc<UnixSocketTransport>) -> Result<(), Error> {
+    async fn handshake(&self, transport: &Arc<dyn Transport>) -> Result<(), Error> {
         let frame = transport.receive().await?;
         let client_hello: Hello = match serde_json::from_slice::<Envelope>(&frame) {
             Ok(Envelope {
@@ -425,7 +421,7 @@ impl RuntimeState {
 
     async fn dispatch(
         self: &Arc<Self>,
-        transport: &Arc<UnixSocketTransport>,
+        transport: &Arc<dyn Transport>,
         request: crate::domain::protocol::Request,
         started: &Arc<Mutex<Vec<String>>>,
     ) -> Result<(), Error> {
@@ -459,7 +455,7 @@ impl RuntimeState {
 
     async fn handle_start(
         self: &Arc<Self>,
-        transport: &Arc<UnixSocketTransport>,
+        transport: &Arc<dyn Transport>,
         id: u64,
         params: serde_json::Value,
         started: &Arc<Mutex<Vec<String>>>,
@@ -605,7 +601,7 @@ impl RuntimeState {
             // R26: the run's identity is what its session log is filed under.
             run_id: run_id.clone(),
             messages: vec![Message::user(prompt)],
-            tools: self.tools.clone(),
+            tools: self.tools.catalogue(),
             policy: self.policy.clone(),
             budget: budget_from_limits(&self.limits),
             limits: self.limits.clone(),
@@ -721,7 +717,7 @@ impl RuntimeState {
 
     async fn handle_attach(
         self: &Arc<Self>,
-        transport: &Arc<UnixSocketTransport>,
+        transport: &Arc<dyn Transport>,
         id: u64,
         params: serde_json::Value,
     ) -> Result<(), Error> {
@@ -771,7 +767,7 @@ impl RuntimeState {
 
     async fn handle_cancel(
         &self,
-        transport: &Arc<UnixSocketTransport>,
+        transport: &Arc<dyn Transport>,
         id: u64,
         params: serde_json::Value,
     ) -> Result<(), Error> {
@@ -808,22 +804,14 @@ impl RuntimeState {
         .await
     }
 
-    async fn handle_stop(
-        &self,
-        transport: &Arc<UnixSocketTransport>,
-        id: u64,
-    ) -> Result<(), Error> {
+    async fn handle_stop(&self, transport: &Arc<dyn Transport>, id: u64) -> Result<(), Error> {
         self.send(transport, Envelope::result(id, json!({ "stopping": true })))
             .await?;
         self.shutdown.cancel();
         Ok(())
     }
 
-    async fn handle_status(
-        &self,
-        transport: &Arc<UnixSocketTransport>,
-        id: u64,
-    ) -> Result<(), Error> {
+    async fn handle_status(&self, transport: &Arc<dyn Transport>, id: u64) -> Result<(), Error> {
         let runs = self.list_runs();
         self.send(
             transport,
@@ -849,7 +837,7 @@ impl RuntimeState {
 
     async fn handle_tools(
         &self,
-        transport: &Arc<UnixSocketTransport>,
+        transport: &Arc<dyn Transport>,
         id: u64,
         params: serde_json::Value,
     ) -> Result<(), Error> {
@@ -858,7 +846,7 @@ impl RuntimeState {
         let profile = params
             .get("policy_profile")
             .and_then(|value| value.as_str());
-        let snapshot = match crate::facades::config::load_policy(profile) {
+        let snapshot = match self.config.policy(profile) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 let mut protocol = ProtocolError::new("internal", error.message());
@@ -870,7 +858,10 @@ impl RuntimeState {
                 return self.send(transport, Envelope::error(id, protocol)).await;
             }
         };
-        let tools = self.tools.filtered(snapshot.allowed_tools.as_deref());
+        let tools = self
+            .tools
+            .catalogue()
+            .filtered(snapshot.allowed_tools.as_deref());
         self.send(
             transport,
             Envelope::result(
@@ -884,11 +875,7 @@ impl RuntimeState {
         .await
     }
 
-    async fn handle_sessions(
-        &self,
-        transport: &Arc<UnixSocketTransport>,
-        id: u64,
-    ) -> Result<(), Error> {
+    async fn handle_sessions(&self, transport: &Arc<dyn Transport>, id: u64) -> Result<(), Error> {
         self.send(
             transport,
             Envelope::result(id, json!({ "sessions": self.list_sessions() })),
@@ -898,7 +885,7 @@ impl RuntimeState {
 
     async fn handle_approval(
         &self,
-        transport: &Arc<UnixSocketTransport>,
+        transport: &Arc<dyn Transport>,
         id: u64,
         params: serde_json::Value,
     ) -> Result<(), Error> {
@@ -937,7 +924,7 @@ impl RuntimeState {
 
     async fn stream_run(
         &self,
-        transport: &Arc<UnixSocketTransport>,
+        transport: &Arc<dyn Transport>,
         record: &Arc<RunRecord>,
         from_seq: u64,
     ) -> Result<(), Error> {
@@ -1051,18 +1038,48 @@ pub(crate) fn budget_from_limits(limits: &Limits) -> Budget {
     }
 }
 
+impl Daemon for Runtime {
+    fn instance_id(&self) -> String {
+        Runtime::instance_id(self).to_string()
+    }
+
+    fn serve<'a>(
+        &'a self,
+        listener: Arc<dyn ServerSocket>,
+        policy: PolicySnapshot,
+        limits: Limits,
+        pricing: PricingTable,
+        socket_path: PathBuf,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send + 'a>> {
+        Box::pin(Runtime::serve(
+            self,
+            listener,
+            policy,
+            limits,
+            pricing,
+            socket_path,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boot::containment::ModuleStatus;
+    use crate::boot::null::NullDiagnostics;
     use crate::components::approval_bridge::ApprovalBridge;
-    use crate::components::containment::ModuleStatus;
     use crate::components::session::MemorySession;
+    use crate::components::tool_registry::CatalogueRegistry;
     use crate::contracts::approval::ApprovalRegistry;
+    use crate::contracts::config::Config;
+    use crate::contracts::control::{Control, ServerSocket};
     use crate::contracts::run_service::RunEventStream;
+    use crate::contracts::tool::ToolCatalog;
     use crate::domain::event::RunOutcome;
     use crate::domain::protocol::{Hello, DEFAULT_MAX_FRAME, PROTOCOL_VERSION};
-    use crate::facades::diagnostics::NullDiagnostics;
+    use crate::facades::socket::{UnixControl, UnixServerSocket, UnixSocketTransport};
     use crate::testsupport::FakeConfinement;
+    use tokio::net::UnixListener;
 
     /// A run service whose first run stays pending until the test releases `gate`; later runs
     /// finish immediately. It records how many runs were actually started.
@@ -1098,11 +1115,12 @@ mod tests {
         }
     }
 
-    async fn connect(socket_path: &std::path::Path) -> Arc<UnixSocketTransport> {
+    async fn connect(socket_path: &std::path::Path) -> Arc<dyn Transport> {
         let stream = tokio::net::UnixStream::connect(socket_path)
             .await
             .expect("connect");
-        let transport = Arc::new(UnixSocketTransport::new(stream, DEFAULT_MAX_FRAME));
+        let transport: Arc<dyn Transport> =
+            Arc::new(UnixSocketTransport::new(stream, DEFAULT_MAX_FRAME));
         transport
             .send(
                 &serde_json::to_vec(&Envelope::hello(Hello {
@@ -1121,7 +1139,7 @@ mod tests {
         transport
     }
 
-    async fn send_start(transport: &Arc<UnixSocketTransport>, id: u64, session_id: &str) {
+    async fn send_start(transport: &Arc<dyn Transport>, id: u64, session_id: &str) {
         let envelope = Envelope::request(
             id,
             "runs.start",
@@ -1133,7 +1151,7 @@ mod tests {
             .expect("send request");
     }
 
-    async fn recv(transport: &Arc<UnixSocketTransport>) -> Envelope {
+    async fn recv(transport: &Arc<dyn Transport>) -> Envelope {
         let frame = transport.receive().await.expect("receive envelope");
         serde_json::from_slice(&frame).expect("parse envelope")
     }
@@ -1156,17 +1174,23 @@ mod tests {
         let runtime = Arc::new(Runtime::new(RuntimeWiring {
             run_service: Arc::clone(&run_service) as Arc<dyn RunService>,
             approvals: Arc::clone(&approvals) as Arc<dyn ApprovalRegistry>,
-            tools: ToolCatalog::new(),
+            tools: Arc::new(CatalogueRegistry::new(ToolCatalog::new())) as Arc<dyn ToolRegistry>,
             instance_id: "test-instance".to_string(),
             confinement: Arc::new(FakeConfinement::new(Default::default())),
             sessions: Arc::new(MemorySession::default()),
             modules: Arc::new(ModuleStatus::new()),
             diagnostics: Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
+            config: Arc::new(crate::facades::config::ResolvedConfig::new(
+                crate::domain::config::AppConfig::default(),
+            )) as Arc<dyn Config>,
+            control: Arc::new(UnixControl) as Arc<dyn Control>,
             provider_effort: None,
             provider_fallback_models: Vec::new(),
         }));
 
-        let listener = UnixListener::bind(&socket_path).expect("bind");
+        let listener = Arc::new(UnixServerSocket::new(
+            UnixListener::bind(&socket_path).expect("bind"),
+        )) as Arc<dyn ServerSocket>;
         let serving = Arc::clone(&runtime);
         let path_for_serve = socket_path.clone();
         let handle = tokio::spawn(async move {

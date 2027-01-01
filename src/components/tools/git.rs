@@ -15,16 +15,16 @@ use std::sync::Arc;
 use serde_json::{json, Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::components::tools::process::{
-    check_executable, invalid_input, reject_timeout, result_value, scrubbed_env, strict_object,
-    string_field,
-};
 use crate::contracts::process::{Process, ProcessRequest};
 use crate::contracts::tool::Tool;
 use crate::domain::effect::Effect;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::policy::ResourceLimits;
 use crate::domain::tool::{ToolArguments, ToolId};
+use crate::domain::tool_validation::{
+    check_executable, invalid_input, reject_timeout, result_value, scrubbed_env, strict_object,
+    string_field,
+};
 
 /// The one executable this tool may spawn (and the run must allow-list).
 const GIT: &str = "git";

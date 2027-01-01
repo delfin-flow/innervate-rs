@@ -97,9 +97,9 @@ mod tests {
 
     use super::*;
     use crate::contracts::provider::ProviderEvent;
+    use crate::contracts::tool::ToolCatalog;
     use crate::domain::event::StopReason;
     use crate::domain::message::Message;
-    use crate::domain::tool::ToolCatalog;
 
     /// A provider whose identity is fixed and which records the model it was asked for.
     struct NamedProvider {

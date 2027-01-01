@@ -9,9 +9,10 @@ use std::sync::Mutex;
 
 use serde_json::json;
 
-use crate::contracts::conversation::{is_valid_session_id, ConversationStore, SESSION_ID_RULES};
+use crate::contracts::conversation::ConversationStore;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::message::Message;
+use crate::domain::session_id::{is_valid_session_id, SESSION_ID_RULES};
 
 /// The in-memory conversation store: one transcript per session id for the process lifetime.
 #[derive(Default)]

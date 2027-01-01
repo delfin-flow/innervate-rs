@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::contracts::process::Process;
 use crate::contracts::tool::Tool;
-use crate::domain::tool::ToolCatalog;
+use crate::contracts::tool::ToolCatalog;
 
 pub mod expert;
 pub mod fs;

@@ -20,13 +20,13 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::contracts::config::McpServerConfig;
 use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::contracts::tool::Tool;
 use crate::domain::effect::{Effect, EffectClass};
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::policy::ResourceLimits;
 use crate::domain::tool::{ToolArguments, ToolId};
-use crate::facades::config::McpServerConfig;
 
 /// How long the boot handshake may take per server before it is treated as failed (D17: a
 /// broken server never blocks the daemon from serving).

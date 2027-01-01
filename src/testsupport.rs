@@ -531,6 +531,25 @@ impl crate::contracts::fs::Fs for FakeFs {
             ))
         })
     }
+
+    fn prepare_temp_root(&self) -> Result<std::path::PathBuf, Error> {
+        Err(Error::with_detail(
+            ErrorCode::ToolFailed,
+            json!({ "kind": "fake_fs_temp_root" }),
+        ))
+    }
+
+    fn create_dir_all(&self, _path: &str) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn write_file(&self, _path: &str, _data: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn remove_file(&self, _path: &str) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -697,10 +716,9 @@ impl Confinement for FakeConfinement {
 }
 
 /// Convenience: build a run-catalogue out of any test tool doubles (`FakeTool`, `BarrierTool`).
-pub fn catalog(tools: Vec<impl Tool + 'static>) -> crate::domain::tool::ToolCatalog {
-    tools
-        .into_iter()
-        .fold(crate::domain::tool::ToolCatalog::new(), |catalog, tool| {
-            catalog.with(Arc::new(tool) as Arc<dyn Tool>)
-        })
+pub fn catalog(tools: Vec<impl Tool + 'static>) -> crate::contracts::tool::ToolCatalog {
+    tools.into_iter().fold(
+        crate::contracts::tool::ToolCatalog::new(),
+        |catalog, tool| catalog.with(Arc::new(tool) as Arc<dyn Tool>),
+    )
 }

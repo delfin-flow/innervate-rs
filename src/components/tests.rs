@@ -15,6 +15,7 @@ use crate::contracts::provider::{Provider, ProviderEvent, ProviderStream};
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::Session;
 use crate::contracts::tool::Tool;
+use crate::contracts::tool::ToolCatalog;
 use crate::domain::approval::ApprovalOutcome;
 use crate::domain::budget::Budget;
 use crate::domain::config::Limits;
@@ -24,7 +25,6 @@ use crate::domain::expert::ExpertProfile;
 use crate::domain::policy::PolicySnapshot;
 use crate::domain::request::{ModelSelection, RunRequest};
 use crate::domain::session::SessionEntryKind;
-use crate::domain::tool::ToolCatalog;
 use crate::domain::usage::Usage;
 use crate::testsupport::*;
 
@@ -1483,8 +1483,9 @@ async fn usage_is_priced_against_the_effective_overridden_model() {
 // ---------------------------------------------------------------------------
 
 use crate::components::conversation::MemoryConversation;
-use crate::contracts::conversation::{ConversationStore, SESSION_ID_RULES};
+use crate::contracts::conversation::ConversationStore;
 use crate::domain::message::Message;
+use crate::domain::session_id::SESSION_ID_RULES;
 
 /// A provider that records the full `ModelRequest.messages` and selection of every turn it is
 /// handed, and plays back scripted provider event sequences.

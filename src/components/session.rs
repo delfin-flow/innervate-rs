@@ -71,41 +71,10 @@ impl SessionStore for MemorySession {
     }
 }
 
-/// The "disabled" null object (JigsawFlow §3.6): satisfies both contracts, stores nothing.
-#[derive(Default)]
-pub struct NullSession;
-
-impl Session for NullSession {
-    fn append(&self, _entry: SessionEntry) {}
-
-    fn entries(&self) -> Vec<SessionEntry> {
-        Vec::new()
-    }
-}
-
-impl SessionStore for NullSession {
-    fn open(&self, _run_id: &str) -> Arc<dyn Session> {
-        Arc::new(NullSession)
-    }
-
-    fn recorded(&self) -> Result<Vec<SessionRecord>, Error> {
-        Ok(Vec::new())
-    }
-
-    fn replay(&self, run_id: &str) -> Result<Vec<SessionEntry>, Error> {
-        Err(Error::with_detail(
-            ErrorCode::Internal,
-            serde_json::json!({
-                "kind": "session_not_recorded",
-                "message": format!("run {run_id} has no recorded log: session storage is disabled"),
-            }),
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boot::null::NullSession;
     use crate::domain::message::{Message, MessageContent};
     use crate::domain::session::SessionEntryKind;
 

@@ -17,6 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 
+use crate::contracts::control::{BindOutcome, Control, ServerSocket};
 use crate::contracts::transport::Transport;
 use crate::domain::error::{Error, ErrorCode};
 
@@ -193,18 +194,6 @@ pub fn acquire_lock(dir: &Path) -> Result<std::fs::File, Error> {
     Ok(file)
 }
 
-/// The outcome of attempting to bind the control socket (R4 single-instance guard).
-#[derive(Debug)]
-pub enum BindOutcome {
-    Bound(UnixListener),
-    /// A live listener answers on the path: a second instance must exit with an error.
-    InUse,
-    /// The path exists but is not a reclaimable socket (symlink, regular file, foreign owner).
-    Refused(String),
-    /// The socket was stale (no live listener) and has been reclaimed.
-    Reclaimed(UnixListener),
-}
-
 /// Bind the control socket, applying the single-instance guard (R4): a live listener → error;
 /// a stale socket → verified-then-reclaimed; a path that is not our own socket → refused
 /// (never blind-unlink). A connect first, so a reclaim only happens after the path proves dead.
@@ -212,7 +201,7 @@ pub async fn bind_control_socket(path: &Path) -> Result<BindOutcome, Error> {
     match UnixListener::bind(path) {
         Ok(listener) => {
             secure_socket_file(path)?;
-            Ok(BindOutcome::Bound(listener))
+            Ok(BindOutcome::Bound(Arc::new(UnixServerSocket { listener })))
         }
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // The path exists. Verify it is our own, non-symlink socket before touching it.
@@ -257,7 +246,9 @@ pub async fn bind_control_socket(path: &Path) -> Result<BindOutcome, Error> {
                         )
                     })?;
                     secure_socket_file(path)?;
-                    Ok(BindOutcome::Reclaimed(listener))
+                    Ok(BindOutcome::Reclaimed(Arc::new(UnixServerSocket {
+                        listener,
+                    })))
                 }
             }
         }
@@ -276,6 +267,97 @@ fn secure_socket_file(path: &Path) -> Result<(), Error> {
             format!("cannot set 0600 on {}: {e}", path.display()),
         )
     })
+}
+
+// ---------------------------------------------------------------------------
+// The Control capability implementation
+// ---------------------------------------------------------------------------
+
+/// A bound Unix listener behind the [`ServerSocket`] contract.
+pub struct UnixServerSocket {
+    listener: UnixListener,
+}
+
+impl UnixServerSocket {
+    pub fn new(listener: UnixListener) -> Self {
+        Self { listener }
+    }
+}
+
+impl ServerSocket for UnixServerSocket {
+    fn accept<'a>(
+        &'a self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<Arc<dyn Transport>, Error>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let (stream, _) = self.listener.accept().await.map_err(|e| {
+                path_error("accept", format!("cannot accept a control connection: {e}"))
+            })?;
+            Ok(Arc::new(UnixSocketTransport::new(
+                stream,
+                crate::domain::protocol::DEFAULT_MAX_FRAME,
+            )) as Arc<dyn Transport>)
+        })
+    }
+}
+
+/// The registered control-plane capability: the only path to the socket OS surface.
+#[derive(Default)]
+pub struct UnixControl;
+
+impl Control for UnixControl {
+    fn runtime_dir(&self) -> Result<PathBuf, Error> {
+        runtime_dir()
+    }
+
+    fn control_socket_path(&self, dir: &Path) -> Result<PathBuf, Error> {
+        control_socket_path(dir)
+    }
+
+    fn prepare_dir(&self, dir: &Path) -> Result<(), Error> {
+        verify_or_create_dir(dir)
+    }
+
+    fn acquire_lock(&self, dir: &Path) -> Result<Box<dyn Send + Sync>, Error> {
+        acquire_lock(dir).map(|file| Box::new(file) as Box<dyn Send + Sync>)
+    }
+
+    fn bind<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<BindOutcome, Error>> + Send + 'a>> {
+        Box::pin(async move { bind_control_socket(path).await })
+    }
+
+    fn connect<'a>(
+        &'a self,
+        path: &'a Path,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<Arc<dyn Transport>, Error>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let stream = UnixStream::connect(path).await.map_err(|e| {
+                path_error(
+                    "connect",
+                    format!("cannot connect to {}: {e}", path.display()),
+                )
+            })?;
+            Ok(Arc::new(UnixSocketTransport::new(
+                stream,
+                crate::domain::protocol::DEFAULT_MAX_FRAME,
+            )) as Arc<dyn Transport>)
+        })
+    }
+
+    fn unlink(&self, path: &Path) -> Result<(), Error> {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(path_error(
+                "sock_unlink",
+                format!("cannot unlink {}: {e}", path.display()),
+            )),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

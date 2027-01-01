@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::approval::ApprovalSource;
 use crate::contracts::clock::Clock;
-use crate::contracts::conversation::{is_valid_session_id, ConversationStore};
+use crate::contracts::conversation::ConversationStore;
 use crate::contracts::fs::Fs;
 use crate::contracts::policy::Policy;
 use crate::contracts::provider::{Provider, ProviderEvent};
@@ -40,6 +40,7 @@ use crate::domain::pricing::{cost_micros, PricingTable};
 use crate::domain::provider_limit::ProviderLimit;
 use crate::domain::request::{ModelRequest, ModelSelection, RunRequest};
 use crate::domain::session::{SessionEntry, SessionEntryKind};
+use crate::domain::session_id::is_valid_session_id;
 use crate::domain::tool::{ToolArguments, ToolCall, ToolResult};
 use crate::domain::usage::Usage;
 
@@ -1447,13 +1448,13 @@ mod tests {
     use crate::contracts::provider::{ProviderIdentity, ProviderStream};
     use crate::contracts::run_service::RunService;
     use crate::contracts::session::SessionStore;
+    use crate::contracts::tool::ToolCatalog;
     use crate::contracts::transform::Transform;
     use crate::domain::approval::ApprovalOutcome;
     use crate::domain::budget::Budget;
     use crate::domain::config::Limits;
     use crate::domain::policy::PolicySnapshot;
     use crate::domain::pricing::{PriceRates, PricingTable};
-    use crate::domain::tool::ToolCatalog;
     use crate::domain::usage::Usage;
     use crate::testsupport::{
         catalog, FakeApprovalSource, FakeClock, FakeFs, FakePolicy, FakeProvider, FakeTool,

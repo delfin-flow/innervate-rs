@@ -8,13 +8,18 @@ use std::sync::Arc;
 use serde_json::json;
 use tokio::net::UnixListener;
 
+use innervate_rs::boot::null::NullDiagnostics;
 use innervate_rs::components::approval_bridge::ApprovalBridge;
 use innervate_rs::components::run_loop::RunLoop;
 use innervate_rs::components::runtime::{Runtime, RuntimeWiring};
 use innervate_rs::components::session::MemorySession;
+use innervate_rs::components::tool_registry::CatalogueRegistry;
 use innervate_rs::contracts::approval::ApprovalRegistry;
+use innervate_rs::contracts::config::Config;
+use innervate_rs::contracts::control::{Control, ServerSocket};
 use innervate_rs::contracts::diagnostics::Diagnostics;
 use innervate_rs::contracts::run_service::RunService;
+use innervate_rs::contracts::tool::ToolRegistry;
 use innervate_rs::contracts::transport::Transport;
 use innervate_rs::domain::approval::ApprovalOutcome;
 use innervate_rs::domain::config::Limits;
@@ -23,8 +28,8 @@ use innervate_rs::domain::policy::PolicySnapshot;
 use innervate_rs::domain::protocol::{
     is_terminal, Envelope, EnvelopePayload, Hello, DEFAULT_MAX_FRAME, PROTOCOL_VERSION,
 };
-use innervate_rs::facades::diagnostics::NullDiagnostics;
-use innervate_rs::facades::socket::UnixSocketTransport;
+use innervate_rs::facades::config::ResolvedConfig;
+use innervate_rs::facades::socket::{UnixControl, UnixServerSocket, UnixSocketTransport};
 use innervate_rs::testsupport::*;
 
 /// Connect, handshake, start a run, and collect the event stream until the terminal event.
@@ -111,17 +116,24 @@ async fn socket_path_replays_the_in_process_suite() {
     let runtime = Arc::new(Runtime::new(RuntimeWiring {
         run_service: Arc::new(run_loop) as Arc<dyn RunService>,
         approvals: approvals as Arc<dyn ApprovalRegistry>,
-        tools: catalog(vec![FakeTool::new("echo")]),
+        tools: Arc::new(CatalogueRegistry::new(catalog(vec![FakeTool::new("echo")])))
+            as Arc<dyn ToolRegistry>,
         instance_id: "test-instance".to_string(),
         confinement: Arc::new(FakeConfinement::new(Default::default())),
         sessions: Arc::new(MemorySession::default()),
-        modules: Arc::new(innervate_rs::components::containment::ModuleStatus::new()),
+        modules: Arc::new(innervate_rs::boot::containment::ModuleStatus::new()),
         diagnostics: Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
+        config: Arc::new(ResolvedConfig::new(
+            innervate_rs::domain::config::AppConfig::default(),
+        )) as Arc<dyn Config>,
+        control: Arc::new(UnixControl) as Arc<dyn Control>,
         provider_effort: None,
         provider_fallback_models: Vec::new(),
     }));
 
-    let listener = UnixListener::bind(&socket_path).expect("bind");
+    let listener = Arc::new(UnixServerSocket::new(
+        UnixListener::bind(&socket_path).expect("bind"),
+    )) as Arc<dyn ServerSocket>;
     let runtime_for_serve = runtime.clone();
     let socket_path_for_serve = socket_path.clone();
     let serve_handle = tokio::spawn(async move {

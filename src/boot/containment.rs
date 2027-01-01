@@ -334,7 +334,7 @@ mod tests {
             "boom",
             Boom::live(),
             Boom::null(),
-            Arc::new(crate::facades::diagnostics::NullDiagnostics),
+            Arc::new(crate::boot::null::NullDiagnostics),
             Arc::clone(&status),
         ));
         (guard, status)

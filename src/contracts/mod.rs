@@ -5,7 +5,11 @@ pub mod approval;
 pub mod clock;
 pub mod config;
 pub mod confinement;
+#[cfg(feature = "cli")]
+pub mod control;
 pub mod conversation;
+#[cfg(feature = "cli")]
+pub mod daemon;
 pub mod diagnostics;
 pub mod fs;
 pub mod network;

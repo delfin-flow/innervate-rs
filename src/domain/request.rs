@@ -9,7 +9,7 @@ use super::effort::Effort;
 use super::message::Message;
 use super::policy::PolicySnapshot;
 use super::pricing::PricingTable;
-use super::tool::ToolCatalog;
+use crate::contracts::tool::ToolCatalog;
 
 /// A typed provider/model selection (D10/R31: R6's provider axis).
 ///

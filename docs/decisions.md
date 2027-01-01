@@ -5,6 +5,44 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D36 — JigsawFlow compliance remediation (2026-12-31 review)
+
+- **Date:** 2026-12-31 · **Status:** accepted (implemented)
+- **Decision:** close the architecture review against the JigsawFlow pattern by making the
+  registry the host's capability boundary, with four concrete shapes:
+  1. **Every declared contract is registered or produced by one that is.** `Config`,
+     `Diagnostics`, `ToolRegistry` (the `Tool` seam), `Control` (the socket surface) and
+     `Daemon` (the runtime) are registered modules with a null object registered first and a
+     containment guard; `Transport` is a per-connection object produced by `Control` (like
+     `Session` from `SessionStore`), never constructed by a component.
+  2. **Boot is the only registrar.** `module_builder`, `containment`, `guarded` and `null` moved
+     under `boot/` (private or boot-owned), so no component can register or import the wiring
+     machinery; the layer graph is surface → components → contracts → domain with facades as
+     leaves.
+  3. **The surface touches no OS directly.** Commands resolve `Fs` (host prep, config writes),
+     `Control` (runtime dir, lock, bind, connect, unlink), `SessionStore` (replay), `Config`
+     (resolved app config, policy loading, candidate validation) and `ToolRegistry`; the client
+     adapter lives in `commands/` as a surface module. `FileSessionStore` is constructed only in
+     boot. A residual pre-boot file loader (`FileConfig`) remains an implementation detail of
+     the `Config` facade, not a command import.
+  4. **Constructor injection stays for orchestration collaborators; lookup-on-use is not
+     retrofitted.** The guarded slot *is* the retirement mechanism (a registry-level swap cannot
+     reach cached references), and the run loop/runtime are wired once per process with no
+     swapping operation to exercise. The registry is the boot-time wiring and host capability
+     boundary; per-use lookup is retained only where a swap is a real operation. This deviation
+     is accepted explicitly rather than silently, and is revisited if S18's embedding seam
+     introduces a swappable host capability.
+- **Why:** the review's high findings were real gaps between the claimed registry boundary and
+  the code (dead contracts, concrete transport in component signatures, a facade→component
+  inversion, the surface bypassing contracts). Closing them without turning the run loop into a
+  service locator keeps the containment guarantee intact.
+- **What it forecloses:** declaring a contract that is never registered; components naming a
+  concrete facade/transport type; commands calling `std::fs` or constructing storage/facades;
+  and the wiring machinery living in a layer a component can import.
+- **Deferred explicitly:** L3 (curated compiler-enforced public API surface, internal modules
+  private) belongs to S18's embedding seam per `reviews/plan.md`; test doubles are already gated
+  behind the non-default `test-support` feature so they do not ship in the published API.
+
 ## D35 — Release packaging: Linux x86_64 + aarch64 binaries, crates.io publish from CI
 
 - **Date:** 2026-12-29 · **Status:** accepted (implemented)

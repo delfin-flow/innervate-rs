@@ -15,9 +15,9 @@ use std::collections::BTreeMap;
 
 use serde_json::json;
 
-use crate::contracts::provider::ProviderEvent;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::StopReason;
+use crate::domain::provider::ProviderEvent;
 use crate::domain::tool::ToolId;
 
 /// Accumulates raw fragments into complete tool calls, emitting neutral events.

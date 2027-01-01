@@ -23,8 +23,9 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::components::accumulator::Accumulator;
 use crate::contracts::provider::{Provider, ProviderEvent, ProviderIdentity, ProviderStream};
+use crate::contracts::tool::ToolCatalog;
+use crate::domain::accumulator::Accumulator;
 use crate::domain::effort::Effort;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::event::{StopReason, PROVIDER_ERROR_STOP_REASON};
@@ -33,7 +34,6 @@ use crate::domain::provider_limit::{
     parse_retry_after_ms, parse_retry_after_seconds, ProviderLimit, DEFAULT_RETRY_WAIT_MS,
 };
 use crate::domain::request::ModelRequest;
-use crate::domain::tool::ToolCatalog;
 use crate::domain::usage::Usage;
 
 use genai::chat::{
@@ -659,11 +659,11 @@ impl Stream for EventReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::tool::ToolCatalog;
     use crate::domain::budget::Budget;
     use crate::domain::message::Message;
     use crate::domain::request::ModelSelection;
     use crate::domain::session::{SessionEntry, SessionEntryKind};
-    use crate::domain::tool::ToolCatalog;
     use genai::chat::{StreamChunk, StreamEnd, ToolChunk};
     use std::time::Duration;
 

@@ -7,16 +7,20 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use serde_json::json;
 
 use crate::commands::dispatch::out;
 use crate::commands::error::{human_message, CliError};
 use crate::commands::{ConfigAction, ConfigCommand, ConfigInitArgs, ConfigValidateArgs};
+use crate::contracts::config::Config;
+use crate::contracts::fs::Fs;
 use crate::domain::config::AppConfig;
 use crate::domain::confinement::{effective_mode, ConfinementMode, ConfinementRules};
 use crate::domain::exit::Exit;
-use crate::facades::config::{credential_missing, load_policy, FileConfig, PROVIDER_KEY_ENV};
+use crate::facades::config::{credential_missing, PROVIDER_KEY_ENV};
+use crate::registry::app;
 
 /// The fully commented example `config init` writes. It is a **valid** config: `config validate`
 /// accepts it, and every option is shown (commented where it is not the default).
@@ -100,6 +104,18 @@ confinement = "off"
 # args = ["/srv/mcp/docs-server.mjs"]
 "#;
 
+fn resolve_config() -> Result<Arc<dyn Config>, CliError> {
+    app::get::<Arc<dyn Config>>()
+        .map(|holder| (*holder).clone())
+        .map_err(|e| CliError::internal(format!("config not registered: {e}")))
+}
+
+fn resolve_fs() -> Result<Arc<dyn Fs>, CliError> {
+    app::get::<Arc<dyn Fs>>()
+        .map(|holder| (*holder).clone())
+        .map_err(|e| CliError::internal(format!("fs not registered: {e}")))
+}
+
 /// Route the `config` subcommand (D31).
 pub fn run(json: bool, explicit_config: Option<PathBuf>, command: &ConfigCommand) -> ExitCode {
     let result = match &command.action {
@@ -116,7 +132,9 @@ pub fn run(json: bool, explicit_config: Option<PathBuf>, command: &ConfigCommand
 fn init(json: bool, args: &ConfigInitArgs) -> Result<(), CliError> {
     let path = match &args.path {
         Some(path) => path.clone(),
-        None => FileConfig::new(None).resolve_path(),
+        None => resolve_config()?
+            .resolve_path()
+            .map_err(|e| CliError::internal(human_message(&e)))?,
     };
     if path.exists() && !args.force {
         return Err(CliError::config(format!(
@@ -124,16 +142,24 @@ fn init(json: bool, args: &ConfigInitArgs) -> Result<(), CliError> {
             path.display()
         )));
     }
+    let fs = resolve_fs()?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
+        fs.create_dir_all(&parent.to_string_lossy()).map_err(|e| {
             CliError::internal(format!(
-                "cannot create config directory {}: {e}",
-                parent.display()
+                "cannot create config directory {}: {}",
+                parent.display(),
+                human_message(&e)
             ))
         })?;
     }
-    std::fs::write(&path, TEMPLATE)
-        .map_err(|e| CliError::internal(format!("cannot write config {}: {e}", path.display())))?;
+    fs.write_file(&path.to_string_lossy(), TEMPLATE.as_bytes())
+        .map_err(|e| {
+            CliError::internal(format!(
+                "cannot write config {}: {}",
+                path.display(),
+                human_message(&e)
+            ))
+        })?;
     if json {
         let line = serde_json::to_string(&json!({
             "schema_version": crate::domain::protocol::SCHEMA_VERSION,
@@ -157,24 +183,25 @@ fn validate(
 ) -> Result<(), CliError> {
     let path = match &explicit_config {
         Some(path) => path.clone(),
-        None => FileConfig::new(None).resolve_path(),
+        None => resolve_config()?
+            .resolve_path()
+            .map_err(|e| CliError::internal(human_message(&e)))?,
     };
     let overrides = args.config.to_overrides(&args.selection)?;
     #[cfg(feature = "mcp")]
     let cli_mcp_servers = args.config.to_mcp_servers()?;
-    let loaded = FileConfig::new(Some(path.clone()))
-        .load_bundle_with_cli(
-            overrides,
-            #[cfg(feature = "mcp")]
-            cli_mcp_servers,
-        )
+    #[cfg(not(feature = "mcp"))]
+    let cli_mcp_servers = Vec::new();
+    let config_cap = resolve_config()?;
+    let config = config_cap
+        .load_candidate(&path, overrides, cli_mcp_servers)
         .map_err(|e| CliError::config(human_message(&e)))?;
-    let config = &loaded.config;
+    let config = &config;
 
     // Policy consistency: load the referenced profile and run the same static checks `start`
     // uses (require_confinement / a confinement mode with no allowed_roots) without applying
     // Landlock or probing the kernel.
-    check_policy(config).map_err(|e| CliError::config(human_message(&e)))?;
+    check_policy(config, &resolve_config()?).map_err(|e| CliError::config(human_message(&e)))?;
 
     let mut warnings: Vec<String> = Vec::new();
     if credential_missing(config) {
@@ -207,8 +234,11 @@ fn validate(
 
 /// The static policy checks (D31): a referenced profile must load, and a demanded/configured
 /// confinement must have a boundary (roots) — same rule `start` enforces, no kernel probing.
-fn check_policy(config: &AppConfig) -> Result<(), crate::domain::error::Error> {
-    let policy = load_policy(config.policy_profile_path.as_deref())?;
+fn check_policy(
+    config: &AppConfig,
+    config_cap: &Arc<dyn Config>,
+) -> Result<(), crate::domain::error::Error> {
+    let policy = config_cap.policy(config.policy_profile_path.as_deref())?;
     let mode = effective_mode(config.confinement, policy.require_confinement);
     if mode == ConfinementMode::Landlock {
         ConfinementRules::from_policy(
@@ -224,6 +254,7 @@ fn check_policy(config: &AppConfig) -> Result<(), crate::domain::error::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::facades::config::FileConfig;
 
     #[test]
     fn the_init_template_round_trips_through_the_loader() {

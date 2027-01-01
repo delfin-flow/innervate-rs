@@ -197,17 +197,10 @@ fn write_stderr(line: &str) {
     let _ = writeln!(stderr, "{line}");
 }
 
-/// Keeps nothing. The default for a test or an embedder that has no operator to talk to.
-#[derive(Default)]
-pub struct NullDiagnostics;
-
-impl Diagnostics for NullDiagnostics {
-    fn report(&self, _event: Diagnostic) {}
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::boot::null::NullDiagnostics;
     use serde_json::json;
 
     #[test]

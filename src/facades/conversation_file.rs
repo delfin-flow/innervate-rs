@@ -31,9 +31,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::json;
 
-use crate::contracts::conversation::{is_valid_session_id, ConversationStore, SESSION_ID_RULES};
+use crate::contracts::conversation::ConversationStore;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::message::Message;
+use crate::domain::session_id::{is_valid_session_id, SESSION_ID_RULES};
 
 /// The state directory this store owns, below the XDG state root.
 const STATE_SUBDIR: &str = "innervate";
@@ -501,7 +502,7 @@ mod tests {
     #[test]
     fn session_ids_are_validated_before_they_become_paths() {
         let (store, root) = store("validation");
-        let too_long = "x".repeat(crate::contracts::conversation::SESSION_ID_MAX + 1);
+        let too_long = "x".repeat(crate::domain::session_id::SESSION_ID_MAX + 1);
         for bad in ["", "../escape", "a/b", ".hidden", "a b", too_long.as_str()] {
             for outcome in [
                 store.load(bad).map(|_| ()),

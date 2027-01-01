@@ -107,6 +107,9 @@ provider-genai = ["dep:genai"]
 mcp = ["dep:rmcp"]
 # D32: one feature turns the whole host surface on (CLI + demo tools + MCP).
 full = ["cli", "demo", "mcp"]
+# L3: test doubles (FakeProvider, FakeFs, …) are not part of the published API. Off by default;
+# the test recipes enable it explicitly.
+test-support = []
 
 [lints.rust]
 unsafe_code = "deny"
@@ -131,9 +134,24 @@ required-features = ["cli"]
 [[test]]
 name = "containment"
 path = "tests/containment.rs"
-required-features = ["cli"]
+required-features = ["cli", "test-support"]
 
 [[test]]
 name = "socket"
 path = "tests/socket.rs"
-required-features = ["cli"]
+required-features = ["cli", "test-support"]
+
+[[test]]
+name = "process_tools"
+path = "tests/process_tools.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "run_service"
+path = "tests/run_service.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "security"
+path = "tests/security.rs"
+required-features = ["test-support"]

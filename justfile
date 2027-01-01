@@ -46,11 +46,11 @@ test:
     #!/usr/bin/env bash
     set -euo pipefail
     if command -v cargo-nextest >/dev/null 2>&1; then
-        cargo nextest run --features cli,demo,mcp
+        cargo nextest run --features cli,demo,mcp,test-support
     else
         echo "note: cargo-nextest not found — falling back to 'cargo test'." >&2
         echo "      install it with: cargo install cargo-nextest --locked" >&2
-        cargo test --features cli,demo,mcp
+        cargo test --features cli,demo,mcp,test-support
     fi
 
 # Build with the locked dependency set (the CLI host surface + demo stand-ins; D25/D26).

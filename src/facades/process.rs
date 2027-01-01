@@ -358,13 +358,7 @@ fn invalid(reason: &str) -> Error {
 /// A scrubbed environment: nothing inherited from the daemon (R21). Public so the tool families
 /// build their child environments from the same baseline.
 pub fn scrubbed_env() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        (
-            "PATH".to_string(),
-            "/usr/local/bin:/usr/bin:/bin".to_string(),
-        ),
-        ("LC_ALL".to_string(), "C".to_string()),
-    ])
+    crate::domain::tool_validation::scrubbed_env()
 }
 
 /// Which subprocess rlimit, if any, the child's exit status shows it tripped (S11/R25).

@@ -166,6 +166,27 @@ impl Fs for RealFs {
             }
         })
     }
+
+    fn prepare_temp_root(&self) -> Result<PathBuf, Error> {
+        self.ensure_temp_root()?;
+        Ok(self.temp_root.clone())
+    }
+
+    fn create_dir_all(&self, path: &str) -> Result<(), Error> {
+        std::fs::create_dir_all(path).map_err(|e| fs_error("create_dir_all", e))
+    }
+
+    fn write_file(&self, path: &str, data: &[u8]) -> Result<(), Error> {
+        std::fs::write(path, data).map_err(|e| fs_error("write_file", e))
+    }
+
+    fn remove_file(&self, path: &str) -> Result<(), Error> {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(fs_error("remove_file", e)),
+        }
+    }
 }
 
 /// Resolve `path` for authorisation (R14 step 2). See the module docs.

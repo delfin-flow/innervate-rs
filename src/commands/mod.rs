@@ -5,6 +5,7 @@
 //! argument parsing.
 
 pub mod banner;
+pub mod client;
 pub mod config;
 pub mod dispatch;
 pub mod error;
@@ -332,10 +333,12 @@ impl ConfigArgs {
     /// Build and validate the CLI `[[mcp_server]]` block (D28/D31). A malformed name or a
     /// duplicate name is a config error (exit 3).
     #[cfg(feature = "mcp")]
-    pub fn to_mcp_servers(&self) -> Result<Vec<crate::facades::config::McpServerConfig>, CliError> {
-        let mut servers: Vec<crate::facades::config::McpServerConfig> = Vec::new();
+    pub fn to_mcp_servers(
+        &self,
+    ) -> Result<Vec<crate::contracts::config::McpServerConfig>, CliError> {
+        let mut servers: Vec<crate::contracts::config::McpServerConfig> = Vec::new();
         for entry in &self.mcp_server {
-            let server = crate::facades::config::McpServerConfig {
+            let server = crate::contracts::config::McpServerConfig {
                 name: entry.name.clone(),
                 command: entry.command.clone(),
                 args: entry.args.clone(),

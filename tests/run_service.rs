@@ -11,13 +11,13 @@ use innervate_rs::components::run_loop::RunLoop;
 use innervate_rs::components::session::MemorySession;
 use innervate_rs::contracts::run_service::RunService;
 use innervate_rs::contracts::session::Session;
+use innervate_rs::contracts::tool::ToolCatalog;
 use innervate_rs::domain::approval::ApprovalOutcome;
 use innervate_rs::domain::budget::Budget;
 use innervate_rs::domain::config::Limits;
 use innervate_rs::domain::event::{RunEventKind, StopReason};
 use innervate_rs::domain::policy::PolicySnapshot;
 use innervate_rs::domain::request::RunRequest;
-use innervate_rs::domain::tool::ToolCatalog;
 use innervate_rs::testsupport::*;
 
 fn request(tools: ToolCatalog) -> RunRequest {

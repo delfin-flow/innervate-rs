@@ -33,4 +33,5 @@ pub mod contracts;
 pub mod domain;
 pub mod facades;
 pub mod registry;
+#[cfg(feature = "test-support")]
 pub mod testsupport;

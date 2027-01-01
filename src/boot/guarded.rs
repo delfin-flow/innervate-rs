@@ -1,6 +1,6 @@
 //! The per-contract guards (D17): one thin adapter per contract, forwarding through the slot.
 //!
-//! [`Guarded`](crate::components::containment::Guarded) owns the containment; this module is the
+//! [`Guarded`](crate::boot::containment::Guarded) owns the containment; this module is the
 //! honest, mechanical cost of applying it to twelve contracts with twelve different method
 //! shapes. There is deliberately no macro that "knows every method": a wrapper you can read in
 //! one screen is worth more than a generator that guesses.
@@ -25,13 +25,14 @@ use futures_util::FutureExt;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use crate::components::containment::{Guarded, GuardedStream, ModuleStatus};
-use crate::components::session::NullSession;
+use crate::boot::containment::{Guarded, GuardedStream, ModuleStatus};
+use crate::boot::null::NullSession;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
+use crate::contracts::config::Config;
 use crate::contracts::confinement::Confinement;
 use crate::contracts::conversation::ConversationStore;
-use crate::contracts::diagnostics::Diagnostics;
+use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::contracts::fs::{Fs, FsStat};
 use crate::contracts::network::{HttpResponse, Network};
 use crate::contracts::policy::Policy;
@@ -39,6 +40,7 @@ use crate::contracts::process::{Process, ProcessOutput, ProcessRequest};
 use crate::contracts::provider::{Provider, ProviderIdentity, ProviderStream};
 use crate::contracts::run_service::{RunEventStream, RunService};
 use crate::contracts::session::{Session, SessionStore};
+use crate::contracts::tool::{ToolCatalog, ToolRegistry};
 use crate::contracts::transform::Transform;
 use crate::domain::approval::{ApprovalOutcome, ApprovalRequest};
 use crate::domain::confinement::{ConfinementRules, ConfinementStatus};
@@ -180,6 +182,116 @@ guarded_adapter!(
     dyn RunService,
     "The run loop behind its guard."
 );
+guarded_adapter!(
+    GuardedDiagnostics,
+    dyn Diagnostics,
+    "The diagnostics sink behind its guard."
+);
+guarded_adapter!(
+    GuardedConfig,
+    dyn Config,
+    "The host configuration behind its guard."
+);
+guarded_adapter!(
+    GuardedToolRegistry,
+    dyn ToolRegistry,
+    "The tool catalogue behind its guard."
+);
+
+#[cfg(feature = "cli")]
+mod control_guard {
+    use super::*;
+    use crate::contracts::control::{BindOutcome, Control};
+
+    guarded_adapter!(
+        GuardedControl,
+        dyn Control,
+        "The control plane behind its guard."
+    );
+
+    impl Control for GuardedControl {
+        fn runtime_dir(&self) -> Result<std::path::PathBuf, Error> {
+            self.inner.call(|live| live.runtime_dir())
+        }
+
+        fn control_socket_path(&self, dir: &std::path::Path) -> Result<std::path::PathBuf, Error> {
+            self.inner.call(|live| live.control_socket_path(dir))
+        }
+
+        fn prepare_dir(&self, dir: &std::path::Path) -> Result<(), Error> {
+            self.inner.call(|live| live.prepare_dir(dir))
+        }
+
+        fn acquire_lock(&self, dir: &std::path::Path) -> Result<Box<dyn Send + Sync>, Error> {
+            self.inner.call(|live| live.acquire_lock(dir))
+        }
+
+        fn bind<'a>(
+            &'a self,
+            path: &'a std::path::Path,
+        ) -> Pin<Box<dyn Future<Output = Result<BindOutcome, Error>> + Send + 'a>> {
+            guarded_await!(&self.inner, |live| live.bind(path))
+        }
+
+        fn connect<'a>(
+            &'a self,
+            path: &'a std::path::Path,
+        ) -> Pin<
+            Box<
+                dyn Future<Output = Result<Arc<dyn crate::contracts::transport::Transport>, Error>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            guarded_await!(&self.inner, |live| live.connect(path))
+        }
+
+        fn unlink(&self, path: &std::path::Path) -> Result<(), Error> {
+            self.inner.call(|live| live.unlink(path))
+        }
+    }
+}
+
+#[cfg(feature = "cli")]
+pub use control_guard::GuardedControl;
+
+#[cfg(feature = "cli")]
+mod daemon_guard {
+    use super::*;
+    use crate::contracts::control::ServerSocket;
+    use crate::contracts::daemon::Daemon;
+    use crate::domain::config::Limits;
+    use crate::domain::policy::PolicySnapshot;
+    use crate::domain::pricing::PricingTable;
+
+    guarded_adapter!(GuardedDaemon, dyn Daemon, "The daemon behind its guard.");
+
+    impl Daemon for GuardedDaemon {
+        fn instance_id(&self) -> String {
+            self.inner.value(String::new, |live| live.instance_id())
+        }
+
+        fn serve<'a>(
+            &'a self,
+            listener: Arc<dyn ServerSocket>,
+            policy: PolicySnapshot,
+            limits: Limits,
+            pricing: PricingTable,
+            socket_path: std::path::PathBuf,
+        ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>> {
+            guarded_await!(&self.inner, |live| live.serve(
+                listener,
+                policy,
+                limits,
+                pricing,
+                socket_path
+            ))
+        }
+    }
+}
+
+#[cfg(feature = "cli")]
+pub use daemon_guard::GuardedDaemon;
 
 // ---------------------------------------------------------------------------
 // Clock
@@ -241,6 +353,22 @@ impl Fs for GuardedFs {
         path: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<FsStat, Error>> + Send + 'a>> {
         guarded_await!(&self.inner, |live| live.stat(path))
+    }
+
+    fn prepare_temp_root(&self) -> Result<std::path::PathBuf, Error> {
+        self.inner.call(|live| live.prepare_temp_root())
+    }
+
+    fn create_dir_all(&self, path: &str) -> Result<(), Error> {
+        self.inner.call(|live| live.create_dir_all(path))
+    }
+
+    fn write_file(&self, path: &str, data: &[u8]) -> Result<(), Error> {
+        self.inner.call(|live| live.write_file(path, data))
+    }
+
+    fn remove_file(&self, path: &str) -> Result<(), Error> {
+        self.inner.call(|live| live.remove_file(path))
     }
 }
 
@@ -502,5 +630,48 @@ impl RunService for GuardedRunService {
                 Box::pin(futures_util::stream::iter(vec![event])) as RunEventStream
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics, config, tool registry
+// ---------------------------------------------------------------------------
+
+impl Diagnostics for GuardedDiagnostics {
+    fn report(&self, event: Diagnostic) {
+        self.inner.value(|| (), move |live| live.report(event));
+    }
+}
+
+impl Config for GuardedConfig {
+    fn app(&self) -> Result<crate::domain::config::AppConfig, Error> {
+        self.inner.call(|live| live.app())
+    }
+
+    fn policy(
+        &self,
+        profile: Option<&str>,
+    ) -> Result<crate::domain::policy::PolicySnapshot, Error> {
+        self.inner.call(|live| live.policy(profile))
+    }
+
+    fn resolve_path(&self) -> Result<std::path::PathBuf, Error> {
+        self.inner.call(|live| live.resolve_path())
+    }
+
+    fn load_candidate(
+        &self,
+        path: &std::path::Path,
+        overrides: crate::domain::config::ConfigOverrides,
+        mcp_servers: Vec<crate::contracts::config::McpServerConfig>,
+    ) -> Result<crate::domain::config::AppConfig, Error> {
+        self.inner
+            .call(|live| live.load_candidate(path, overrides, mcp_servers))
+    }
+}
+
+impl ToolRegistry for GuardedToolRegistry {
+    fn catalogue(&self) -> ToolCatalog {
+        self.inner.value(ToolCatalog::new, |live| live.catalogue())
     }
 }

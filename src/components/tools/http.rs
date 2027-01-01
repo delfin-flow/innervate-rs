@@ -16,10 +16,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::network::Network;
 use crate::contracts::tool::Tool;
+use crate::contracts::tool::ToolCatalog;
 use crate::domain::effect::{Effect, EffectClass};
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::policy::{url_has_userinfo, url_host, ResourceLimits};
-use crate::domain::tool::{ToolArguments, ToolCatalog, ToolId};
+use crate::domain::tool::{ToolArguments, ToolId};
 
 /// Build the `http.get` tool over one network facade.
 pub fn http_tools(network: Arc<dyn Network>) -> Vec<Arc<dyn Tool>> {

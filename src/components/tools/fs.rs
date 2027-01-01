@@ -18,10 +18,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::fs::Fs;
 use crate::contracts::tool::Tool;
+use crate::contracts::tool::ToolCatalog;
 use crate::domain::effect::Effect;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::policy::ResourceLimits;
-use crate::domain::tool::{ToolArguments, ToolCatalog, ToolId};
+use crate::domain::tool::{ToolArguments, ToolId};
 
 /// Build the `fs.*` tool set over one `Fs` facade. `temp_root` is the run-scoped directory
 /// `fs.write_tmp` writes into (granted by the host at construction, never by the model).

@@ -1,15 +1,10 @@
 //! Tool identity, calls (completed form only), results and the catalogue snapshot.
 
-use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::contracts::tool::Tool;
-
-use super::effect::Effect;
 use super::error::{Error, ErrorCode};
 
 /// An opaque tool-call identifier, synthesised by the provider (R22).
@@ -80,96 +75,11 @@ pub struct ToolResult {
     pub meta: Option<Value>,
 }
 
-/// The task-scoped catalogue snapshot for one run (R6/R12).
-///
-/// A snapshot, not the live registry: a tool cannot change shape mid-conversation.
-/// It holds the executable `Tool` contract objects and the metadata published to the model.
-#[derive(Clone, Default)]
-pub struct ToolCatalog {
-    tools: BTreeMap<String, Arc<dyn Tool>>,
-}
-
-impl ToolCatalog {
-    pub fn new() -> Self {
-        Self {
-            tools: BTreeMap::new(),
-        }
-    }
-
-    /// Add a tool to the snapshot, keyed by its name.
-    pub fn with(mut self, tool: Arc<dyn Tool>) -> Self {
-        self.tools.insert(tool.name().to_string(), tool);
-        self
-    }
-
-    pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
-        self.tools.get(name)
-    }
-
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.tools.keys().map(|s| s.as_str())
-    }
-
-    /// The task-scoped view a run under `allowed` would see (R12/R13): `None` allows everything,
-    /// `Some(list)` keeps exactly the named tools. Ordering is stable (name order).
-    ///
-    /// This is presentation, not authority: the run still authorises every call against its own
-    /// snapshot (`Policy`), so a filtered view can never widen what a run may execute.
-    pub fn filtered(&self, allowed: Option<&[String]>) -> Self {
-        let Some(allowed) = allowed else {
-            return self.clone();
-        };
-        let tools = self
-            .tools
-            .iter()
-            .filter(|(name, _)| allowed.iter().any(|permitted| permitted == *name))
-            .map(|(name, tool)| (name.clone(), Arc::clone(tool)))
-            .collect();
-        Self { tools }
-    }
-
-    pub fn len(&self) -> usize {
-        self.tools.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.tools.is_empty()
-    }
-
-    /// The serialisable form published to the model (R12: name, description, schema, effect).
-    pub fn to_model_value(&self) -> Value {
-        let tools: Vec<Value> = self
-            .tools
-            .values()
-            .map(|tool| {
-                serde_json::json!({
-                    "name": tool.name(),
-                    "description": tool.description(),
-                    "input_schema": tool.input_schema(),
-                    "effect": effect_to_value(tool.effect()),
-                })
-            })
-            .collect();
-        Value::Array(tools)
-    }
-}
-
-fn effect_to_value(effect: Effect) -> Value {
-    serde_json::json!({
-        "class": match effect.class {
-            super::effect::EffectClass::ReadOnly => "read_only",
-            super::effect::EffectClass::Write => "write",
-            super::effect::EffectClass::Destructive => "destructive",
-        },
-        "external_network": effect.external_network,
-        "credential_bearing": effect.credential_bearing,
-        "idempotent": effect.idempotent,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::tool::{Tool, ToolCatalog};
+    use crate::domain::effect::Effect;
 
     #[test]
     fn arguments_parse_once_and_reject_garbage() {

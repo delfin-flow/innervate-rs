@@ -5,6 +5,7 @@
 //! rather than the tool's own guess.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 
 use crate::domain::error::Error;
@@ -57,4 +58,18 @@ pub trait Fs: Send + Sync {
         &'a self,
         path: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<FsStat, Error>> + Send + 'a>>;
+
+    /// Host preparation: ensure the run-scoped temp root exists and return its path. Not a tool
+    /// call — the daemon's pre-run confinement step needs a path that exists before it can grant
+    /// it to the kernel boundary.
+    fn prepare_temp_root(&self) -> Result<PathBuf, Error>;
+
+    /// Host preparation: create a directory and its parents (never a tool call).
+    fn create_dir_all(&self, path: &str) -> Result<(), Error>;
+
+    /// Host preparation: write one file (config example). Never a tool call.
+    fn write_file(&self, path: &str, data: &[u8]) -> Result<(), Error>;
+
+    /// Host preparation: remove one file if present (socket cleanup). Never a tool call.
+    fn remove_file(&self, path: &str) -> Result<(), Error>;
 }

@@ -20,11 +20,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::fs::Fs;
 use crate::contracts::policy::Policy;
+use crate::contracts::tool::ToolCatalog;
 use crate::contracts::transform::Transform;
 use crate::domain::config::Limits;
 use crate::domain::error::{Error, ErrorCode};
 use crate::domain::policy::{PolicyDecision, PolicySnapshot};
-use crate::domain::tool::{ToolArguments, ToolCall, ToolCatalog, ToolId};
+use crate::domain::tool::{ToolArguments, ToolCall, ToolId};
 
 /// The server handler: one resolved catalogue, policy snapshot and the real collaborators.
 pub struct ExportServer {

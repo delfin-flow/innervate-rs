@@ -1,4 +1,4 @@
-//! The client component: the other half of the single binary (R2).
+//! The client surface adapter: the other half of the single binary (R2).
 //!
 //! Any invocation that is not `start` connects to the runtime's control socket, negotiates
 //! the protocol, and either runs a prompt (streaming the provider-neutral event stream) or
@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::contracts::control::Control;
 use crate::contracts::transport::Transport;
 use crate::domain::approval::{ApprovalAnswer, ApprovalOutcome, ApprovalRequest};
 use crate::domain::effect::Effect;
@@ -24,7 +25,6 @@ use crate::domain::protocol::{
     RUN_NOT_FOUND,
 };
 use crate::domain::tool::ToolArguments;
-use crate::facades::socket::{control_socket_path, runtime_dir, UnixSocketTransport};
 
 /// How many characters of an argument summary an approval prompt shows.
 const ARGUMENT_SUMMARY_LIMIT: usize = 240;
@@ -132,7 +132,7 @@ fn protocol_error_exit(protocol: &ProtocolError) -> Exit {
 
 /// A connected client.
 pub struct Client {
-    transport: Arc<UnixSocketTransport>,
+    transport: Arc<dyn Transport>,
     next_id: u64,
     /// The instance this client is talking to, and where: a client that does not say which
     /// runtime it reached is a client you cannot aim (D19).
@@ -141,13 +141,15 @@ pub struct Client {
 }
 
 impl Client {
-    pub async fn connect() -> Result<Client, ClientError> {
-        let dir = runtime_dir().map_err(ClientError::Broken)?;
-        let socket_path = control_socket_path(&dir).map_err(ClientError::Broken)?;
-        let stream = tokio::net::UnixStream::connect(&socket_path)
+    pub async fn connect(control: &Arc<dyn Control>) -> Result<Client, ClientError> {
+        let dir = control.runtime_dir().map_err(ClientError::Broken)?;
+        let socket_path = control
+            .control_socket_path(&dir)
+            .map_err(ClientError::Broken)?;
+        let transport = control
+            .connect(&socket_path)
             .await
             .map_err(|_| ClientError::NotRunning)?;
-        let transport = Arc::new(UnixSocketTransport::new(stream, DEFAULT_MAX_FRAME));
         let mut client = Client {
             transport,
             next_id: 0,

@@ -27,7 +27,7 @@ use innervate_rs::facades::config::FileConfig;
 struct HostConfig {
     config: AppConfig,
     #[cfg(feature = "mcp")]
-    mcp_servers: Vec<innervate_rs::facades::config::McpServerConfig>,
+    mcp_servers: Vec<innervate_rs::contracts::config::McpServerConfig>,
 }
 
 fn main() -> ExitCode {
@@ -37,12 +37,6 @@ fn main() -> ExitCode {
     // flag before a client subcommand is silently ignored otherwise; fail it loudly instead.
     if let Err(error) = reject_misplaced_config_flags(&cli) {
         return error.report().into();
-    }
-
-    // D31: `config init`/`config validate` are pure file/loader operations — no bootstrap, no
-    // daemon, no socket.
-    if let Some(Command::Config(config_command)) = &cli.command {
-        return innervate_rs::commands::config::run(cli.json, cli.config.clone(), config_command);
     }
 
     // Bootstrap registers the capabilities (the daemon needs them; a client command is harmless to
@@ -68,11 +62,28 @@ fn main() -> ExitCode {
                 innervate_rs::boot::bootstrap_with_config(&host.config)
             }
         }
+        None if is_replay(&cli) => {
+            // `replay` reads recorded file logs directly (R26): a client command with no
+            // daemon config, it boots the file-backed SessionStore regardless of the default
+            // (memory) selection.
+            let config = AppConfig {
+                session_store: innervate_rs::domain::config::SessionStoreKind::File,
+                ..AppConfig::default()
+            };
+            innervate_rs::boot::bootstrap_with_config(&config)
+        }
         None => innervate_rs::boot::bootstrap(),
     };
     if let Err(error) = started {
         eprintln!("innervate: {error}");
         return error.exit().into();
+    }
+
+    // D31: `config init`/`config validate` are file/loader operations — booted so the command
+    // resolves the `Fs` and `Config` capabilities instead of touching the OS directly. No daemon,
+    // no socket.
+    if let Some(Command::Config(config_command)) = &cli.command {
+        return innervate_rs::commands::config::run(cli.json, cli.config.clone(), config_command);
     }
 
     // R15/D12: prepare the daemon before the async runtime creates its worker threads. Landlock
@@ -81,18 +92,9 @@ fn main() -> ExitCode {
     // explicit pre-run step in the lifecycle; everything else initialises lazily. A policy that
     // requires confinement and a kernel without Landlock fails here, before the socket binds.
     let daemon = if is_daemon_start(&cli) {
-        match &host_config {
-            Some(host) => match innervate_rs::commands::start::prepare_with_config(&host.config) {
-                Ok(setup) => Some(setup),
-                Err(error) => return error.report().into(),
-            },
-            None => {
-                return innervate_rs::commands::error::CliError::internal(
-                    "the daemon requires host configuration",
-                )
-                .report()
-                .into();
-            }
+        match innervate_rs::commands::start::prepare() {
+            Ok(setup) => Some(setup),
+            Err(error) => return error.report().into(),
         }
     } else {
         None
@@ -112,18 +114,12 @@ fn main() -> ExitCode {
             .into();
         }
     };
-    let exit = runtime.block_on(innervate_rs::commands::dispatch::run(
-        cli,
-        daemon,
-        host_config.map(|host| host.config),
-    ));
+    let exit = runtime.block_on(innervate_rs::commands::dispatch::run(cli, daemon));
     // D28/D17: the adapter owns every spawned MCP child; kill and reap them before the process
     // exits (covers `stop`, `-p`, `mcp serve` and early exits alike).
     #[cfg(feature = "mcp")]
-    if let Ok(mcp) = innervate_rs::registry::app::get::<
-        std::sync::Arc<innervate_rs::components::mcp::McpRuntime>,
-    >() {
-        mcp.shutdown();
+    if let Err(error) = innervate_rs::boot::shutdown_mcp() {
+        eprintln!("innervate: {error}");
     }
     exit
 }
@@ -199,7 +195,12 @@ fn is_oneshot(cli: &Cli) -> bool {
     cli.oneshot.is_some()
 }
 
-/// Commands that read the host config file (`start`, `-p`, `mcp serve`).
+/// Whether this invocation is `replay` (the client-side file-log reader, R26).
+fn is_replay(cli: &Cli) -> bool {
+    matches!(cli.command, Some(Command::Replay { .. }))
+}
+
+/// Commands that read the host config file (`start`, `-p`, `mcp serve`, `replay`).
 fn needs_host_config(cli: &Cli) -> bool {
     if is_daemon_start(cli) || is_oneshot(cli) {
         return true;

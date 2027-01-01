@@ -27,6 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::contracts::provider::{Provider, ProviderEvent};
 use crate::contracts::tool::Tool;
+use crate::contracts::tool::ToolCatalog;
 use crate::domain::budget::Budget;
 use crate::domain::effect::{Effect, EffectClass};
 use crate::domain::error::{Error, ErrorCode};
@@ -35,7 +36,7 @@ use crate::domain::expert::ExpertProfile;
 use crate::domain::message::Message;
 use crate::domain::policy::ResourceLimits;
 use crate::domain::request::ModelRequest;
-use crate::domain::tool::{ToolArguments, ToolCatalog, ToolId};
+use crate::domain::tool::{ToolArguments, ToolId};
 use crate::domain::usage::Usage;
 
 /// Build one expert tool per configured profile, all sharing one provider (the boot-wired

@@ -15,18 +15,22 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use innervate_rs::components::containment::{Guarded, ModuleStatus};
-use innervate_rs::components::guarded::{
+use innervate_rs::boot::containment::{Guarded, ModuleStatus};
+use innervate_rs::boot::guarded::{
     GuardedProcess, GuardedProvider, GuardedRunService, GuardedSessionStore,
 };
-use innervate_rs::components::null::{NullProcess, NullProvider, NullSessionStore};
+use innervate_rs::boot::null::{NullProcess, NullProvider, NullSessionStore};
 
 mod common;
+use innervate_rs::boot::null::NullDiagnostics;
 use innervate_rs::components::run_loop::RunLoop;
 use innervate_rs::components::runtime::{Runtime, RuntimeWiring};
 use innervate_rs::components::session::MemorySession;
+use innervate_rs::components::tool_registry::CatalogueRegistry;
 use innervate_rs::components::tools::process_catalog;
 use innervate_rs::contracts::approval::ApprovalRegistry;
+use innervate_rs::contracts::config::Config;
+use innervate_rs::contracts::control::{Control, ServerSocket};
 use innervate_rs::contracts::diagnostics::Diagnostics;
 use innervate_rs::contracts::fs::Fs;
 use innervate_rs::contracts::process::{Process, ProcessOutput, ProcessRequest};
@@ -35,6 +39,7 @@ use innervate_rs::contracts::provider::{
 };
 use innervate_rs::contracts::run_service::RunService;
 use innervate_rs::contracts::session::SessionStore;
+use innervate_rs::contracts::tool::ToolRegistry;
 use innervate_rs::contracts::transport::Transport;
 use innervate_rs::domain::approval::ApprovalOutcome;
 use innervate_rs::domain::budget::Budget;
@@ -46,11 +51,11 @@ use innervate_rs::domain::protocol::{
     Envelope, EnvelopePayload, Hello, DEFAULT_MAX_FRAME, PROTOCOL_VERSION,
 };
 use innervate_rs::domain::request::{ModelRequest, RunRequest};
+use innervate_rs::facades::config::ResolvedConfig;
 use innervate_rs::facades::demo::SnapshotPolicy;
-use innervate_rs::facades::diagnostics::NullDiagnostics;
 use innervate_rs::facades::fs::RealFs;
 use innervate_rs::facades::process::RealProcess;
-use innervate_rs::facades::socket::UnixSocketTransport;
+use innervate_rs::facades::socket::{UnixControl, UnixServerSocket, UnixSocketTransport};
 use innervate_rs::testsupport::{
     catalog, FakeApprovalSource, FakeClock, FakeFs, FakePolicy, FakeProvider, FakeTool,
     FakeTransform,
@@ -196,7 +201,7 @@ fn run_loop(provider: Arc<dyn Provider>) -> RunLoop {
     )
 }
 
-fn request(tools: innervate_rs::domain::tool::ToolCatalog) -> RunRequest {
+fn request(tools: innervate_rs::contracts::tool::ToolCatalog) -> RunRequest {
     RunRequest {
         run_id: "run".to_string(),
         messages: vec![],
@@ -263,7 +268,7 @@ async fn a_panicking_provider_is_retired_and_the_next_run_fails_closed() {
 
     let first: Vec<RunEvent> = loop_
         .run(
-            request(innervate_rs::domain::tool::ToolCatalog::new()),
+            request(innervate_rs::contracts::tool::ToolCatalog::new()),
             CancellationToken::new(),
         )
         .collect()
@@ -279,7 +284,7 @@ async fn a_panicking_provider_is_retired_and_the_next_run_fails_closed() {
     // Identical request, second time: the loop never reaches the double again.
     let second: Vec<RunEvent> = loop_
         .run(
-            request(innervate_rs::domain::tool::ToolCatalog::new()),
+            request(innervate_rs::contracts::tool::ToolCatalog::new()),
             CancellationToken::new(),
         )
         .collect()
@@ -325,7 +330,7 @@ async fn a_mid_stream_panic_ends_the_stream_with_an_internal_event() {
 
     let events: Vec<RunEvent> = loop_
         .run(
-            request(innervate_rs::domain::tool::ToolCatalog::new()),
+            request(innervate_rs::contracts::tool::ToolCatalog::new()),
             CancellationToken::new(),
         )
         .collect()
@@ -366,7 +371,7 @@ async fn a_healthy_run_completes_while_a_sibling_module_panics() {
     let healthy_run = tokio::spawn(async move {
         healthy
             .run(
-                request(innervate_rs::domain::tool::ToolCatalog::new()),
+                request(innervate_rs::contracts::tool::ToolCatalog::new()),
                 CancellationToken::new(),
             )
             .collect::<Vec<_>>()
@@ -375,7 +380,7 @@ async fn a_healthy_run_completes_while_a_sibling_module_panics() {
     let panicking_run = tokio::spawn(async move {
         panicking
             .run(
-                request(innervate_rs::domain::tool::ToolCatalog::new()),
+                request(innervate_rs::contracts::tool::ToolCatalog::new()),
                 CancellationToken::new(),
             )
             .collect::<Vec<_>>()
@@ -597,7 +602,7 @@ async fn runtime_status_reports_the_module_roster() {
     let run_service = Arc::new(GuardedRunService::new(
         "run_service",
         Arc::new(run_loop) as Arc<dyn RunService>,
-        Arc::new(innervate_rs::components::null::NullRunService::default()) as Arc<dyn RunService>,
+        Arc::new(innervate_rs::boot::null::NullRunService::default()) as Arc<dyn RunService>,
         Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
         Arc::clone(&status),
     )) as Arc<dyn RunService>;
@@ -606,7 +611,8 @@ async fn runtime_status_reports_the_module_roster() {
     let runtime = Arc::new(Runtime::new(RuntimeWiring {
         run_service,
         approvals: approvals as Arc<dyn ApprovalRegistry>,
-        tools: catalog(vec![FakeTool::new("echo")]),
+        tools: Arc::new(CatalogueRegistry::new(catalog(vec![FakeTool::new("echo")])))
+            as Arc<dyn ToolRegistry>,
         instance_id: "test-instance".to_string(),
         confinement: Arc::new(innervate_rs::testsupport::FakeConfinement::new(
             Default::default(),
@@ -614,11 +620,17 @@ async fn runtime_status_reports_the_module_roster() {
         sessions: store,
         modules: status,
         diagnostics: Arc::new(NullDiagnostics) as Arc<dyn Diagnostics>,
+        config: Arc::new(ResolvedConfig::new(
+            innervate_rs::domain::config::AppConfig::default(),
+        )) as Arc<dyn Config>,
+        control: Arc::new(UnixControl) as Arc<dyn Control>,
         provider_effort: None,
         provider_fallback_models: Vec::new(),
     }));
 
-    let listener = tokio::net::UnixListener::bind(&socket_path).expect("bind");
+    let listener = Arc::new(UnixServerSocket::new(
+        tokio::net::UnixListener::bind(&socket_path).expect("bind"),
+    )) as Arc<dyn ServerSocket>;
     let serving = runtime.clone();
     let path = socket_path.clone();
     let handle = tokio::spawn(async move {

@@ -20,31 +20,48 @@
 //!    serving. Only a failure that makes serving impossible is a startup error (R1).
 //!
 //! Every module is then wrapped once, at construction, in its containment guard
-//! (`components/containment.rs`), and the guarded instance is what the registry and every
+//! (`boot/containment.rs`), and the guarded instance is what the registry and every
 //! component receive. What boot could not build is named in the [`BootReport`].
+//!
+//! **Boot data is not a capability.** The live health roster ([`ModuleStatus`]), the boot
+//! construction snapshot ([`BootReport`]), the MCP child-process owner, and the assembled
+//! registry/daemon wiring are values boot registers for observability or cleanup, never
+//! capabilities a caller resolves as a fallback: they have no null object, are registered
+//! unconditionally, and their absence is an internal wiring error, not a degraded module.
+
+pub mod containment;
+pub mod guarded;
+mod module_builder;
+pub mod null;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::boot::containment::{ModuleHealth, ModuleStatus};
+use crate::boot::guarded::{
+    GuardedApprovalRegistry, GuardedApprovalSource, GuardedClock, GuardedConfig,
+    GuardedConfinement, GuardedConversationStore, GuardedDiagnostics, GuardedFs, GuardedNetwork,
+    GuardedPolicy, GuardedProcess, GuardedProvider, GuardedRunService, GuardedSessionStore,
+    GuardedToolRegistry, GuardedTransform,
+};
+#[cfg(feature = "cli")]
+use crate::boot::guarded::{GuardedControl, GuardedDaemon};
+use crate::boot::module_builder::{build_module, Wiring};
+use crate::boot::null::{
+    NullApprovalRegistry, NullApprovalSource, NullClock, NullConfig, NullConfinement,
+    NullConversationStore, NullDiagnostics, NullFs, NullNetwork, NullPolicy, NullProcess,
+    NullProvider, NullRunService, NullSessionStore, NullToolRegistry, NullTransform,
+};
+#[cfg(feature = "cli")]
+use crate::boot::null::{NullControl, NullDaemon};
 use crate::components::approval_bridge::ApprovalBridge;
-use crate::components::containment::{ModuleHealth, ModuleStatus};
 use crate::components::conversation::MemoryConversation;
-use crate::components::guarded::{
-    GuardedApprovalRegistry, GuardedApprovalSource, GuardedClock, GuardedConfinement,
-    GuardedConversationStore, GuardedFs, GuardedNetwork, GuardedPolicy, GuardedProcess,
-    GuardedProvider, GuardedRunService, GuardedSessionStore, GuardedTransform,
-};
-use crate::components::module_builder::{build_module, Wiring};
-use crate::components::null::{
-    NullApprovalRegistry, NullApprovalSource, NullClock, NullConfinement, NullConversationStore,
-    NullFs, NullNetwork, NullPolicy, NullProcess, NullProvider, NullRunService, NullSessionStore,
-    NullTransform,
-};
 use crate::components::provider_map::ProviderMap;
 use crate::components::run_loop::RunLoop;
 #[cfg(feature = "cli")]
 use crate::components::runtime::{Runtime, RuntimeWiring};
 use crate::components::session::MemorySession;
+use crate::components::tool_registry::CatalogueRegistry;
 #[cfg(feature = "cli")]
 use crate::components::tools::expert::expert_tools;
 #[cfg(feature = "cli")]
@@ -55,8 +72,13 @@ use crate::components::tools::http::http_tools;
 use crate::components::tools::process_tools;
 use crate::contracts::approval::{ApprovalRegistry, ApprovalSource};
 use crate::contracts::clock::Clock;
+use crate::contracts::config::Config;
 use crate::contracts::confinement::Confinement;
+#[cfg(feature = "cli")]
+use crate::contracts::control::Control;
 use crate::contracts::conversation::ConversationStore;
+#[cfg(feature = "cli")]
+use crate::contracts::daemon::Daemon;
 use crate::contracts::diagnostics::{Diagnostic, Diagnostics};
 use crate::contracts::fs::Fs;
 use crate::contracts::network::Network;
@@ -65,11 +87,14 @@ use crate::contracts::process::Process;
 use crate::contracts::provider::Provider;
 use crate::contracts::run_service::RunService;
 use crate::contracts::session::SessionStore;
+#[cfg(not(all(feature = "cli", feature = "demo")))]
+use crate::contracts::tool::ToolCatalog;
+use crate::contracts::tool::ToolRegistry;
 use crate::contracts::transform::Transform;
 use crate::domain::config::{AppConfig, SessionStoreKind};
 use crate::domain::error::Error;
 use crate::facades::clock::SystemClock;
-use crate::facades::config::FileConfig;
+use crate::facades::config::{FileConfig, ResolvedConfig};
 use crate::facades::confinement::LandlockConfinement;
 use crate::facades::conversation_file::FileConversationStore;
 #[cfg(feature = "demo")]
@@ -80,6 +105,8 @@ use crate::facades::fs::RealFs;
 use crate::facades::network::RealNetwork;
 use crate::facades::process::RealProcess;
 use crate::facades::session_file::FileSessionStore;
+#[cfg(feature = "cli")]
+use crate::facades::socket::UnixControl;
 use crate::registry::app;
 
 /// What boot built, and what it could not.
@@ -144,7 +171,7 @@ pub fn bootstrap_with_config_path(config_path: Option<PathBuf>) -> Result<(), Er
 #[cfg(feature = "mcp")]
 pub fn bootstrap_with_config_and_mcp(
     config: &AppConfig,
-    mcp_servers: &[crate::facades::config::McpServerConfig],
+    mcp_servers: &[crate::contracts::config::McpServerConfig],
 ) -> Result<(), Error> {
     bootstrap_impl(config, mcp_servers)
 }
@@ -167,13 +194,21 @@ pub fn bootstrap_with_config(config: &AppConfig) -> Result<(), Error> {
 
 fn bootstrap_impl(
     config: &AppConfig,
-    #[cfg(feature = "mcp")] mcp_servers: &[crate::facades::config::McpServerConfig],
+    #[cfg(feature = "mcp")] mcp_servers: &[crate::contracts::config::McpServerConfig],
 ) -> Result<(), Error> {
     config.validate()?;
-    let diagnostics: Arc<dyn Diagnostics> = Arc::new(StderrDiagnostics::for_process());
-    app::register(Arc::clone(&diagnostics));
     let status = Arc::new(ModuleStatus::new());
     app::register(Arc::clone(&status));
+    // The report channel is itself a contained capability: its guard is built over a raw stderr
+    // sink (a module cannot report its own retirement through itself), and the registry holds
+    // the guarded sink after the null object.
+    let raw_diagnostics: Arc<dyn Diagnostics> = Arc::new(StderrDiagnostics::for_process());
+    let raw_wiring = Wiring::new(Arc::clone(&raw_diagnostics), Arc::clone(&status));
+    let diagnostics = build_module::<dyn Diagnostics, NullDiagnostics, GuardedDiagnostics>(
+        &raw_wiring,
+        "diagnostics",
+        Ok(Arc::clone(&raw_diagnostics)),
+    );
     let wiring = Wiring::new(Arc::clone(&diagnostics), Arc::clone(&status));
 
     // D19: the registry's optional trace callback (its own hook, no wrapper). `get`/`register`
@@ -199,6 +234,12 @@ fn bootstrap_impl(
         registry_log.report(line);
     });
     diagnostics.report(Diagnostic::info("boot", "wiring modules"));
+
+    let config_cap = build_module::<dyn Config, NullConfig, GuardedConfig>(
+        &wiring,
+        "config",
+        Ok(Arc::new(ResolvedConfig::new(config.clone())) as Arc<dyn Config>),
+    );
 
     // --- the modules -------------------------------------------------------
     //
@@ -335,37 +376,44 @@ fn bootstrap_impl(
         Ok(Arc::new(run_loop) as Arc<dyn RunService>),
     );
 
+    #[cfg(feature = "cli")]
+    let control = build_module::<dyn Control, NullControl, GuardedControl>(
+        &wiring,
+        "control",
+        Ok(Arc::new(UnixControl) as Arc<dyn Control>),
+    );
+
     // --- the published tool catalogue -------------------------------------
     //
     // D25: only the CLI host surface exposes a daemon tool catalogue; the engine build stops at
     // the contracts. D26: the demo stand-ins are compiled in only with the `demo` feature.
 
     #[cfg(feature = "cli")]
-    {
-        let mut tools = {
+    let catalogue = {
+        let mut catalogue = {
             #[cfg(feature = "demo")]
             {
                 demo_catalog()
             }
             #[cfg(not(feature = "demo"))]
             {
-                crate::domain::tool::ToolCatalog::new()
+                ToolCatalog::new()
             }
         };
         for tool in fs_tools(Arc::clone(&fs), temp_root) {
-            tools = tools.with(tool);
+            catalogue = catalogue.with(tool);
         }
         for tool in process_tools(Arc::clone(&process)) {
-            tools = tools.with(tool);
+            catalogue = catalogue.with(tool);
         }
         for tool in http_tools(Arc::clone(&network)) {
-            tools = tools.with(tool);
+            catalogue = catalogue.with(tool);
         }
         // D10/R31: every configured `[[expert]]` profile becomes one `expert.<name>` tool in the
         // published catalogue. The host authored its charter, model and caps; the tool itself has
         // no authority beyond the single provider request.
         for tool in expert_tools(&config.experts, Arc::clone(&provider)) {
-            tools = tools.with(tool);
+            catalogue = catalogue.with(tool);
         }
 
         // D28/R19: import every configured MCP server's advertised tools as ordinary `Tool`s.
@@ -375,30 +423,57 @@ fn bootstrap_impl(
             let (mcp_tools, mcp_runtime) =
                 crate::components::mcp::spawn_servers(mcp_servers, &diagnostics);
             for tool in mcp_tools {
-                tools = tools.with(tool);
+                catalogue = catalogue.with(tool);
             }
             app::register(mcp_runtime);
         }
+        catalogue
+    };
+    #[cfg(not(feature = "cli"))]
+    let catalogue = ToolCatalog::new();
 
+    let tool_registry = build_module::<dyn ToolRegistry, NullToolRegistry, GuardedToolRegistry>(
+        &wiring,
+        "tool_registry",
+        Ok(Arc::new(CatalogueRegistry::new(catalogue)) as Arc<dyn ToolRegistry>),
+    );
+
+    #[cfg(feature = "cli")]
+    {
         let runtime = Runtime::new(RuntimeWiring {
             run_service: Arc::clone(&run_service),
             approvals: Arc::clone(&approvals),
-            tools,
+            tools: Arc::clone(&tool_registry),
             instance_id: crate::facades::random::hex(8),
             confinement: Arc::clone(&confinement),
             sessions: Arc::clone(&session_store),
             modules: Arc::clone(&status),
             diagnostics: Arc::clone(&diagnostics),
+            config: Arc::clone(&config_cap),
+            control: Arc::clone(&control),
             provider_effort: config.provider_effort,
             provider_fallback_models: config.provider_fallback_models.clone(),
         });
-        app::register(runtime);
+        let _daemon = build_module::<dyn Daemon, NullDaemon, GuardedDaemon>(
+            &wiring,
+            "daemon",
+            Ok(Arc::new(runtime) as Arc<dyn Daemon>),
+        );
     }
+    #[cfg(not(feature = "cli"))]
+    let _ = &config_cap;
 
     // D25: without the CLI host surface these modules are still constructed and registered as
     // engine contracts; they simply have no daemon runtime consuming them.
     #[cfg(not(feature = "cli"))]
-    let _ = (&process, &network, &confinement, &approvals, &run_service);
+    let _ = (
+        &process,
+        &network,
+        &confinement,
+        &approvals,
+        &run_service,
+        &tool_registry,
+    );
     #[cfg(all(feature = "mcp", not(feature = "cli")))]
     let _ = mcp_servers;
 
@@ -408,6 +483,16 @@ fn bootstrap_impl(
         modules: status.modules(),
     });
 
+    Ok(())
+}
+
+/// Shut down the MCP adapter's spawned child processes (D28/D17). Boot data, not a capability:
+/// the adapter owns every child, and this is the clean-exit path that kills and reaps them.
+#[cfg(feature = "mcp")]
+pub fn shutdown_mcp() -> Result<(), Error> {
+    let mcp = app::get::<Arc<crate::components::mcp::McpRuntime>>()
+        .map_err(|error| Error::internal(format!("mcp runtime not registered: {error}")))?;
+    mcp.shutdown();
     Ok(())
 }
 
@@ -472,7 +557,7 @@ mod tests {
         assert!(app::get::<Arc<dyn ApprovalSource>>().is_ok());
         assert!(app::get::<Arc<dyn ApprovalRegistry>>().is_ok());
         #[cfg(feature = "cli")]
-        assert!(app::get::<Runtime>().is_ok());
+        assert!(app::get::<Arc<dyn Daemon>>().is_ok());
         assert!(app::get::<Arc<dyn Diagnostics>>().is_ok());
         assert!(app::get::<Arc<ModuleStatus>>().is_ok());
         assert!(
@@ -581,11 +666,10 @@ mod tests {
             timeout_ms: 1000,
         };
         let provider = Arc::new(DemoProvider) as Arc<dyn Provider>;
-        let tools = expert_tools(&[profile], provider)
-            .into_iter()
-            .fold(crate::domain::tool::ToolCatalog::new(), |catalog, tool| {
-                catalog.with(tool)
-            });
+        let tools = expert_tools(&[profile], provider).into_iter().fold(
+            crate::contracts::tool::ToolCatalog::new(),
+            |catalog, tool| catalog.with(tool),
+        );
 
         let published = tools.to_model_value();
         let expert = published
