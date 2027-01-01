@@ -1,6 +1,6 @@
 # oh-my-pi lessons review — loop/API surfaces, settled community interfaces, provider-level tricks
 
-Status: open
+Status: done
 Date: 2027-01-01
 Model: v4-pro
 Project: /development/innervate
@@ -96,3 +96,18 @@ Read-only on `/development3/oh-my-pi`; the only file you create is
 `reviews/2027-01-01-oh-my-pi-lessons-review.md`. Commit the review, then complete this note per
 `/development/llm_profiles/instructions/handoff/INSTRUCTION.md` (`Status: done`, `## Result`
 naming the review path and commit, `git mv` to `handoffs/done/`, commit).
+
+## Result
+
+Analysis complete. Read the oh-my-pi boundaries (agent loop/host hooks, provider-neutral seams,
+ACP/RPC/session surfaces, wire/context/tokenizer hygiene) and wrote the lessons review.
+
+- **Output:** `/development/innervate/reviews/2027-01-01-oh-my-pi-lessons-review.md`
+- **Commit:** `3af1e6b docs(reviews): add oh-my-pi lessons review`
+
+Key verdict: nothing resizes S18b; one finding (H1) *shapes* it — D41's approval request/response
+should be specified as a general host-request/answer envelope so a later elicitation card is
+additive. Follow-ons cluster into one "host-driving surface" story (stdio NDJSON run protocol +
+pause/steering at the batch boundary) and two context-hygiene cards (fitted output cap on the
+genai adapter; superseded-tool-result pruning inside `PruneContextPolicy`). Speculative execution
+and provider live steering recorded against adoption (R22/D37 stand).
