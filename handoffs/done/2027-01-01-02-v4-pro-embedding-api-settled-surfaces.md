@@ -1,6 +1,6 @@
 # Embedding-API prior art — loop/API surfaces settled in the community, input for S18b
 
-Status: open
+Status: done
 Date: 2027-01-01
 Model: v4-pro
 Project: /development/innervate
@@ -91,3 +91,17 @@ first). The only file you create is
 `reviews/2027-01-01-embedding-api-settled-surfaces-review.md`. Commit the review, then complete
 this note per `/development/llm_profiles/instructions/handoff/INSTRUCTION.md` (`Status: done`,
 `## Result` naming the review path and commit, `git mv` to `handoffs/done/`, commit).
+
+## Result
+
+Wrote `reviews/2027-01-01-embedding-api-settled-surfaces-review.md` (356 lines) and committed it
+as `68797cc` (`docs(reviews): add embedding-API prior-art review`).
+
+Verdict: no S18b acceptance line changes; one deliverable phrase ("durable approval
+request/response") should be read as a general host-request/answer envelope whose first kind is
+approval (handoff 01 H1), and the curated-surface work (D36 L3) is concrete — `lib.rs` still
+publishes `boot`/`components`/`facades`/`registry` and the conformance suite imports
+`components::run_loop::RunLoop`, so S18b needs a public run-entry constructor. Verified sources:
+MCP 2026-07-28 elicitation + MRTR, ACP (elicit/request_permission/transports), Rig, `llm-tool`,
+`agent-framework-core`, Octos; vendor SDKs noted as inferred/not source-verified. Output path:
+`/development/innervate/reviews/2027-01-01-embedding-api-settled-surfaces-review.md`.
