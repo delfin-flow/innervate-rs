@@ -1,6 +1,6 @@
 # pi.dev core check — the minimal harness behind the oh-my-pi fork
 
-Status: open
+Status: done
 Date: 2027-01-02
 Model: flash
 Project: /development/innervate
@@ -64,3 +64,14 @@ Execute the task above with cwd `/development/innervate`. The only file you crea
 `reviews/2027-01-02-pi-core-check-review.md`. Commit the review, then complete this note per
 `/development/llm_profiles/instructions/handoff/INSTRUCTION.md` (`Status: done`, `## Result` naming
 the review path and commit, `git mv` to `handoffs/done/`, commit).
+
+## Result
+
+Wrote `reviews/2027-01-02-pi-core-check-review.md` (82 lines) comparing installed pi.dev 1.10.0
+packages/docs against the 2027-01-01 oh-my-pi review. Verdict: no card or disposition changes;
+pi.dev confirms steering/follow-up and a provider-seam fitted output cap (`clampMaxTokensToContext`),
+while pause gate, ACP, superseded pruning, replay policy, speculative execution and `ask` are
+absent from upstream 1.10.0. Noted two implementation nuances (S22 run-settle vs acceptance; S24
+MCP `input_required` retry semantics) and corrected the premise that skills are fork-only (pi
+ships skills; sub-agents/plan mode are examples). Review commit: `274bec4`
+(`docs(reviews): add pi.dev core check`).
