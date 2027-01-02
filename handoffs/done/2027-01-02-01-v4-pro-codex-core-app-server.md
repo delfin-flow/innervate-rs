@@ -1,6 +1,6 @@
 # Codex CLI lessons 1/2 — core loop, thread/turn/item model, app-server protocol
 
-Status: open
+Status: done
 Date: 2027-01-02
 Model: v4-pro
 Project: /development/innervate
@@ -96,3 +96,15 @@ only file you create is `reviews/2027-01-02-codex-core-app-server-review.md`. Co
 then complete this note per `/development/llm_profiles/instructions/handoff/INSTRUCTION.md`
 (`Status: done`, `## Result` naming the review path and commit, `git mv` to `handoffs/done/`,
 commit).
+
+## Result
+
+Review written and committed: `reviews/2027-01-02-codex-core-app-server-review.md` (commit
+`5297096` — `docs(reviews): add Codex core + app-server lessons review`). Covers the Codex core
+loop + app-server protocol: thread/turn/item model with ids and lifecycle events, bidirectional
+JSON-RPC over stdio with server-initiated approval/elicitation/dynamic-tool requests, the
+monolithic `codex-core` runtime, the `run_turn` loop + compaction phases, and thread-store/
+rollout/state persistence. Dispositions: S22 re-worded to bidirectional JSON-RPC (not one-way
+NDJSON); S21/S23 wording notes (first-class turn/item identity, fork-through-a-turn); S20 and
+S24 confirmed; S18b unchanged; product surface (skills/hooks/guardian/plugins/connectors/
+realtime/memory) marked out of scope per D37. Hygiene guard green.
