@@ -117,3 +117,5 @@ rule store, honouring D13 no-daemon-grant + D41 one-audit-path), one later-card 
 portability lane C3 (protected metadata subpaths read-only under a writable root), a `PR_SET_NO_NEW_PRIVS`
 note, and threat-model-page statements recorded. S18b/S19/S20/S22/S24 unchanged; S18b gets a
 review-context note that a `durable_rule` outcome can be additive. Hygiene guard green.
+
+Usage: 5521571 tokens total; $0.533939

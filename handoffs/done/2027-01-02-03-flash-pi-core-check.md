@@ -75,3 +75,5 @@ absent from upstream 1.10.0. Noted two implementation nuances (S22 run-settle vs
 MCP `input_required` retry semantics) and corrected the premise that skills are fork-only (pi
 ships skills; sub-agents/plan mode are examples). Review commit: `274bec4`
 (`docs(reviews): add pi.dev core check`).
+
+Usage: 1904447 tokens total; $0.077254

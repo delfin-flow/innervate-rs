@@ -108,3 +108,5 @@ rollout/state persistence. Dispositions: S22 re-worded to bidirectional JSON-RPC
 NDJSON); S21/S23 wording notes (first-class turn/item identity, fork-through-a-turn); S20 and
 S24 confirmed; S18b unchanged; product surface (skills/hooks/guardian/plugins/connectors/
 realtime/memory) marked out of scope per D37. Hygiene guard green.
+
+Usage: 9245157 tokens total; $0.734699
