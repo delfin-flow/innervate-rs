@@ -2,15 +2,16 @@
 
 **Date:** 2026-12-31
 **Status:** agreed direction (operator), not a roadmap or a decision record. Focus 1 (S18a → S18b)
-is the build work; Focus 2 is a lessons-only read; the deep-research series R1/R2 is settled
-(`researches/`, local); outreach happens after the Focus 1 assets exist and the venue gates hold.
+is the build work; Focus 2 is a lessons-only read; the two deep-research topics (market
+positioning; placement & discovery) are settled (`researches/`, local); outreach happens after the
+Focus 1 assets exist and the venue gates hold.
 
 ## Focus 1 — embedding lane (the promotion gate)
 
-R1 (market positioning) and R2 (placement & discovery, 2027-01-02) settled the order below: the
-Rust embedding path is the gate for every later placement; R2 demoted **E2B from first contact** to
-a later integration target (its Cookbook is organised around Python/TypeScript SDKs, no native
-Rust path) and replaced listings with a small set of venue gates.
+The placement research (2027-01-02) settled the order below: the Rust embedding path is the gate
+for every later placement; **E2B is not the first contact** (its Cookbook is organised around
+Python/TypeScript SDKs, no native Rust path) but a later integration target, and listings are
+replaced by a small set of venue gates.
 
 1. **S18a then S18b — the embedding seam** (S18a: context window/policy, per-turn usage, system
    prompt rule, D38–D40; S18b, the prerequisite for everything here): a host-facing public API —
@@ -22,7 +23,7 @@ Rust path) and replaced listings with a small set of venue gates.
 2. **Container recipe**: Dockerfile/OCI, non-root, workspace volume, policy file, audit log, one
    declared output, zero-key run; separate what the container enforces from what the engine
    enforces.
-3. **Docs gate** (R2 additions folded in): README reposition — promise-first lead (*"Embed an LLM
+3. **Docs gate** (placement findings folded in): README reposition — promise-first lead (*"Embed an LLM
    tool-call loop in an existing Rust application, using typed capabilities and policy the host
    owns."*), keep "Rust library" + "LLM tool calling" immediately, drop "control plane"/"harness",
    remove or qualify the "In production use" badge, limitation list; **Cargo description +
@@ -32,7 +33,7 @@ Rust path) and replaced listings with a small set of venue gates.
    (statements recorded in `reviews/2027-01-02-codex-sandbox-approvals-review.md` §6); honest
    comparison page (Rig, Octos, provider SDK, E2B/sandbox, OPA/gateway — "choose this if / do not
    choose this if"). The S18b embedding example becomes the README's first runnable path.
-4. **Then the first external placements (R2 revised order)**: (a) ask the *Awesome Agent
+4. **Then the first external placements**: (a) ask the *Awesome Agent
    Reliability* maintainer whether the crate fits their Rust section — one PR only if yes (tiny
    list, 1★, low upside); (b) `awesome-rust` is ineligible until >50★ or >2,000 downloads — do not
    ask for an exception; (c) r/rust only when its rules allow (substantial human-written article,
@@ -42,7 +43,7 @@ Rust path) and replaced listings with a small set of venue gates.
    text); (e) `llms.txt` = 15-minute hygiene, not a channel (Ahrefs Jun 2026: 97% of measured
    files got zero requests); no paid "AI SEO".
 5. **E2B — later**: only once an honest working Rust integration exists and an example is useful to
-   E2B users, not a backlink. R1's cookbook content (one sandbox, one Rust binary, two domain
+   E2B users, not a backlink. The cookbook content (one sandbox, one Rust binary, two domain
    tools, one refused call, one returned artifact, the audit log) stays as the shape if it is
    ever sent; technical feedback, not promotion.
 
@@ -74,24 +75,23 @@ Questions to answer:
 Output: `reviews/<date>-pi-rust-core-review.md` (prior-art review, same family as the existing
 four). Lessons only — not a new roadmap lane, no coding-assistant feature chasing.
 
-## Deep-research series (run in series, after Focus 2)
+## Deep-research topics (independent passes)
 
 Two browser deep-research prompts, same format as `researches/innervate-market-positioning-2026/`
-(local, gitignored); the second reflects the first and the 2026-12-31 result.
+(local, gitignored). Each pass is standalone: neither depends on nor references the other.
 
-- **R1 — who benefits from innervate.** Which projects, teams and segments actually have the
-  problem innervate solves (host-owned typed capabilities, per-run policy, fail-closed approvals,
-  audit/replay, budgets in a Rust host); concrete integration candidates and public signals; what
-  those buyers purchase (build / integrate / review / harden) so the commercial layer can shape
-  offers from evidence (DelfinFlow consumes this; the research does not book it).
-- **R2 — positioning and placement, provider-neutral.** Given R1: where a provider-neutral Rust
+- **Market positioning and needs (2026-12-31 pass).** The landscape, the host-owned capability
+  boundary slot, positioning language, market needs, go-to-market, collaboration targets; the
+  independent reply and the agent's verdict live in `researches/innervate-market-positioning-2026/`.
+- **Placement and discovery, provider-neutral (2027-01-02 pass).** Where a provider-neutral Rust
   engine belongs and how it is found, and where not (provider-specific tool lists, skill/MCP
-  marketplaces). May conclude "none" — a valid result.
+  marketplaces); venue gates and timing; the first-contact ordering. Reply and verdict in
+  `researches/innervate-placement-and-discovery-2027/`. May conclude "none" — a valid result.
 
 ## Outreach wave (after Focus 1 assets and Focus 2 lessons)
 
 Only once the Focus 1 assets exist (the embedding example, docs gate, container recipe) and the
-oh-my-pi lessons are filed; the venue gates above (R2) decide what comes first. Two lanes, kept apart:
+oh-my-pi lessons are filed; the venue gates above decide what comes first. Two lanes, kept apart:
 **visibility** (contribution / review / listing — the target can say yes cheaply) and
 **services** (a delfin-flow business conversation — the only lane that makes money).
 

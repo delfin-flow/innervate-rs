@@ -60,7 +60,7 @@ This is also the deliverable that answers the container objection — as a *reci
 
 ## Channels, in order
 
-Updated 2027-01-02 from R2 (placement & discovery; `researches/` local, verdict distilled there).
+Updated 2027-01-02 from the placement & discovery research (`researches/` local, verdict distilled there).
 
 1. **Repo surface first** (already published: crates.io 0.1.1 on 2026-12-31, releases x86_64 +
    aarch64). Fix the entry: promise-first lead (*"Embed an LLM tool-call loop in an existing Rust
@@ -78,7 +78,7 @@ Updated 2027-01-02 from R2 (placement & discovery; `researches/` local, verdict 
    the boundary in the loop (one pipeline) → the four demonstrable guarantees → what is *not*
    there (no framework, no TUI, no cloud) → honest comparison → the container recipe → what is
    next (context guard, approvals over MCP). Lead with the recording; end with the repo, not a CTA.
-3. **Neutral venues only** (R2, operator decisions). *Provider-neutral* means no provider tool
+3. **Neutral venues only** (operator decisions). *Provider-neutral* means no provider tool
    lists (OpenRouter/vendor SDK pages); *not an MCP product* means no MCP registries or skill
    marketplaces (Agensi). What remains:
    - **Awesome Agent Reliability** — the only plausible niche list; tiny (1★). Ask the maintainer
@@ -105,7 +105,7 @@ Updated 2027-01-02 from R2 (placement & discovery; `researches/` local, verdict 
 
 | Target | What to ask | Odds | Why |
 |---|---|---|---|
-| **E2B / sandbox providers** (E2B, Daytona, Wasmer, SPACE, OpenSandbox) — **later** | an "example/integration" recipe only once an honest working Rust integration exists | low–medium | R2: E2B's Cookbook is Python/TypeScript-SDK organised; run in a sandbox only after the embedding example and container recipe exist |
+| **E2B / sandbox providers** (E2B, Daytona, Wasmer, SPACE, OpenSandbox) — **later** | an "example/integration" recipe only once an honest working Rust integration exists | low–medium | E2B's Cookbook is Python/TypeScript-SDK organised; run in a sandbox only after the embedding example and container recipe exist |
 | **Awesome Agent Reliability** (neutral venue, conditional) | ask which Rust section fits; one PR with the embedding-example link | low | tiny list (1★) — a backlink, not a growth channel; one entry per PR |
 | **rmcp / Rust agent ecosystem** | specific interoperability issues only when real; no listing ask | n/a | credibility, not collaboration; MCP is an edge, not the shelf |
 | **Pi (pi-mono)** and its Rust fork (oh-my-pi) | a technical conversation: innervate as the loop/governance underneath a TUI consumer (events, sessions, approvals, budgets, audit); Pi keeps TUI/skills/prompt layer | low | the user's "Rust-ification" idea; but Pi is a TS monorepo with its own runtime packages and oh-my-pi already moved a Rust core — treat as feedback and a possible front-end example, not a bet |
@@ -125,8 +125,8 @@ per run, typed host tools — and the only way to make it land is the reproducib
 ## Success measures (honest)
 
 - **30 days:** the embedding example + README/docs gate published; 0–1 named external evaluator,
-  0–1 dependent, 0–3 substantive issues/questions (zero is plausible — R2 low-confidence
-  envelope); crates.io pulls distinguishable from CI.
+  0–1 dependent, 0–3 substantive issues/questions (zero is plausible — low-confidence
+  planning envelope); crates.io pulls distinguishable from CI.
 - **90 days:** 0–3 named evaluators/dependents, 1–5 substantive discussions; one real embedded use
   is a meaningful positive signal; one category-correct index entry at most. Stars/downloads are
   not adoption. Failure signal: after the example, docs and 2–3 fitted exposures nobody can name
@@ -137,7 +137,7 @@ per run, typed host tools — and the only way to make it land is the reproducib
 - **Taken (operator):** provider-neutral → no provider-specific lists; not an MCP product → no
   MCP registries or skill marketplaces (Agensi); one target, one ask, one message; visibility and
   services lanes kept apart.
-- **Taken from R2:** E2B is no longer the first contact — the embedding example and the docs gate
+- **Taken from the placement research:** E2B is no longer the first contact — the embedding example and the docs gate
   (README/Cargo/topics/docs.rs/threat model/comparison page) come first; venue gates as in the
   channels section above.
 - **Standing:** lead with the promise sentence (keep "Rust library" + "LLM tool calling" near it,
