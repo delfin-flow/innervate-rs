@@ -178,6 +178,11 @@ connotation; `Aperture` — a live GTK crate; `Transom` — an AI-product collis
   typing at every boundary, no global installs, offline-first for the core value path.
 - **Platform honesty:** strong, documented Linux support first (Landlock or equivalent); other
   platforms get an explicitly reduced-security mode. No equivalent-confinement claims until tested.
+- **OS-free core (D42):** the core carries no OS API, no executor and no `std` OS surface; every
+  OS-specific guarantee is an optional facade (absent → null object, reduced → honest report).
+  Platform tiers are Linux/Unix host, Windows/macOS host, ESP32-class embedded and browser/WASM —
+  the last two are the stress targets (host-registered capabilities, provider via a gateway by
+  default, no device or browser concept in the engine).
 
 ## Open questions
 

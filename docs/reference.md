@@ -647,12 +647,30 @@ lifts into `ToolResult.meta` and strips from the output (D16). A cancelled or ti
 
 ## Platform
 
-**v1 is Linux/Unix-only.** The Unix-socket transport is the current `Transport` implementation; the
-`Transport` contract is the seam for a later named-pipe/HTTP transport. Nothing in this milestone
-claims Windows support. Release artifacts (D35): Linux `x86_64-unknown-linux-gnu` and
-`aarch64-unknown-linux-gnu` archives from the GitHub release, plus the crate on crates.io; a
-version bump in `Cargo.toml` pushed to `main` is the release (binaries + crate), idempotent per
-version.
+**The shipped build is Linux/Unix-only; the core is intended to be OS-free (D42).** What is built
+and tested today is the Linux host surface: Unix-socket `Transport`, Unix supervisor, Landlock
+confinement, XDG paths. The Unix socket is the current `Transport` implementation and the
+`Transport` contract is the seam for a portable one (loopback TCP with a per-start bearer token);
+no platform claim is made for anything not built and tested.
+
+**Direction (D42, not yet implemented).** The engine core (contracts, domain, run loop, policy,
+validation, registry) carries no OS API, no executor and no `std` OS surface, and every OS-specific
+guarantee is a facade module optional at build and registration time — absent → the null object
+(D17), reduced → an honest report. Target tiers, in order of intent:
+
+| Tier | Status | Shape |
+|---|---|---|
+| Linux/Unix host | built and tested | full host surface as documented here |
+| Windows/macOS host | planned (portability lane) | portable surface; TCP/named-pipe transport; supervisor/confinement reduced and reported honestly |
+| ESP32-class embedded | planned (portability lane) | firmware is the host; registered peripheral capabilities; gateway provider; `std` tier (ESP32-S3 + esp-idf) first, then `no_std + alloc` |
+| Browser/WASM | planned (portability lane) | the page's host imports are the capability set; browser sandbox is the confinement; gateway provider; DOM approvals; host storage; no threads/fs/process/sockets |
+
+The analysis behind the direction is `reviews/2027-01-02-cross-platform-and-embedded-core-review.md`;
+the work is the portability lane in `roadmap/ROADMAP.md`.
+
+**Release artifacts (D35):** Linux `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`
+archives from the GitHub release, plus the crate on crates.io; a version bump in `Cargo.toml`
+pushed to `main` is the release (binaries + crate), idempotent per version.
 
 ### Panic policy (R32/D17)
 

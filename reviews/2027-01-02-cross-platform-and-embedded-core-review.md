@@ -2,18 +2,19 @@
 
 **Date:** 2027-01-02
 **Scope:** what blocks building/running `innervate` on Windows and macOS, which of that is a real
-portability cost and which is a feature/registration decision, and the stress test of running a
-pruned engine on an ESP32-class device driving peripherals.
+portability cost and which is a feature/registration decision, and the two stress tests of the
+core in non-OS environments: an ESP32-class device driving peripherals, and the browser as a
+WebAssembly module (agentic operations inside a page).
 **Method:** code and doc reading (`Cargo.toml`, `src/`, `tests/`, `justfile`, `.github/workflows/`,
 `docs/`, `README.md`, `reviews/`) plus dependency-tree counts (`cargo tree --no-default-features`).
-No cross-target builds, no Windows/macOS CI run, no device experiments.
+No cross-target builds, no Windows/macOS CI run, no device experiments, no wasm build.
 **Relation to existing material:** D35 clause 3 (`docs/decisions.md`) declares Linux/Unix-only v1
 and names the transport, supervisor and confinement as the blockers. `docs/proposal.md`
 §"Constraints and boundaries" already states the *platform honesty* rule (strong Linux support
 first, other platforms get explicitly reduced security). This review takes D35's framing one step
 further: the portability boundary is not "Linux vs the rest" but **core vs host surface**, and the
-host surface is optional per target. Nothing here is implemented or recorded as a decision; the
-decision is drawn but left for the story.
+host surface is optional per target. The direction is recorded as **D42**; the implementation is
+queued as the portability lane (`roadmap/ROADMAP.md`).
 
 ---
 
@@ -45,6 +46,14 @@ Consensus reached in the discussion:
 5. **The embedded stress test is not a menu of options.** An ESP32-class target requires all of
    (a)–(e) in §6; the only staging choice is *which device tier first* and *which provider backend*
    (the latter is decided by RAM, not preference).
+6. **The browser is the second stress target, and it is a different shape of the same test.**
+   The browser removes OS services by sandbox rather than by absence (no threads, no filesystem,
+   no process, no sockets — the capability set *is* the JS/Wasm host imports the page registers),
+   so it stresses the same core properties from the other side: executor-agnostic loop, facade
+   storage, provider as a gateway (a page cannot hold a provider key), static capability catalogue,
+   byte-budgeted context window. What it gives back: the browser sandbox is the confinement, a
+   DOM surface is a natural approval UI, and the host contract is exactly the JigsawFlow shape.
+   See §6b.
 
 What this buys on desktop: every OS assumption that survives in the core is exactly what breaks a
 macOS/Windows build, so the embedded stress test and the cross-platform port are the same refactor
@@ -129,17 +138,17 @@ per platform. That distinction has to be written where R3 lives, not left implic
 
 ## 4. Platform reductions — what each target can honestly claim
 
-| Capability / guarantee | Linux | macOS | Windows | Embedded (ESP32-class) |
-|---|---|---|---|---|
-| Core loop, contracts, policy, capabilities | yes | yes | yes | yes (pruned core) |
-| Daemon / control transport | Unix socket | Unix socket | loopback TCP (or named pipe); daemon optional | none (firmware is the host) |
-| Confinement | Landlock | reduced / none (honest report) | reduced / none (honest report) | none |
-| Process supervisor | Unix groups + rlimits | Unix groups + rlimits (`RLIMIT_AS` weak) | Job Objects (new backend) or module absent | not registered |
-| Filesystem authority (`fs.*`) | dirfd + uid/mode checks | same | `cap-std` handle-relative; ACL-based or reduced checks | not registered |
-| Paths / config | XDG | XDG fallback / `$HOME` | `%APPDATA%`/`%LOCALAPPDATA%` resolver needed | compile-time / `Config` contract |
-| Random | `/dev/urandom` | `/dev/urandom` | OS RNG via `getrandom`/per-OS seam | hardware RNG |
-| Shell-refusal list | Unix shells | Unix shells | add `cmd.exe`, `powershell`, `pwsh` | n/a |
-| Interactive approval | over daemon socket | over daemon socket | policy-decided in one-shot, or over port | policy-decided |
+| Capability / guarantee | Linux | macOS | Windows | Embedded (ESP32-class) | Browser (WASM) |
+|---|---|---|---|---|---|
+| Core loop, contracts, policy, capabilities | yes | yes | yes | yes (pruned core) | yes (pruned core) |
+| Daemon / control transport | Unix socket | Unix socket | loopback TCP (or named pipe); daemon optional | none (firmware is the host) | none — in-process library call |
+| Confinement | Landlock | reduced / none (honest report) | reduced / none (honest report) | none | host sandbox (browser) — deny by absence of imports |
+| Process supervisor | Unix groups + rlimits | Unix groups + rlimits (`RLIMIT_AS` weak) | Job Objects (new backend) or module absent | not registered | not registered |
+| Filesystem authority (`fs.*`) | dirfd + uid/mode checks | same | `cap-std` handle-relative; ACL-based or reduced checks | not registered | not registered — host storage capability (IndexedDB/OPFS) |
+| Paths / config | XDG | XDG fallback / `$HOME` | `%APPDATA%`/`%LOCALAPPDATA%` resolver needed | compile-time / `Config` contract | `Config` supplied by the host (no files) |
+| Random | `/dev/urandom` | `/dev/urandom` | OS RNG via `getrandom`/per-OS seam | hardware RNG | host RNG import (`crypto.getRandomValues`) |
+| Shell-refusal list | Unix shells | Unix shells | add `cmd.exe`, `powershell`, `pwsh` | n/a | n/a |
+| Interactive approval | over daemon socket | over daemon socket | policy-decided in one-shot, or over port | policy-decided | host UI (DOM), API request/response (D41) |
 
 `docs/proposal.md` §"Platform honesty" already resolves the confinement row: reduced security is
 explicitly permitted and must be reported, never claimed equal.
@@ -209,9 +218,65 @@ tokio I/O and the whole desktop surface, uses a gateway provider); second card =
    contract (R20), but a value that passes validation can still be dangerous on real hardware; the
    firmware enforces limits, not only the policy profile.
 
+## 6b. Browser stress test — WebAssembly in a page
+
+**Architectural fit — the part that holds.** The page *is* the host: it registers its own
+capabilities (DOM mutation, app state, IndexedDB/OPFS storage, `fetch`, user-gesture-gated
+WebSerial/WebUSB/WebBluetooth) as typed `Tool`s with schemas, and drives the loop in-process as a
+Wasm module. Nothing in the engine needs a "browser" concept; a browser capability is a capability
+like any other, and the sandbox is not a guarantee the engine provides — the browser's import
+boundary is the confinement, honestly reported as `host_sandbox`, never as Landlock-equivalent.
+What is stressed harder than on a desktop:
+
+- **No OS services, by construction.** No threads (without COOP/COEP + SharedArrayBuffer), no
+  filesystem, no process, no sockets, no `std::time::Instant::now` on `wasm32-unknown-unknown`.
+  The `Paths`, `Fs`, `Process`, `Network`, `Transport`, `Clock`, `Random` facades are either
+  absent (null object, D17) or served by a host-import backend.
+- **Provider key cannot live in the page.** A browser bundle and its storage are readable by the
+  user and the page's own scripts; a provider key in Wasm is a disclosed key, and direct browser
+  `fetch` to a provider is CORS-bound and leaks the key. The realistic shape is the same as the
+  ESP32 gateway: the page speaks to a host/edge gateway holding the key, TLS, redaction and spend
+  caps; the gateway implements the `Provider` contract, so the engine is unchanged.
+- **Static capability catalogue + byte-budgeted window.** Wasm binary size wants the engine
+  pruned; the capability list is a compile-time table and the context window is the same
+  byte-budget policy as §6(d) (no tokenizer in the bundle).
+- **Storage is host storage.** `ConversationStore`/`SessionStore` are contracts; a page backs
+  them with IndexedDB/OPFS (or memory), never a filesystem path. Durable replay survives a
+  reload if the host implements the store; the engine does not assume one.
+- **Approvals have a native surface.** The DOM is the approval UI: an API request/response
+  (D41) with a card rendered from the executable action is the natural implementation;
+  default-deny and expiry stand unchanged.
+
+**Requirements — all mandatory, staging is a choice:**
+
+- **(a) Executor-agnostic core** — the same C6 work as §6: no `tokio` in contracts/loop; a
+  single-threaded executor (the page's microtask queue) and `Clock` via host import.
+- **(b) `std`-tolerant core but no `std` OS use** — `wasm32-unknown-unknown` has `std` + `alloc`;
+  `no_std` is not required for the browser tier (it is for bare-metal ESP32), but no `std::fs`,
+  `std::net`, `std::process`, `std::env`, `std::time::Instant::now` may be reachable from the core.
+  The host-import seam (`wasm-bindgen`/`js-sys` or raw imports) lives in the surface crate, never
+  in the core.
+- **(c) Provider as a facade with a gateway default** — the same rule as §6(c); the browser is
+  the strongest case for it (a key in the page is exposed by definition).
+- **(d) Static capability catalogue + byte-budgeted window** — as §6(d).
+- **(e) No in-process panic retirement** — on a Wasm module built `panic = "abort"` (the default,
+  and the size-optimal choice), D17 clause 3 is forfeited exactly as on bare metal; clauses 1/2/4
+  stand. A page can catch a trap and re-instantiate the module, which is the host-level equivalent
+  and is a host decision, not an engine guarantee.
+
+**Recommended staging:** first browser target = `wasm32-unknown-unknown` + a host-import surface
+crate (a tiny page registering two domain capabilities and a mock/gateway provider), on the same
+C6 executor-agnostic core as the ESP32-S3 `std` tier. Second = `wasm32-wasip1` if a server-side
+Wasm use appears (it comes with filesystem/clock and exercises the same facades).
+
+**Caveat carried into any browser story:** the sandbox protects the machine from the page, not the
+page from itself. A capability the host registers is a capability the model can trigger; the
+host's own validation (not the engine policy alone) enforces what a DOM/storage capability may do,
+and a page-side approval card renders from the executable action, not from model text.
+
 ---
 
-## 7. Direction implication for the decision log (draw, not recorded)
+## 7. Direction implication for the decision log (recorded as D42)
 
 Taking this direction implies one decision that **amends D35 clause 3's platform framing**:
 
@@ -219,11 +284,14 @@ Taking this direction implies one decision that **amends D35 clause 3's platform
 > facade module that may be absent (not registered → the registry's null object) or reduced
 > (honest report in diagnostics); no platform may claim equivalent confinement or supervision
 > without a tested backend. The daemon's transport is a facade; a portable target reaches the
-> daemon over a loopback port with token auth, not a Unix socket.
+> daemon over a loopback port with token auth, not a Unix socket. The platform tiers are Linux/Unix host (full), Windows/macOS
+host (portable surface, honest reductions), ESP32-class embedded and browser/WASM (core plus
+host-registered capabilities, provider via a gateway by default).
 
-This is a consequence of the discussion, not a recorded decision; it belongs in `docs/decisions.md`
-when the story is accepted, alongside edits to D35's platform clause, `docs/reference.md`
-§Platform, and the README badge/claim.
+**Recorded as D42** (`docs/decisions.md`), amending D35 clause 3; the implementation is the
+portability lane in `roadmap/ROADMAP.md`. `docs/reference.md` §Platform, `docs/proposal.md`
+§Constraints and boundaries and `README.md` carry the same direction with honest current-state
+wording.
 
 ---
 
@@ -241,6 +309,9 @@ when the story is accepted, alongside edits to D35's platform clause, `docs/refe
 | Q8 | Embedded provider default | gateway provider recommended; mTLS only for large-RAM parts |
 | Q9 | `no_std` timeline | separate card after the `std`-tier device target |
 | Q10 | Cross-platform CI | add macOS + Windows jobs; gate the Unix-only test suites; dev-dep `rustix` target-gated |
+| Q11 | Browser provider shape | gateway default (page → gateway holds key/TLS/redaction/spend caps); a direct-key mode only with explicit disclosure and CORS-compatible endpoints |
+| Q12 | Browser host surface | crate + example page (host-import capability registration, gateway provider, approval card, IndexedDB/OPFS session store); `wasm-bindgen` only in the surface, never the core |
+| Q13 | Wasm tiers | `wasm32-unknown-unknown` first (browser); `wasm32-wasip1` only if a server-side Wasm use appears |
 
 ---
 
@@ -256,6 +327,8 @@ when the story is accepted, alongside edits to D35's platform clause, `docs/refe
 | C6 | executor-agnostic core: replace `tokio_util::CancellationToken` and `tokio::sync` in contracts/loop | — |
 | C7 | `no_std + alloc` core: `core::` types, `no_std` registry mode, documented loss of D17 clause 3 | C6 |
 | C8 | device crate/example: ESP32-S3 host, gateway provider, peripheral capability schemas, byte-budget window | C6, C7 (or std-tier only: C6) |
+| C9 | browser crate/example: `wasm32-unknown-unknown` host-import surface, registered page capabilities (DOM/storage), gateway provider, approval card, IndexedDB/OPFS session store, byte-budget window | C6 (C7 not required for the `std`-tolerant wasm tier) |
+| C10 | per-tier facade inventory: every contract the core names has a null-object or host-import backend, and `runtime.status`/diagnostics reports the tier and its reductions | C1, C3, C4 |
 
 ---
 
@@ -277,7 +350,9 @@ when the story is accepted, alongside edits to D35's platform clause, `docs/refe
 | O12 | Unix-only tests/dev-deps/CI | gate + add platform CI jobs | C5 |
 | Q1–Q7 | desktop/daemon/approval choices | settle in the story, then record the decision | decision + roadmap |
 | Q8–Q9 | embedded provider/no_std | device card | C8 |
+| Q11–Q13 | browser provider/host surface/wasm tiers | settle in the browser card, then record the decision | C9 |
 | Core couplings | cancellation, channels, `catch_unwind`, `singleton-registry` | core portability work | C6, C7 |
+| Browser tier | no threads/fs/process/sockets, provider key cannot live in the page, host-import capability set, DOM approvals, host storage | surface crate + example (§6b) | C9, C10 |
 
 ---
 
@@ -303,4 +378,7 @@ cross-target build or CI run performed); the ESP32/ESP32-S3/ESP32-C3/C6 SRAM and
 platform support, not an attempted build); the order-of-magnitude TLS/RAM estimate for `rustls` +
 WiFi on a 520 KB-SRAM part (reasoned, not benchmarked on a device); `LockFileEx`/Job-Object/ACL
 specifics on Windows (named from platform knowledge, no prototype). Nothing in §6 was run on
-hardware.
+hardware. For §6b: no wasm build was attempted; the `wasm32-unknown-unknown` platform facts (no
+threads without COOP/COEP, no `std::fs`/`net`/`process`, `Instant::now` unsupported, `getrandom`
+needing the `js` feature) are from Rust platform documentation, not measured here; the browser
+CORS/key-exposure argument is reasoned from the web platform model, not tested against a provider.

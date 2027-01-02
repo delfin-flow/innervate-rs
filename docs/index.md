@@ -72,6 +72,7 @@ that amends any of them.
 | D39 | per-turn usage recorded in the session log (OTel GenAI shape + host price estimate) |
 | D40 | the system prompt is a per-run request field, never session history |
 | D41 | approvals over the API are a durable request/response, default-deny (booked for S18b) |
+| D42 | the core is OS-free and executor-agnostic; host surfaces opt-in per target; platform tiers incl. ESP32-class embedded and browser/WASM (amends D35 clause 3) |
 
 ## reference.md
 
@@ -82,7 +83,7 @@ that amends any of them.
 | Config file, precedence, policy profile (resource + process + egress + confinement rules), `[[expert]]` profiles | `## Configuration` |
 | Session layout, durability policy, restart-visible listing, `replay` | `## Session storage and replay (R26)` |
 | Provider, demo catalogue, `fs.*`, the process-backed pair, `http.get` and `expert.<name>` | `## Provider and tools` |
-| Platform limits, panic policy, module containment (null objects, the guard, `panic = "unwind"`), kernel confinement | `## Platform` |
+| Platform tiers (D42: Linux/Unix today; Windows/macOS, ESP32-class embedded, browser/WASM planned), panic policy, module containment (null objects, the guard, `panic = "unwind"`), kernel confinement | `## Platform` |
 | Source tree | `## Shape` |
 | Crates and why each is there | `## Dependencies` |
 | Process exit codes (R1) | `## Exit codes (R1)` |

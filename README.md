@@ -4,7 +4,7 @@
 [![CI](https://github.com/delfin-flow/innervate-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/delfin-flow/innervate-rs/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/innervate-rs.svg)](https://crates.io/crates/innervate-rs)
 [![rust](https://img.shields.io/badge/rust-1.85%2B-orange)](#quick-start)
-[![platform](https://img.shields.io/badge/platform-linux%20%7C%20unix-lightgrey)](#status)
+[![platform](https://img.shields.io/badge/platform-linux%20%7C%20unix%20today%20%C2%B7%20embedded%20%2B%20wasm%20planned-lightgrey)](#status)
 [![license](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 
 **A Rust agent harness for native agentic applications.** innervate is the engine layer between a model and your
@@ -28,7 +28,8 @@ an agent framework, chat UI or model proxy — the control plane an agentic appl
 - **Provider-neutral.** One shipped adapter (`genai`) reaches OpenAI, DeepSeek, OpenRouter, Anthropic, Gemini and local
   servers by model namespace + base URL; `Provider` stays a contract.
 - **Surfaces.** Rust library (primary), `-p` one-shot, foreground daemon + Unix-socket client, stdio MCP server
-  (`innervate mcp serve`), zero-key demo mode. Linux/Unix v1.
+  (`innervate mcp serve`), zero-key demo mode. Linux/Unix host surface today; the core is OS-free by
+  design (D42), with **ESP32-class embedded** and **browser/WASM** as the portability stress targets.
 
 ## Status
 
@@ -36,6 +37,10 @@ an agent framework, chat UI or model proxy — the control plane an agentic appl
 **196 black-box integration tests** (CI), panic-free scan and hygiene guard. Release builds: Linux `x86_64` and
 `aarch64` (Raspberry Pi 4 / Debian arm64); the crate publishes to crates.io. Windows and macOS are **not** built — the
 transport, supervisor and confinement layers are Unix/Linux-specific and need real portability work, not just a target triple.
+The direction is a multi-platform, OS-free core (D42): Windows/macOS host tiers, **ESP32-class embedded**
+(firmware as the host, registered peripherals, gateway provider) and **browser/WASM** (host imports as the
+capability set, browser sandbox as confinement, gateway provider). Queued as the portability lane; nothing
+outside Linux/Unix is claimed until built and tested — analysis: `reviews/2027-01-02-cross-platform-and-embedded-core-review.md`.
 
 ## Install & quick start
 

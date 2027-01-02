@@ -55,7 +55,9 @@ field (single System message at the front, never in the stored transcript, legac
 normalised on write); and the config/CLI-mirror surface (`context_policy`, `[context_windows]`,
 `--context-policy`, `--context-window`, `config init`/`validate`). Next work is **S18b** — the
 embedding seam public API and non-interactive approvals (`reviews/plan.md` Focus 1, D41); the
-container recipe and docs gate follow S18b.
+container recipe and docs gate follow S18b. The **portability lane (D42)** is queued after S18b:
+the core is OS-free and executor-agnostic, with ESP32-class embedded and browser/WASM as the two
+stress targets.
 
 The gate is green — `just check` (fmt, clippy `-D warnings`, hygiene, **354 Rust tests** with
 `cli,demo,mcp`), `just panic-free`, and `just integration` (TypeScript, 36 files / **196 tests**;
@@ -94,6 +96,26 @@ the opt-in live suite is excluded).
 | ✅ | S18a — Engine prerequisites for the embedding seam (D38, D39, D40) | declared per-model context window + `ContextPolicy` seam (engine-default prune + host-supplied hook, switchable, host wins) + typed `context_window_exceeded` before dispatch + context-policy session entry; per-turn `TurnUsage` session entry (OTel GenAI shape, priced estimate); system prompt as a per-run field (stripped from the saved transcript, existing transcripts normalised on next write); config surface with CLI mirrors per D31 and `config init`/`validate` | scripted-server scenario: an over-window run stops typed **before** any provider request; a prune scenario shows the reduction and the policy entry in `replay`; two runs on one session with a resent system message carry exactly one system message and a stable prefix; replay reconstructs per-turn usage and cache-hit ratio; `just check` + `just integration` green |
 | ⬜ | S18b — Embedding seam: curated public API, host tools, non-interactive approvals (D41; informed by the oh-my-pi analysis) | host-facing public API — host-registered typed `Tool`s, per-run `PolicySnapshot`, run entry, events, errors; curated public surface (D36 L3: internal modules private); durable approval request/response (default-deny, expiry, reason) beside the existing CLI/socket protocol; domain-tool example host with a zero-key scripted provider | domain-tool example host (not shell/filesystem): allowed call, denied call returned to the model as a typed result with the run continuing, budget stop, approval answered non-interactively and refused on expiry, `replay` excerpt; `just check` + `just integration` green |
 | ✅ | S17 — Model fallback chain (D33) | `provider_fallback_models` config + `--fallback-model` mirror/per-run override + `runs.start` `fallback_models` + `RunRequest.fallback_models`; loop advances to the next model on a pre-event provider-turn failure (same turn, no wait), `provider_fallback` event + session entry, retry budget only on the last model, pricing completeness for every chain model | a 429/500/402-quota failure on a tool turn switches to the fallback model, retries the same turn and the run finishes; exhausted chain ends `provider_limited`; pricing uses the switched model; replay records the switch; config/CLI validation errors exit 3/2; `just check` + `just integration` green |
+
+## Portability lane (D42 — queued after S18b)
+
+Analysis: `reviews/2027-01-02-cross-platform-and-embedded-core-review.md` (cards keep the review's
+C-numbers). Two constraints carry into S18b: the public embedding API must not expose `tokio` or
+`std` OS types (the core stays executor-agnostic and `core`+`alloc`-shaped), and a host capability
+is registered through the same `Tool` boundary on every tier.
+
+| Status | Card | Content | Depends on |
+|---|---|---|---|
+| ⬜ | C1 | feature/target split: target-gated deps (`landlock`, `nix`, `libc`), split `cli` from `daemon`/`ipc`, gate daemon subcommands out of `--help`, facades conditionally compiled | — |
+| ⬜ | C2 | `Transport`/lock facade: portable loopback TCP with per-start bearer token + per-platform lock (`flock`/`LockFileEx`); Unix socket stays | C1 |
+| ⬜ | C3 | confinement backend per target: Landlock on Linux, honest `reduced`/`off` elsewhere | C1 |
+| ⬜ | C4 | `Paths` resolver + OS RNG seam; Windows/macOS state/config/runtime dirs | C1 |
+| ⬜ | C5 | test gating + macOS/Windows CI and release targets | C1–C4 |
+| ⬜ | C6 | executor-agnostic core: own cancellation type, no `tokio::sync` in contracts/loop | — |
+| ⬜ | C7 | `no_std + alloc` core: `core::` types, `no_std` registry mode, documented loss of D17 clause 3 under `panic = "abort"` | C6 |
+| ⬜ | C8 | device crate/example: ESP32-S3 + esp-idf (`std` tier), gateway provider, peripheral capability schemas, byte-budget window | C6 (C7 for the bare-metal tier) |
+| ⬜ | C9 | browser crate/example: `wasm32-unknown-unknown` host-import surface, page capabilities, gateway provider, approval card, IndexedDB/OPFS session store | C6 |
+| ⬜ | C10 | per-tier facade inventory: every contract the core names has a null-object or host-import backend; `runtime.status`/diagnostics reports tier and reductions | C1, C3, C4 |
 
 ## Follow-ups
 

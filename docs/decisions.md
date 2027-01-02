@@ -5,6 +5,53 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
 
 ---
 
+## D42 — The core is OS-free and executor-agnostic; host surfaces are opt-in per target (amends D35 clause 3)
+
+- **Date:** 2027-01-02 · **Status:** accepted — direction; implementation queued as the portability
+  lane (`roadmap/ROADMAP.md`), after S18b
+- **Decision:**
+  1. **The core carries no machine concept.** `contracts/`, `domain/`, the R22 run loop, policy,
+     validation and registry reasoning use no OS API, no executor and no `std` OS surface
+     (`std::fs`, `net`, `process`, `env`, `time`); the core is `core` + `alloc`-shaped
+     (`no_std + alloc` capable) and executor-agnostic (no `tokio` in contracts or the loop).
+  2. **Every OS-specific guarantee is a facade module, optional at build and registration time.**
+     Not registered → the registry's null object (D17); registered with a reduced backend, an
+     honest report in diagnostics, never an equivalent claim. No platform may claim confinement or
+     supervision parity without a tested backend.
+  3. **Two mechanisms, not interchangeable.** Cargo features express *choice* (which surface or
+     backend a build carries); target gating expresses *OS facts* (`cfg(target_os)`/`cfg(unix)` on
+     call sites, target-scoped dependencies). The coarse `cli` feature splits into the portable CLI
+     surface and the daemon/ipc surface; daemon-bound subcommands are `cfg`-gated out of a build
+     without the daemon, not advertised as dead commands in `--help`.
+  4. **The daemon transport is a `Transport` implementation.** The portable shape is loopback TCP
+     with a per-start bearer token and a per-platform single-instance lock (`flock` / `LockFileEx`);
+     the Unix socket implementation stays. **R3 is not applicable** on a target without the daemon
+     surface, and is preserved by token + lock + handshake where a port daemon exists.
+  5. **Platform tiers (intent, not claims):** (a) **Linux/Unix host** — full, as today; (b)
+     **Windows/macOS host** — portable surface with honest reductions; (c) **ESP32-class embedded**
+     — firmware is the host, gateway provider by default, `std` tier first (ESP32-S3 + esp-idf),
+     `no_std + alloc` next; (d) **browser/WASM** — the page's host imports are the capability set,
+     the browser sandbox is the confinement, provider through a host gateway by default, no
+     threads/filesystem/process/sockets.
+  6. **Hardware and browser APIs enter the loop only as host-registered capabilities with schemas.**
+     The engine has no "device" or "browser" concept; the model sees capability descriptions and
+     the host executes them.
+- **Why:** the engine is already a capability-driven loop over contracts with replaceable facades;
+  what is OS-bound is the build and the unconditional facades, not the design. ESP32-class embedded
+  and browser/WASM are the two stress environments that press the same properties from opposite
+  sides (no OS services at all vs. OS services removed by sandbox), and every OS assumption that
+  survives in the core is exactly what breaks a port. The analysis is
+  `reviews/2027-01-02-cross-platform-and-embedded-core-review.md`.
+- **What it forecloses:** platform guarantees in the core; a facade compiled unconditionally into
+  an engine build; claiming confinement/supervision parity without a tested backend; a device or
+  browser concept inside the engine; provider keys held in browser bundles or device flash by
+  default (gateway provider is the default for both); re-opening "Linux/Unix-only" as a property
+  of the core rather than of the current host surface.
+- **Not yet built:** nothing in this decision is implemented. D35 clause 3 (Linux/Unix-only v1)
+  still describes the shipped build; the portability lane is the work that changes it.
+
+---
+
 ## D41 — Approvals over the API are a durable request/response, default-deny (S18b)
 
 - **Date:** 2026-12-31 · **Status:** accepted (booked for S18b; delivered with S18b)
@@ -188,6 +235,9 @@ The decision record (ADR-style). `proposal.md` is the authoritative design; this
      rlimits, and confinement is Linux Landlock — `nix` alone cannot compile on Windows and there is
      no `cfg(target_os)` split anywhere in `src/`. A cross-OS port is a real card (named-pipe/HTTP
      transport, platform-gated supervisor/confinement), not a target-triple addition.
+     **Amended 2027-01-02 by D42:** Linux/Unix-only describes the shipped *build and host surface*,
+     not the core; the core is OS-free and platform tiers (Windows/macOS host, ESP32-class embedded,
+     browser/WASM) are the portability lane.
 - **Why:** release from the same CI that runs the gate, keyed on the version already in Cargo.toml,
   so a version bump plus a push to main is the whole release procedure; Linux-only because that is
   what is built and tested.
