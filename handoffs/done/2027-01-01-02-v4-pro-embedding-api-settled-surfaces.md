@@ -105,3 +105,5 @@ publishes `boot`/`components`/`facades`/`registry` and the conformance suite imp
 MCP 2026-07-28 elicitation + MRTR, ACP (elicit/request_permission/transports), Rig, `llm-tool`,
 `agent-framework-core`, Octos; vendor SDKs noted as inferred/not source-verified. Output path:
 `/development/innervate/reviews/2027-01-01-embedding-api-settled-surfaces-review.md`.
+
+Usage: 3540621 tokens total; $0.409000

@@ -111,3 +111,5 @@ additive. Follow-ons cluster into one "host-driving surface" story (stdio NDJSON
 pause/steering at the batch boundary) and two context-hygiene cards (fitted output cap on the
 genai adapter; superseded-tool-result pruning inside `PruneContextPolicy`). Speculative execution
 and provider live steering recorded against adoption (R22/D37 stand).
+
+Usage: 3755528 tokens total; $0.431230
