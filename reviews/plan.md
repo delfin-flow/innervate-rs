@@ -2,12 +2,15 @@
 
 **Date:** 2026-12-31
 **Status:** agreed direction (operator), not a roadmap or a decision record. Focus 1 (S18a → S18b)
-is the build work; Focus 2 is a lessons-only read; the deep-research series follows; outreach
-happens after the Focus 1 assets exist and Focus 2 is filed.
+is the build work; Focus 2 is a lessons-only read; the deep-research series R1/R2 is settled
+(`researches/`, local); outreach happens after the Focus 1 assets exist and the venue gates hold.
 
-## Focus 1 — E2B lane (first contact target)
+## Focus 1 — embedding lane (the promotion gate)
 
-The highest-odds first contact, as a contribution rather than a pitch (cookbook/example PR).
+R1 (market positioning) and R2 (placement & discovery, 2027-01-02) settled the order below: the
+Rust embedding path is the gate for every later placement; R2 demoted **E2B from first contact** to
+a later integration target (its Cookbook is organised around Python/TypeScript SDKs, no native
+Rust path) and replaced listings with a small set of venue gates.
 
 1. **S18a then S18b — the embedding seam** (S18a: context window/policy, per-turn usage, system
    prompt rule, D38–D40; S18b, the prerequisite for everything here): a host-facing public API —
@@ -19,12 +22,29 @@ The highest-odds first contact, as a contribution rather than a pitch (cookbook/
 2. **Container recipe**: Dockerfile/OCI, non-root, workspace volume, policy file, audit log, one
    declared output, zero-key run; separate what the container enforces from what the engine
    enforces.
-3. **Docs gate**: README reposition (drop "control plane", "what it is / what it is not",
-   limitation list, soften "production use"), threat-model page, honest comparison page (Rig,
-   Octos, vendor SDK, harness-in-sandbox, OPA/gateway).
-4. **Then E2B**: send the cookbook/example — one sandbox, one Rust binary, two domain tools, one
-   refused call, one returned artifact, the audit log. Ask whether it fits their integration
-   format; technical feedback, not promotion.
+3. **Docs gate** (R2 additions folded in): README reposition — promise-first lead (*"Embed an LLM
+   tool-call loop in an existing Rust application, using typed capabilities and policy the host
+   owns."*), keep "Rust library" + "LLM tool calling" immediately, drop "control plane"/"harness",
+   remove or qualify the "In production use" badge, limitation list; **Cargo description +
+   keywords** (drop the "agent harness" description, reconsider `mcp` as a keyword); **GitHub
+   topics hygiene** (drop provider brands, `sandboxing`, `guardrails`); **docs.rs crate-level
+   "start here" guide + doctests** (the published crate excludes `docs/`); threat-model page
+   (statements recorded in `reviews/2027-01-02-codex-sandbox-approvals-review.md` §6); honest
+   comparison page (Rig, Octos, provider SDK, E2B/sandbox, OPA/gateway — "choose this if / do not
+   choose this if"). The S18b embedding example becomes the README's first runnable path.
+4. **Then the first external placements (R2 revised order)**: (a) ask the *Awesome Agent
+   Reliability* maintainer whether the crate fits their Rust section — one PR only if yes (tiny
+   list, 1★, low upside); (b) `awesome-rust` is ineligible until >50★ or >2,000 downloads — do not
+   ask for an exception; (c) r/rust only when its rules allow (substantial human-written article,
+   no code dumps, ~4-month sustained-work condition → ~Apr 2027 earliest; recheck live rules),
+   TWiR notices via r/rust only (no direct submission; Projects CFP removed 2 Dec 2026); (d) one
+   Show HN after the keyless demo runs frictionlessly — maintainer-written (HN bans generated
+   text); (e) `llms.txt` = 15-minute hygiene, not a channel (Ahrefs Jun 2026: 97% of measured
+   files got zero requests); no paid "AI SEO".
+5. **E2B — later**: only once an honest working Rust integration exists and an example is useful to
+   E2B users, not a backlink. R1's cookbook content (one sandbox, one Rust binary, two domain
+   tools, one refused call, one returned artifact, the audit log) stays as the shape if it is
+   ever sent; technical feedback, not promotion.
 
 ## Focus 2 — oh-my-pi lessons (read-only; not a product to follow)
 
@@ -70,7 +90,8 @@ Two browser deep-research prompts, same format as `researches/innervate-market-p
 
 ## Outreach wave (after Focus 1 assets and Focus 2 lessons)
 
-Only once the E2B focus assets exist and the oh-my-pi lessons are filed. Two lanes, kept apart:
+Only once the Focus 1 assets exist (the embedding example, docs gate, container recipe) and the
+oh-my-pi lessons are filed; the venue gates above (R2) decide what comes first. Two lanes, kept apart:
 **visibility** (contribution / review / listing — the target can say yes cheaply) and
 **services** (a delfin-flow business conversation — the only lane that makes money).
 
@@ -81,9 +102,11 @@ the first was answered or after traction exists.
 
 | Target | Ask | Lane | Outcome |
 |---|---|---|---|
-| E2B (first) | cookbook/example PR — one sandbox, one Rust binary, two domain tools, one refused call, one returned artifact, the audit log | visibility | credibility + reach into "agent in a sandbox" searches |
+| Awesome Agent Reliability (first, conditional) | ask the maintainer which Rust section fits; one PR if yes — one entry, one-line rationale, embedding-example link | visibility | a correct index entry; tiny list — a backlink, not a growth channel |
+| r/rust (when rules allow, ~Apr 2027 earliest) | a substantial human-written technical article, not a repo link; TWiR may notice via r/rust | visibility | the one substantive community placement |
+| Show HN (once, after the keyless demo is runnable) | author-written submission of the demo/technical angle | visibility | high variance, one attempt |
+| E2B (later, only with an honest working Rust integration) | cookbook/example — one sandbox, one Rust binary, two domain tools, one refused call, one returned artifact, the audit log | visibility | reach into "agent in a sandbox" only once it fits their Python/TS-SDK Cookbook |
 | Sandbox/infra providers with public example pages | cookbook example | visibility | discovery (skip archived OSS repos — Daytona's OSS repo is archived) |
-| Neutral venues (only if R2 finds any) | listing / example decided by R2 | visibility | discovery |
 | pi.dev team | design-boundary enquiry (layer ownership, engine seam, policy/budgets/audit, what an external engine would have to provide), informed by the oh-my-pi lessons | visibility | information for S18b API + a possible technical conversation |
 | Companies building agentic products (not API vendors), after the demo/article produce a signal | a delfin-flow services conversation: build / integrate / review the governed capability boundary around their agent — implementation, threat-model and policy design, hardening | **services** | the actual money conversation |
 

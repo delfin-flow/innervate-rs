@@ -60,9 +60,16 @@ This is also the deliverable that answers the container objection — as a *reci
 
 ## Channels, in order
 
+Updated 2027-01-02 from R2 (placement & discovery; `researches/` local, verdict distilled there).
+
 1. **Repo surface first** (already published: crates.io 0.1.1 on 2026-12-31, releases x86_64 +
-   aarch64). Fix the entry: first line promise, the zero-key command that works, the container
-   recipe link, one comparison row. Nothing else matters until this page converts.
+   aarch64). Fix the entry: promise-first lead (*"Embed an LLM tool-call loop in an existing Rust
+   application, using typed capabilities and policy the host owns."*), keep "Rust library" + "LLM
+   tool calling" immediately, drop "control plane"/"harness" from README and the Cargo
+   description, remove or qualify the "In production use" badge, fix keywords (`mcp` is an edge,
+   not identity) and GitHub topics (no provider brands, no `sandboxing`/`guardrails`), and make
+   the embedding example the first runnable path. Add a crate-level docs.rs "start here" guide +
+   doctests — the published crate excludes `docs/`. Nothing else matters until this page converts.
 2. **The article** (personal site, then HN / r/rust / r/LocalLLaMA / X / LinkedIn). Title options:
    - "The LLM proposes, deterministic code disposes: a Rust engine where the host owns the boundary"
    - "What your agent is allowed to do should be a per-run policy, not a prompt" 
@@ -71,26 +78,44 @@ This is also the deliverable that answers the container objection — as a *reci
    the boundary in the loop (one pipeline) → the four demonstrable guarantees → what is *not*
    there (no framework, no TUI, no cloud) → honest comparison → the container recipe → what is
    next (context guard, approvals over MCP). Lead with the recording; end with the repo, not a CTA.
-3. **Listings** (passive, permanent, zero cost): crates.io keywords/topics; OpenRouter frameworks /
-   SDKs list (their Agent SDK is TS; innervate reaches OpenRouter through `genai`); sandbox
-   providers' examples/integrations pages (E2B, Daytona, Wasmer, SPACE, OpenSandbox — they want
-   agent-agnostic usage examples); MCP registries / lists (the export edge); Rust "awesome" lists
-   (`awesome-rust`, LLM/agent lists) and the `awesome-cli-coding-agents` style directories.
-4. **Outreach** (below): only after the demo exists, only to the four or five targets with a
-   plausible reason.
+3. **Neutral venues only** (R2, operator decisions). *Provider-neutral* means no provider tool
+   lists (OpenRouter/vendor SDK pages); *not an MCP product* means no MCP registries or skill
+   marketplaces (Agensi). What remains:
+   - **Awesome Agent Reliability** — the only plausible niche list; tiny (1★). Ask the maintainer
+     which Rust section fits before one PR; one entry, one-line rationale, embedding-example link.
+   - **`rust-unofficial/awesome-rust`** — ineligible until >50★ or >2,000 downloads (its stated
+     gate); revisit at that milestone, do not ask for an exception.
+   - **r/rust** — wait: self-promotion restricted, no code dumps (substantial human-written
+     article required, ~4-month sustained-work condition → ~Apr 2027 earliest); recheck live
+     rules. **TWiR** sources Projects/Tooling via r/rust only (Projects CFP removed 2 Dec 2026) —
+     no direct submission.
+   - **Show HN** — once, after the keyless demo is frictionless; the maintainer must write the
+     submission (HN bans generated text).
+   - **`llms.txt`** — 15-minute hygiene, not a channel (Ahrefs Jun 2026: 97% of 137,210 measured
+     files got zero requests, 96% of fetches were bots); no paid "AI SEO".
+   - **Later**: E2B and sandbox providers only once an honest working Rust integration exists
+     (E2B's Cookbook is organised around Python/TypeScript SDKs — not a first contact).
+   - **Traps**: paid directory farms/"alternatives" pages, generic AI app catalogs, Product Hunt /
+     launch circuits, cold provider or sandbox partnership asks, automated/mass submissions,
+     star-farming, premature benchmarks.
+4. **Outreach** (below): only after the assets exist and the venue gates hold — one target, one
+   ask, one message.
 
 ## Outreach — who could plausibly want this, and what to ask
 
 | Target | What to ask | Odds | Why |
 |---|---|---|---|
-| **OpenRouter** | a listing/link on their framework & SDK page; an example config in the docs | medium-low | provider-neutral Rust client with an OpenRouter adapter already works; their Agent SDK is TS. The ask is a listing, not a deal |
-| **Sandbox providers** (E2B, Daytona, Wasmer, SPACE, OpenSandbox) | an "example/integration" entry: run the innervate engine in a job sandbox | medium | they sell capability environments and want agent-agnostic recipes; the reference container recipe *is* the contribution |
-| **MCP ecosystem** (rmcp, MCP registry, Docker MCP catalog) | list the `innervate mcp serve` governed-tool edge | medium | rmcp is the default Rust MCP SDK (43M dl/90d); the edge is real but approval-incomplete |
+| **E2B / sandbox providers** (E2B, Daytona, Wasmer, SPACE, OpenSandbox) — **later** | an "example/integration" recipe only once an honest working Rust integration exists | low–medium | R2: E2B's Cookbook is Python/TypeScript-SDK organised; run in a sandbox only after the embedding example and container recipe exist |
+| **Awesome Agent Reliability** (neutral venue, conditional) | ask which Rust section fits; one PR with the embedding-example link | low | tiny list (1★) — a backlink, not a growth channel; one entry per PR |
+| **rmcp / Rust agent ecosystem** | specific interoperability issues only when real; no listing ask | n/a | credibility, not collaboration; MCP is an edge, not the shelf |
 | **Pi (pi-mono)** and its Rust fork (oh-my-pi) | a technical conversation: innervate as the loop/governance underneath a TUI consumer (events, sessions, approvals, budgets, audit); Pi keeps TUI/skills/prompt layer | low | the user's "Rust-ification" idea; but Pi is a TS monorepo with its own runtime packages and oh-my-pi already moved a Rust core — treat as feedback and a possible front-end example, not a bet |
 | **Rust agent ecosystem** (`rig`, `genai`, `swiftide` maintainers) | nothing transactional; interoperate (genai is already the adapter) and be visibly adjacent | n/a | credibility, not collaboration |
 
-**Don't:** cold-pitch enterprise platforms (Bedrock AgentCore, Vertex, Copilot Studio) or harness
-vendors with "adopt our engine". At v0.1.1 those conversations cannot convert and cost time.
+**Dropped (operator decisions, 2026-12-31/2027-01-02):** provider-specific tool lists (OpenRouter,
+vendor pages) — innervate is provider-neutral; MCP registries and skill marketplaces (Agensi) —
+MCP is an edge, not the position. **Don't:** cold-pitch enterprise platforms (Bedrock AgentCore,
+Vertex, Copilot Studio), providers or sandbox vendors; at v0.1.1 those conversations cannot
+convert and cost time.
 
 **What the isolation/agent-sandbox lane really tells us** (from `landscape.md` §3–4): the policy
 space is crowded by *perimeter* products (nono, OpenShell, Cordum, emisar, Tandem) and sandboxes.
@@ -99,20 +124,24 @@ per run, typed host tools — and the only way to make it land is the reproducib
 
 ## Success measures (honest)
 
-- **30 days:** the demo + article published; both pre-promotion `needs.md` items shipped
-  (context guard, session system prompt/session telemetry — the ones a reader hits immediately);
-  first external issues/questions; crates.io pulls distinguishable from CI.
-- **90 days:** 2–3 external evaluators actually embedding (issues, PRs, "used in" mentions);
-  one listing (provider, sandbox or MCP); inbound contact from at least one harness or sandbox
-  team. That is the signal to decide whether the containerised-agent service lane is worth a
-  real product card — not stars.
+- **30 days:** the embedding example + README/docs gate published; 0–1 named external evaluator,
+  0–1 dependent, 0–3 substantive issues/questions (zero is plausible — R2 low-confidence
+  envelope); crates.io pulls distinguishable from CI.
+- **90 days:** 0–3 named evaluators/dependents, 1–5 substantive discussions; one real embedded use
+  is a meaningful positive signal; one category-correct index entry at most. Stars/downloads are
+  not adoption. Failure signal: after the example, docs and 2–3 fitted exposures nobody can name
+  a use case or the only first comparison is "use Rig / call the provider SDK".
 
-## Proposed decisions (for the operator — not yet recorded)
+## Decisions taken / proposed (2027-01-02)
 
-1. **Lead noun:** "engine" in the README first line and crate description; drop "harness" as the
-   self-description (it now means a coding-agent app).
-2. **Target lane for v0.2:** the embeddable boundary-first engine + the container job recipe; not
-   the desktop-embedder market, not the harness market, not operational/multimodal agents.
-3. **Pre-promotion work set:** `needs.md` P0 items 1–5.
-4. **MCP stance:** governed-tool server documented as an edge; approvals over MCP a separate
-   decision; the first demo is the engine-in-container, not Pi-over-MCP.
+- **Taken (operator):** provider-neutral → no provider-specific lists; not an MCP product → no
+  MCP registries or skill marketplaces (Agensi); one target, one ask, one message; visibility and
+  services lanes kept apart.
+- **Taken from R2:** E2B is no longer the first contact — the embedding example and the docs gate
+  (README/Cargo/topics/docs.rs/threat model/comparison page) come first; venue gates as in the
+  channels section above.
+- **Standing:** lead with the promise sentence (keep "Rust library" + "LLM tool calling" near it,
+  never the category noun alone); drop "harness"/"control plane" from README and Cargo
+  description; remove/qualify the production badge; target lane v0.2 = embeddable boundary-first
+  engine + container job recipe; pre-promotion set = `needs.md` P0 items 1–5; MCP governed-tool
+  server documented as an edge, approvals over MCP a separate decision.
