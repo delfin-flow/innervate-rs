@@ -1,6 +1,6 @@
 # Codex CLI lessons 2/2 — sandbox policy, approval policy, execution security
 
-Status: open
+Status: done
 Date: 2027-01-02
 Model: v4-pro
 Project: /development/innervate
@@ -103,3 +103,17 @@ only file you create is `reviews/2027-01-02-codex-sandbox-approvals-review.md`. 
 then complete this note per `/development/llm_profiles/instructions/handoff/INSTRUCTION.md`
 (`Status: done`, `## Result` naming the review path and commit, `git mv` to `handoffs/done/`,
 commit).
+
+## Result
+
+Wrote `reviews/2027-01-02-codex-sandbox-approvals-review.md` (committed `0bdd9dd`
+`docs(reviews): add Codex sandbox + approvals lessons review`), a read-only comparison of Codex's
+sandbox/approval/execution-security model against innervate's D8/D9/D11/D12/D13/D37/D41 and the
+S18b–S24 + D42 portability cards. Verdict: Codex splits three authorities (sandbox policy
+`PermissionProfile`, approval policy `AskForApproval`, command rules `execpolicy`) where innervate
+has two (`Policy::authorize` + `ApprovalSource`); the missing authority is the command-shaped rule.
+Findings — 1 high, 5 medium, 2 low. Dispositions: one new later card (durable host-owned allow/deny
+rule store, honouring D13 no-daemon-grant + D41 one-audit-path), one later-card note on the
+portability lane C3 (protected metadata subpaths read-only under a writable root), a `PR_SET_NO_NEW_PRIVS`
+note, and threat-model-page statements recorded. S18b/S19/S20/S22/S24 unchanged; S18b gets a
+review-context note that a `durable_rule` outcome can be additive. Hygiene guard green.
